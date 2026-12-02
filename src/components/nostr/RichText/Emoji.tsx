@@ -16,12 +16,12 @@ interface EmojiNodeProps {
  * image is bounded instead of stretching the line.
  */
 const emojiOnlySizes: Record<EmojiOnlyTier, string> = {
-  single: "size-12 object-contain align-text-bottom",
-  multi: "size-8 object-contain align-text-bottom",
+  single: "size-12 object-contain",
+  multi: "size-8 object-contain",
 };
 
 export function Emoji({ node }: EmojiNodeProps) {
-  const { tier, onImageError } = useEmojiOnly();
+  const { tier, art, onImageError } = useEmojiOnly();
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
   // An image that did not load falls back to the shortcode the author typed:
@@ -39,7 +39,14 @@ export function Emoji({ node }: EmojiNodeProps) {
       src={node.url}
       alt={`:${node.code}:`}
       title={`:${node.code}:`}
-      className={cn("inline-block", tier ? emojiOnlySizes[tier] : "size-5")}
+      className={cn(
+        "inline-block",
+        tier ? emojiOnlySizes[tier] : "size-5",
+        // In emoji art the line is exactly as tall as the image; `align-bottom`
+        // pins the image to it, where any baseline alignment would push the
+        // line taller and leave a seam between rows.
+        art ? "align-bottom" : tier && "align-text-bottom",
+      )}
       onError={() => {
         setFailedUrl(node.url);
         onImageError();

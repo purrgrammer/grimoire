@@ -23,7 +23,7 @@ import { EmojiOnlyContext } from "./RichText/emoji-only-context";
 import { bareNostrMentions } from "@/lib/bare-mention-transformer";
 import { nipReferences } from "@/lib/nip-transformer";
 import { relayReferences } from "@/lib/relay-transformer";
-import { getEmojiOnlyTier, type EmojiOnlyTier } from "@/lib/emoji-only";
+import { getEmojiOnlyBody, type EmojiOnlyTier } from "@/lib/emoji-only";
 import { useSettings } from "@/hooks/useSettings";
 import type { NostrEvent } from "@/types/nostr";
 import type { Root } from "applesauce-content/nast";
@@ -101,6 +101,11 @@ export interface RichTextOptions {
    * break. Only a post's or chat message's own body should set it. The user's
    * "Big emoji" appearance setting still has the last word.
    *
+   * The same opt-in marks the body as one that may be emoji art: emoji on
+   * several lines and nothing else render with their rows touching, at any
+   * emoji count and whatever the "Big emoji" setting says — that setting
+   * governs size, not whether a drawing holds together.
+   *
    * A caller's `children` (a chat message's reply quote) are a prefix, not
    * body: they never make a body emoji-only or stop one being, and when the
    * body is enlarged only the content after them grows.
@@ -134,6 +139,33 @@ const emojiOnlyClasses: Record<EmojiOnlyTier, string> = {
   single: "text-5xl leading-tight",
   multi: "text-3xl leading-tight",
 };
+
+/**
+ * Layout for emoji art — an emoji-only body of two or more rows.
+ *
+ * `whitespace-pre` rather than the usual `pre-wrap`: a row wider than the
+ * column would otherwise wrap, and a wrapped row scrambles the drawing far
+ * worse than a seam does. The block scrolls sideways instead, which keeps
+ * every tile at its size and position; scaling the block down would need the
+ * rendered width measured first.
+ *
+ * `overflow-y-hidden` because `overflow-x: auto` alone computes the other axis
+ * to `auto` as well, and a native glyph's inline box is taller than its
+ * one-emoji line — which made the block scroll vertically by two pixels.
+ */
+const emojiArtClasses = "whitespace-pre overflow-x-auto overflow-y-hidden";
+
+/**
+ * Line height of emoji art: exactly one emoji tall, so rows touch. A custom
+ * emoji image sets it — `size-5`, or the tier's `size-8` / `size-12` — and with
+ * none the native glyphs do, at one em — with a sliver of padding, so the
+ * clipping above cannot shave the first or last row of glyphs.
+ */
+function emojiArtLeading(tier: EmojiOnlyTier | null, hasCustom: boolean) {
+  if (!hasCustom) return "leading-none py-0.5";
+  if (tier === "single") return "leading-[3rem]";
+  return tier === "multi" ? "leading-8" : "leading-5";
+}
 
 /**
  * Parser options for customizing content parsing
@@ -228,31 +260,38 @@ export function RichText({
   );
 
   const { settings } = useSettings();
-  const bigEmoji =
-    mergedOptions.bigEmoji && (settings?.appearance?.bigEmoji ?? true);
+  const bigEmojiSetting = settings?.appearance?.bigEmoji ?? true;
   // Same arguments as the hook above, so for a real event this reads the tree
   // it just cached instead of parsing the content a second time.
-  const parsedTier =
-    bigEmoji && source
-      ? getEmojiOnlyTier(
-          getParsedContent(source, undefined, transformers, cacheKey),
-        )
-      : null;
+  const parsedTree =
+    mergedOptions.bigEmoji && source
+      ? getParsedContent(source, undefined, transformers, cacheKey)
+      : undefined;
+  const emojiBody = useMemo(() => getEmojiOnlyBody(parsedTree), [parsedTree]);
 
   // A custom emoji whose image failed renders as its shortcode, which is text:
   // the body is no longer emoji-only. Keyed by content, so the next event
   // rendered by this instance starts clean.
   const [imageFailedFor, setImageFailedFor] = useState<string | null>(null);
   const sourceContent = source?.content;
-  const emojiOnlyTier = imageFailedFor === sourceContent ? null : parsedTier;
+  const intact = emojiBody && imageFailedFor !== sourceContent;
+  const emojiOnlyTier = intact && bigEmojiSetting ? emojiBody.tier : null;
+  const emojiArt = Boolean(intact && emojiBody.art);
   const onImageError = useCallback(
     () => setImageFailedFor(sourceContent ?? null),
     [sourceContent],
   );
   const emojiOnly = useMemo(
-    () => ({ tier: emojiOnlyTier, onImageError }),
-    [emojiOnlyTier, onImageError],
+    () => ({ tier: emojiOnlyTier, art: emojiArt, onImageError }),
+    [emojiOnlyTier, emojiArt, onImageError],
   );
+  // Size first, then the art layout, whose leading replaces the tier's.
+  const emojiOnlyClassName =
+    cn(
+      emojiOnlyTier && emojiOnlyClasses[emojiOnlyTier],
+      emojiArt && emojiArtClasses,
+      emojiArt && emojiArtLeading(emojiOnlyTier, emojiBody?.hasCustom ?? false),
+    ) || undefined;
 
   const body = (
     <EmojiOnlyContext.Provider value={emojiOnly}>
@@ -279,15 +318,17 @@ export function RichText({
               // Last, so it overrides the caller's font size and leading.
               // With a prefix the inner wrapper below carries it instead, so
               // the prefix keeps its own size.
-              !children && emojiOnlyTier && emojiOnlyClasses[emojiOnlyTier],
+              !children && emojiOnlyClassName,
             )}
             data-emoji-only={(!children && emojiOnlyTier) || undefined}
+            data-emoji-art={(!children && emojiArt) || undefined}
           >
             {children}
-            {children && emojiOnlyTier ? (
+            {children && emojiOnlyClassName ? (
               <div
-                className={emojiOnlyClasses[emojiOnlyTier]}
-                data-emoji-only={emojiOnlyTier}
+                className={emojiOnlyClassName}
+                data-emoji-only={emojiOnlyTier || undefined}
+                data-emoji-art={emojiArt || undefined}
               >
                 {body}
               </div>

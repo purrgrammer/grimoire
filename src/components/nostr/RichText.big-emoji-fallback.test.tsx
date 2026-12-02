@@ -39,10 +39,10 @@ afterEach(() => {
   container.remove();
 });
 
-function render(bigEmoji: boolean) {
+function render(bigEmoji: boolean, source: NostrEvent = event) {
   act(() => {
     root.render(
-      <RichText event={event} className="text-sm" options={{ bigEmoji }} />,
+      <RichText event={source} className="text-sm" options={{ bigEmoji }} />,
     );
   });
   return container.firstElementChild as HTMLElement;
@@ -77,5 +77,22 @@ describe("a custom emoji image that fails to load", () => {
     failImage();
     expect(body.textContent).toBe(":gone: 😀");
     expect(body.querySelector("span[title=':gone:']")).not.toBeNull();
+  });
+
+  it("drops the emoji-art layout too, so the shortcode can wrap", () => {
+    const body = render(true, { ...event, content: ":gone:\n:gone::gone:" });
+    expect(body.dataset.emojiArt).toBe("true");
+    expect(body.className).toContain("whitespace-pre ");
+
+    failImage();
+
+    expect(body.dataset.emojiArt).toBeUndefined();
+    expect(body.className).toContain("whitespace-pre-wrap");
+    expect(body.className).toContain("leading-relaxed");
+    expect(body.className).not.toContain("overflow-x-auto");
+    // The tiles that did load are back on the prose alignment.
+    for (const img of body.querySelectorAll("img")) {
+      expect(img.className).not.toContain("align-bottom");
+    }
   });
 });
