@@ -73,27 +73,44 @@ function getSegmenter(): Intl.Segmenter | null {
   return segmenter;
 }
 
-/** A run of text's emoji and line breaks, or null if it holds anything else. */
-function countTextEmoji(
-  text: string,
-): { emoji: number; lineBreaks: number } | null {
+/** What a body has been found to hold so far. */
+interface Tally {
+  emoji: number;
+  custom: number;
+  lineBreaks: number;
+  /** Lines that hold at least one emoji. */
+  rows: number;
+  /** No emoji yet on the current line. */
+  atRowStart: boolean;
+}
+
+function addEmoji(tally: Tally) {
+  tally.emoji++;
+  if (tally.atRowStart) {
+    tally.rows++;
+    tally.atRowStart = false;
+  }
+}
+
+/** Adds a run of text to the tally; false if it holds anything but emoji. */
+function tallyText(text: string, tally: Tally): boolean {
   const graphemes = getSegmenter();
   // No segmenter, no way to tell a ZWJ family from four people: stay normal.
-  if (!graphemes) return null;
+  if (!graphemes) return false;
 
-  let emoji = 0;
-  let lineBreaks = 0;
   for (const { segment } of graphemes.segment(text)) {
     if (/^\s+$/u.test(segment)) {
       // "\r\n" is one grapheme and one break.
-      if (/[\n\r\p{Zl}\p{Zp}]/u.test(segment)) lineBreaks++;
+      if (/[\n\r\p{Zl}\p{Zp}]/u.test(segment)) {
+        tally.lineBreaks++;
+        tally.atRowStart = true;
+      }
       continue;
     }
-    if (!isEmojiGrapheme(segment)) return null;
-    // Bail as soon as the answer is known, so a wall is not walked to its end.
-    if (++emoji > MAX_BIG_EMOJI) return null;
+    if (!isEmojiGrapheme(segment)) return false;
+    addEmoji(tally);
   }
-  return { emoji, lineBreaks };
+  return true;
 }
 
 /** A custom emoji that can only ever render as its broken-image fallback. */
@@ -101,38 +118,69 @@ function hasLoadableUrl(url: unknown): boolean {
   return typeof url === "string" && /^https?:\/\//i.test(url);
 }
 
+/** What is known about a body made of nothing but emoji. */
+export interface EmojiOnlyBody {
+  /** The enlarged size it qualifies for, or null past the big-emoji limits. */
+  tier: EmojiOnlyTier | null;
+  /**
+   * Emoji on two or more lines: a drawing tiled out of emoji, whose rows must
+   * meet. Deliberately unbounded — a 20×20 mosaic is far past
+   * {@link MAX_BIG_EMOJI} and is exactly the post this exists for.
+   */
+  art: boolean;
+  /** Holds at least one NIP-30 custom emoji, whose image sets the row height. */
+  hasCustom: boolean;
+}
+
 /**
- * The size tier for a parsed post body, or null when it is not emoji-only.
+ * Describes a parsed post body, or returns null when it is not emoji-only.
  *
  * Emoji-only means every top-level node is a NIP-30 custom emoji or text made
- * solely of Unicode emoji and whitespace, with between one and
- * {@link MAX_BIG_EMOJI} emoji in total.
+ * solely of Unicode emoji and whitespace, with at least one emoji.
  */
-export function getEmojiOnlyTier(
+export function getEmojiOnlyBody(
   tree: Pick<Root, "children"> | undefined,
-): EmojiOnlyTier | null {
+): EmojiOnlyBody | null {
   if (!tree) return null;
 
-  let emoji = 0;
-  let lineBreaks = 0;
+  const tally: Tally = {
+    emoji: 0,
+    custom: 0,
+    lineBreaks: 0,
+    rows: 0,
+    atRowStart: true,
+  };
 
   for (const node of tree.children) {
     if (node.type === "emoji") {
       if (!hasLoadableUrl(node.url)) return null;
-      emoji++;
+      tally.custom++;
+      addEmoji(tally);
     } else if (node.type === "text") {
-      const counted = countTextEmoji(node.value);
-      if (!counted) return null;
-      emoji += counted.emoji;
-      lineBreaks += counted.lineBreaks;
+      if (!tallyText(node.value, tally)) return null;
     } else {
-      return null;
-    }
-    if (emoji > MAX_BIG_EMOJI || lineBreaks > MAX_BIG_EMOJI_LINE_BREAKS) {
       return null;
     }
   }
 
-  if (emoji === 0) return null;
-  return emoji === 1 ? "single" : "multi";
+  if (tally.emoji === 0) return null;
+
+  const big =
+    tally.emoji <= MAX_BIG_EMOJI &&
+    tally.lineBreaks <= MAX_BIG_EMOJI_LINE_BREAKS;
+  return {
+    tier: big ? (tally.emoji === 1 ? "single" : "multi") : null,
+    art: tally.rows > 1,
+    hasCustom: tally.custom > 0,
+  };
+}
+
+/**
+ * The size tier for a parsed post body, or null when it is not emoji-only or
+ * holds more than {@link MAX_BIG_EMOJI} emoji.
+ */
+export function getEmojiOnlyTier(
+  tree: Pick<Root, "children"> | undefined,
+): EmojiOnlyTier | null {
+  return getEmojiOnlyBody(tree)?.tier ?? null;
 }
