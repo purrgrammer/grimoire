@@ -62,6 +62,7 @@ import db, { type ConcordCommunityRow } from "@/services/db";
 import eventStore from "@/services/event-store";
 import { startConcordStreamAuth } from "@/services/concord-stream-auth";
 import { resetDissolutionMemory } from "@/services/concord-dissolution";
+import { resetMaterializedFolds } from "@/services/concord-state";
 import { selectRelaysForFilter } from "@/services/relay-selection";
 import type { NostrEvent } from "@/types/nostr";
 
@@ -670,6 +671,9 @@ export async function clearCommunities(pubkey: string): Promise<void> {
   resetPlaneSweepMemory();
   resetDissolutionMemory();
   clearDecryptMemo();
+  // The record of which folds `concordKv` holds — emptied above, so a fold the
+  // next session produces must be written again rather than skipped.
+  resetMaterializedFolds();
   // The channel directory holds decrypted community and channel NAMES, which
   // would otherwise outlive the fold they were read from.
   invalidateChannelDirectory();

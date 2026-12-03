@@ -946,3 +946,91 @@ describe("a verified private zap in the timeline", () => {
     feed.stop();
   });
 });
+
+describe("overlapping timeline reads", () => {
+  /** An adapter whose store reads are counted and released by hand. */
+  function gated() {
+    const a = adapter();
+    const releases: Array<() => void> = [];
+    let started = 0;
+    (
+      a as unknown as {
+        read: () => Promise<Message[]>;
+      }
+    ).read = () => {
+      const n = ++started;
+      return new Promise<Message[]>((resolve) =>
+        releases.push(() => resolve([{ id: `read-${n}` } as Message])),
+      );
+    };
+    const readMerged = () =>
+      (
+        a as unknown as {
+          readMerged: (id: unknown) => Promise<Message[]>;
+        }
+      ).readMerged({
+        type: "concord",
+        communityId: idHex,
+        channelId: channelIdHex,
+      });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    return { readMerged, releases, started: () => started, flush };
+  }
+
+  it("runs at most one more read behind the running one, shared by every caller", async () => {
+    // A backfill repaints per relay page while doorbells ring: five reads of
+    // one channel overlapping used to cost five whole reads (#301).
+    const g = gated();
+    const first = g.readMerged();
+    const rest = [
+      g.readMerged(),
+      g.readMerged(),
+      g.readMerged(),
+      g.readMerged(),
+    ];
+    await g.flush();
+    expect(g.started()).toBe(1);
+
+    g.releases[0]();
+    expect((await first)[0].id).toBe("read-1");
+    await g.flush();
+    expect(g.started()).toBe(2);
+
+    g.releases[1]();
+    const answers = await Promise.all(rest);
+    expect(answers.map((m) => m[0].id)).toEqual([
+      "read-2",
+      "read-2",
+      "read-2",
+      "read-2",
+    ]);
+    expect(g.started()).toBe(2);
+  });
+
+  it("never answers a late caller with a read that started before it", async () => {
+    // The running read may predate the write the caller is repainting for, so
+    // sharing IT would drop that write until the next ring.
+    const g = gated();
+    void g.readMerged();
+    await g.flush();
+    const late = g.readMerged();
+    g.releases[0]();
+    await g.flush();
+    g.releases[1]();
+    expect((await late)[0].id).toBe("read-2");
+  });
+
+  it("starts fresh once nothing is running", async () => {
+    const g = gated();
+    const one = g.readMerged();
+    await g.flush();
+    g.releases[0]();
+    await one;
+    await g.flush();
+    const two = g.readMerged();
+    await g.flush();
+    g.releases[1]();
+    expect((await two)[0].id).toBe("read-2");
+    expect(g.started()).toBe(2);
+  });
+});

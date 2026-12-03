@@ -76,9 +76,28 @@ const floors = new Map<string, Map<string, EntityHead>>();
 const floorKey = (community: Community) =>
   `${community.idHex}@${community.rootEpoch}`;
 
+/**
+ * The fold last materialized per community epoch, by identity.
+ *
+ * `foldControlState` hands back the SAME object for an unchanged edition set,
+ * so a repeat fold that produced it has nothing new to write — and writing it
+ * anyway was a Dexie put on every channel resolve (#301).
+ */
+const materialized = new Map<string, FoldedControl>();
+
+/**
+ * Forget which folds were materialized — the logout wipe's door. The table it
+ * mirrors was just emptied, and the folds name the account's rosters and
+ * channels.
+ */
+export function resetMaterializedFolds(): void {
+  materialized.clear();
+}
+
 /** Test seam: forget every carried head floor. */
 export function _resetConcordStateForTests(): void {
   floors.clear();
+  materialized.clear();
 }
 
 /**
@@ -132,7 +151,10 @@ export async function foldStoredControl(
   // session-only on purpose (a persisted floor outlives the held-epoch set it
   // was minted under, and an entity floored under keys we no longer hold can
   // never be re-served, so it would report `incomplete` forever).
-  void writeFoldedControl(community.idHex, community.rootEpoch, folded);
+  if (materialized.get(key) !== folded) {
+    materialized.set(key, folded);
+    void writeFoldedControl(community.idHex, community.rootEpoch, folded);
+  }
   return folded;
 }
 
