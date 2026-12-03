@@ -25,6 +25,12 @@ import { createElement } from "react";
 import { useReqTimelineEnhanced } from "./useReqTimelineEnhanced";
 import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 import { setBlockedRelays } from "@/services/blocked-relays";
+import { getEventValidity } from "@/lib/event-validity";
+import {
+  finalizeEvent,
+  generateSecretKey,
+  type NostrEvent,
+} from "nostr-tools/pure";
 
 const relays: MockRelay[] = [];
 
@@ -159,5 +165,97 @@ describe("useReqTimelineEnhanced relay-set changes", () => {
     expect(result.current.eoseReceived).toBe(true);
     expect(result.current.overallState.status).not.toBe("partial");
     expect(result.current.overallState.status).not.toBe("failed");
+  });
+});
+
+/**
+ * #285. This hook renders the relay's own copy of each event rather than what
+ * the store retained, so the store refusing a forged event protected nothing:
+ * `eventStore.add()` returned null, the return value was ignored, and the copy
+ * went into the timeline as its claimed author's.
+ */
+describe("useReqTimelineEnhanced event validation", () => {
+  function signedNote(content: string): NostrEvent {
+    return finalizeEvent(
+      { kind: 1, created_at: 1_700_000_000, tags: [], content },
+      generateSecretKey(),
+    );
+  }
+
+  it("does not return an event whose signature does not verify", async () => {
+    const good = signedNote("genuine");
+    // A relay re-attributing its own text to someone else's pubkey.
+    const forged = {
+      ...signedNote("x"),
+      content: "forged",
+      id: "f".repeat(64),
+    };
+    const a = await relay({ kind: "normal", events: [good, forged] });
+    const eventStore = new EventStore();
+
+    const { result } = renderHook(
+      () => useReqTimelineEnhanced("validate-1", { kinds: [1] }, [a.url]),
+      { wrapper: wrapper(eventStore) },
+    );
+
+    await waitFor(() => expect(result.current.eoseReceived).toBe(true));
+
+    expect(result.current.events.map((e) => e.content)).toEqual(["genuine"]);
+    expect(eventStore.getEvent(forged.id)).toBeUndefined();
+  });
+
+  it("returns invalid events, identifiable as such, when asked to", async () => {
+    const good = signedNote("genuine");
+    const tampered = { ...signedNote("original"), content: "tampered" };
+    const a = await relay({ kind: "normal", events: [good, tampered] });
+    const eventStore = new EventStore();
+
+    const { result } = renderHook(
+      () =>
+        useReqTimelineEnhanced("validate-2", { kinds: [1] }, [a.url], {
+          includeInvalid: true,
+        }),
+      { wrapper: wrapper(eventStore) },
+    );
+
+    await waitFor(() => expect(result.current.events).toHaveLength(2));
+
+    const byContent = new Map(
+      result.current.events.map((e) => [e.content, getEventValidity(e)]),
+    );
+    expect(byContent.get("genuine")).toEqual({ valid: true });
+    expect(byContent.get("tampered")).toEqual({ valid: false, reason: "id" });
+    // Shown is not stored: nothing else in the app can read it back.
+    expect(eventStore.getEvent(tampered.id)).toBeUndefined();
+  });
+
+  it("lets the genuine event replace a forged copy with the same id", async () => {
+    // The timeline dedupes by id, and an id is only a claim until the event
+    // verifies. A relay that answers first with a mangled copy must not hold
+    // the slot against the real one.
+    const good = signedNote("genuine");
+    const forged = { ...good, content: "forged" };
+    const liar = await relay({ kind: "normal", events: [forged] });
+    const eventStore = new EventStore();
+
+    const { result, rerender } = renderHook(
+      ({ urls }: { urls: string[] }) =>
+        useReqTimelineEnhanced("validate-3", { kinds: [1] }, urls, {
+          stream: true,
+          includeInvalid: true,
+        }),
+      { initialProps: { urls: [liar.url] }, wrapper: wrapper(eventStore) },
+    );
+
+    await waitFor(() =>
+      expect(result.current.events.map((e) => e.content)).toEqual(["forged"]),
+    );
+
+    const honest = await relay({ kind: "normal", events: [good] });
+    rerender({ urls: [liar.url, honest.url] });
+
+    await waitFor(() =>
+      expect(result.current.events.map((e) => e.content)).toEqual(["genuine"]),
+    );
   });
 });
