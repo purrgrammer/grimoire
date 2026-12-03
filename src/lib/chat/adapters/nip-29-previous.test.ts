@@ -99,12 +99,23 @@ async function start(
   return relay;
 }
 
-/** Open the pane and wait for its first batch, as ChatViewer does. */
-async function open(conversation: Conversation): Promise<Nip29Adapter> {
+/**
+ * Open the pane and wait for its first batch, as ChatViewer does — or, given
+ * `expected`, for the first batch holding all of them. The timeline emits as
+ * soon as the store has anything for the group, so when another pane already
+ * loaded a same-named group, the first batch is that relay's events alone.
+ */
+async function open(
+  conversation: Conversation,
+  expected: readonly NostrEvent[] = [],
+): Promise<Nip29Adapter> {
   const adapter = new Nip29Adapter();
   adapters.push(adapter);
   await new Promise<void>((resolve) => {
-    adapter.loadMessages(conversation).subscribe(() => resolve());
+    adapter.loadMessages(conversation).subscribe((messages) => {
+      const ids = new Set(messages.map((m) => m.id));
+      if (expected.every((event) => ids.has(event.id))) resolve();
+    });
   });
   return adapter;
 }
@@ -157,8 +168,8 @@ describe("NIP-29 timeline references", () => {
     const relay = await start(here);
     const other = await start(elsewhere);
     const conversation = pane(relay, group);
-    await open(pane(other, group));
-    const adapter = await open(conversation);
+    await open(pane(other, group), elsewhere);
+    const adapter = await open(conversation, here);
 
     await adapter.sendMessage(conversation, "hello");
 
