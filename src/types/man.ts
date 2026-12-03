@@ -1020,7 +1020,7 @@ export const manPages: Record<string, ManPageEntry> = {
     section: "1",
     synopsis: "log",
     description:
-      "View ephemeral log of relay operations for debugging and introspection. Shows PUBLISH events with per-relay status (success/error/pending), CONNECT/DISCONNECT events, AUTH challenges and results, and relay NOTICE messages. Click on failed relays to retry publishing. Filter by event type using tabs. Log is ephemeral and stored in memory only.",
+      "View ephemeral log of relay operations for debugging and introspection. Shows PUBLISH events with per-relay status (success/error/pending), CONNECT/DISCONNECT events, AUTH challenges and results, relay NOTICE messages, and every REQ opened on a relay with how it closed (by the client, by the relay with its reason, or by a lost connection). Click on failed relays to retry publishing. Filter by event type using tabs. Log is ephemeral and stored in memory only.",
     examples: ["log    Open event log viewer"],
     seeAlso: ["conn", "relay", "post"],
     appId: "log",

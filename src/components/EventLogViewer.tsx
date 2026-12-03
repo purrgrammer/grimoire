@@ -20,6 +20,8 @@ import {
   ChevronDown,
   ChevronRight,
   AlertTriangle,
+  ListFilter,
+  ListX,
 } from "lucide-react";
 import { Virtuoso } from "react-virtuoso";
 import { Button } from "./ui/button";
@@ -35,6 +37,8 @@ import {
   type ErrorLogEntry,
   type AuthLogEntry,
   type NoticeLogEntry,
+  type ReqLogEntry,
+  type CloseLogEntry,
   type RelayStatusEntry,
 } from "@/services/event-log";
 import { formatTimestamp } from "@/hooks/useLocale";
@@ -48,11 +52,12 @@ import { EventErrorBoundary } from "./EventErrorBoundary";
 // Tab Filters
 // ============================================================================
 
-type TabFilter = "all" | "publish" | "connect" | "auth" | "notice";
+type TabFilter = "all" | "publish" | "req" | "connect" | "auth" | "notice";
 
 const TAB_TYPE_MAP: Record<TabFilter, EventLogType[] | undefined> = {
   all: undefined,
   publish: ["PUBLISH"],
+  req: ["REQ", "CLOSE"],
   connect: ["CONNECT", "DISCONNECT", "ERROR"],
   auth: ["AUTH"],
   notice: ["NOTICE"],
@@ -61,6 +66,7 @@ const TAB_TYPE_MAP: Record<TabFilter, EventLogType[] | undefined> = {
 const TAB_FILTERS: { value: TabFilter; label: string }[] = [
   { value: "all", label: "All" },
   { value: "publish", label: "Publish" },
+  { value: "req", label: "Req" },
   { value: "connect", label: "Connect" },
   { value: "auth", label: "Auth" },
   { value: "notice", label: "Notice" },
@@ -90,6 +96,19 @@ function formatRelayTime(
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
 }
+
+/** How long a subscription stayed open */
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${ms}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`;
+}
+
+const CLOSE_CAUSE_LABEL: Record<CloseLogEntry["by"], string> = {
+  client: "closed by client",
+  relay: "closed by relay",
+  disconnect: "connection lost",
+};
 
 // ============================================================================
 // Shared row layout
@@ -449,6 +468,140 @@ function NoticeEntry({ entry }: { entry: NoticeLogEntry }) {
   );
 }
 
+/**
+ * One-line summary of what a REQ asked for. Filters come from our own code,
+ * but their values (ids, pubkeys, search strings) can be long — the row
+ * truncates; the full JSON is in the details.
+ */
+function summarizeFilters(filters: ReqLogEntry["filters"]): string {
+  return filters
+    .map((f) => {
+      const parts: string[] = [];
+      if (f.kinds?.length) parts.push(`k:${f.kinds.join(",")}`);
+      if (f.ids?.length) parts.push(`ids:${f.ids.length}`);
+      if (f.authors?.length) parts.push(`authors:${f.authors.length}`);
+      for (const [key, value] of Object.entries(f)) {
+        if (key.startsWith("#") && Array.isArray(value)) {
+          parts.push(`${key}:${value.length}`);
+        }
+      }
+      if (f.search) parts.push("search");
+      if (f.since !== undefined) parts.push("since");
+      if (f.until !== undefined) parts.push("until");
+      if (f.limit !== undefined) parts.push(`limit:${f.limit}`);
+      return parts.length ? parts.join(" ") : "{}";
+    })
+    .join(" | ");
+}
+
+function ReqDetails({ entry }: { entry: ReqLogEntry | CloseLogEntry }) {
+  return (
+    <>
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span className="text-muted-foreground">Subscription:</span>
+        <span className="font-mono truncate">{entry.subId}</span>
+      </div>
+      <pre className="font-mono text-[10px] text-muted-foreground whitespace-pre-wrap break-all max-h-48 overflow-auto">
+        {JSON.stringify(entry.filters, null, 2)}
+      </pre>
+      <div className="flex items-center gap-1.5">
+        <span className="text-muted-foreground">Time:</span>
+        <span className="tabular-nums">
+          {formatTimestamp(entry.timestamp / 1000, "absolute")}
+        </span>
+      </div>
+    </>
+  );
+}
+
+function ReqEntry({ entry }: { entry: ReqLogEntry }) {
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <EntryRow
+      icon={<ListFilter className="size-3.5 text-info" />}
+      tooltip="REQ opened"
+      timestamp={entry.timestamp}
+      expanded={expanded}
+      onToggle={() => setExpanded(!expanded)}
+      details={
+        <div className="space-y-1">
+          <ReqDetails entry={entry} />
+        </div>
+      }
+    >
+      <RelayLink
+        url={entry.relay}
+        showInboxOutbox={false}
+        className="shrink-0 max-w-[50%]"
+      />
+      <span className="min-w-0 truncate font-mono text-muted-foreground">
+        {summarizeFilters(entry.filters)}
+      </span>
+    </EntryRow>
+  );
+}
+
+function CloseEntry({ entry }: { entry: CloseLogEntry }) {
+  const [expanded, setExpanded] = useState(false);
+  // A client CLOSE is routine; the other two are worth noticing.
+  const abnormal = entry.by !== "client";
+
+  return (
+    <EntryRow
+      icon={
+        <ListX
+          className={cn(
+            "size-3.5",
+            abnormal ? "text-warning" : "text-muted-foreground",
+          )}
+        />
+      }
+      tooltip={`REQ ${CLOSE_CAUSE_LABEL[entry.by]}`}
+      timestamp={entry.timestamp}
+      expanded={expanded}
+      onToggle={() => setExpanded(!expanded)}
+      details={
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted-foreground">Closed:</span>
+            <span className={cn(abnormal && "text-warning")}>
+              {CLOSE_CAUSE_LABEL[entry.by]}
+            </span>
+            {entry.openedAt !== undefined && (
+              <span className="text-muted-foreground tabular-nums">
+                after {formatDuration(entry.timestamp - entry.openedAt)}
+              </span>
+            )}
+          </div>
+          {entry.reason && (
+            <div className="text-warning break-words font-mono">
+              {entry.reason}
+            </div>
+          )}
+          <ReqDetails entry={entry} />
+        </div>
+      }
+    >
+      <RelayLink
+        url={entry.relay}
+        showInboxOutbox={false}
+        className="shrink-0 max-w-[50%]"
+      />
+      <span
+        className={cn(
+          "min-w-0 truncate font-mono",
+          abnormal ? "text-warning" : "text-muted-foreground",
+        )}
+      >
+        {abnormal
+          ? entry.reason || CLOSE_CAUSE_LABEL[entry.by]
+          : summarizeFilters(entry.filters)}
+      </span>
+    </EntryRow>
+  );
+}
+
 function LogEntryRenderer({
   entry,
   onRetry,
@@ -476,6 +629,10 @@ function LogEntryRenderer({
       return <AuthEntry entry={entry as AuthLogEntry} />;
     case "NOTICE":
       return <NoticeEntry entry={entry as NoticeLogEntry} />;
+    case "REQ":
+      return <ReqEntry entry={entry} />;
+    case "CLOSE":
+      return <CloseEntry entry={entry} />;
     default:
       return null;
   }
