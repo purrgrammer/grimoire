@@ -32,6 +32,7 @@ import {
 } from "@/lib/concord/channels";
 import type { Channel } from "@/lib/concord/types";
 import { cn } from "@/lib/utils";
+import { useSidebarKeyRow } from "@/components/chat/list-pane-keys";
 import { InCallCount } from "@/components/call/InCallCount";
 
 /**
@@ -315,6 +316,7 @@ function ChannelRow({
   // A muted row carries no count and no weight — that is what muting IS. The
   // row itself stays exactly where it was and stays readable.
   const hasUnread = !muted && (unread?.count ?? 0) > 0;
+  const keyRow = useSidebarKeyRow(`channel:${channel.idHex}`);
   return (
     <NotifLevelMenu
       pinned={pinned}
@@ -333,11 +335,13 @@ function ChannelRow({
         type="button"
         onClick={() => onSelect(channel.idHex)}
         title={channel.idHex}
+        {...keyRow}
         className={cn(
           "flex w-full cursor-crosshair items-center gap-1.5 px-2 py-0.5 text-left text-sm hover:bg-muted/50",
           selected && "bg-muted/70 font-medium",
           hasUnread && "font-semibold text-foreground",
           muted && "text-muted-foreground",
+          keyRow.className,
         )}
       >
         <Icon className="size-3 flex-shrink-0 text-muted-foreground" />

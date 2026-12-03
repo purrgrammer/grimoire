@@ -24,6 +24,7 @@ import { useConcordPrefs } from "@/hooks/useConcordPrefs";
 import { groupRowRef } from "@/lib/nip29/row-ref";
 import { partitionPinned } from "@/lib/concord/channels";
 import { cn } from "@/lib/utils";
+import { useSidebarKeyRow } from "@/components/chat/list-pane-keys";
 import type { GroupEntry } from "@/hooks/useNip29GroupList";
 import { groupKey, type GroupSelection } from "@/lib/nip29/group-selection";
 
@@ -149,6 +150,7 @@ function Nip29GroupRow({
   const pinned = isRowPinned(row);
   const muted = isRowMuted(row);
   const selection = { groupId: group.groupId, relayUrl: group.relayUrl };
+  const keyRow = useSidebarKeyRow(`group:${groupKey(group)}`);
   // A muted row is the reader saying they do not want to be told, so it carries
   // no badge and needs no way to clear one — same as a muted Concord channel.
   const waiting = !muted && (unread?.count ?? 0) > 0 ? unread : undefined;
@@ -166,11 +168,13 @@ function Nip29GroupRow({
       <button
         type="button"
         onClick={() => onSelect(selection)}
+        {...keyRow}
         className={cn(
           "flex w-full cursor-crosshair items-center gap-1.5 px-2 py-0.5 text-left text-sm hover:bg-muted/50",
           selected && "bg-muted/70 font-medium",
           muted && "text-muted-foreground",
           waiting && "font-semibold text-foreground",
+          keyRow.className,
         )}
         // The relay, because two groups can share a name and only the host
         // tells them apart — in the title rather than the row, which has no

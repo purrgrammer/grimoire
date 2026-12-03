@@ -14,6 +14,15 @@ import * as VisuallyHidden from "@radix-ui/react-visually-hidden";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useNip29GroupList, type GroupEntry } from "@/hooks/useNip29GroupList";
 import { useGroupMetadata } from "@/hooks/useGroupMetadata";
+import { useCopy } from "@/hooks/useCopy";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
+import { useListPaneKeys } from "./chat/list-pane-keys";
+import { WindowIdContext } from "@/core/window-id-context";
+import { toast } from "sonner";
 
 /**
  * Format relay URL for display
@@ -28,10 +37,13 @@ function formatRelayForDisplay(url: string): string {
 const GroupListItem = memo(function GroupListItem({
   group,
   isSelected,
+  keySelected,
   onClick,
 }: {
   group: GroupEntry;
   isSelected: boolean;
+  /** Whether the keyboard selection (issue #21) is on this row. */
+  keySelected: boolean;
   onClick: () => void;
 }) {
   const isUnmanagedGroup = group.groupId === "_";
@@ -46,9 +58,11 @@ const GroupListItem = memo(function GroupListItem({
 
   return (
     <div
+      {...selectedItemProps(keySelected)}
       className={cn(
         "flex flex-col gap-0 px-2 py-0.5 cursor-crosshair hover:bg-muted/50 transition-colors border-b",
         isSelected && "bg-muted/70",
+        selectedItemProps(keySelected).className,
       )}
       onClick={onClick}
     >
@@ -199,6 +213,31 @@ export function GroupListViewer({ identifier }: GroupListViewerProps) {
     [sidebarWidth],
   );
 
+  // Per-window keys (issue #21): ↑/↓ walk the groups, Enter opens the selected
+  // one and `c` copies its `relay'group` address. Once the reader clicks into
+  // the conversation, the keys are the conversation's own.
+  const { copy } = useCopy();
+  const selection = useKeyboardSelection({
+    items: groups,
+    getId: (group) => `${group.relayUrl}'${group.groupId}`,
+    label: "Group",
+    onOpen: handleGroupSelect,
+  });
+  const keyedGroup = selection.selectedItem;
+  const panes = useListPaneKeys(
+    {
+      ...selection.actions,
+      copy: () => {
+        if (!keyedGroup) return false;
+        void copy(
+          `${formatRelayForDisplay(keyedGroup.relayUrl)}'${keyedGroup.groupId}`,
+        );
+        toast.success("Group ID copied");
+      },
+    },
+    !isMobile,
+  );
+
   // Only require sign-in if no identifier is provided (viewing own groups)
   if (!targetPubkey) {
     return (
@@ -227,11 +266,15 @@ export function GroupListViewer({ identifier }: GroupListViewerProps) {
 
   // Group list content - reused in both mobile sheet and desktop sidebar
   const groupListContent = (
-    <div className="flex-1 overflow-y-auto">
+    <div className="flex-1 overflow-y-auto" {...selection.listProps}>
+      <KeyboardSelectionStatus status={selection.status} />
       {groups.map((group) => (
         <GroupListItem
           key={`${group.relayUrl}'${group.groupId}`}
           group={group}
+          keySelected={selection.isSelected(
+            `${group.relayUrl}'${group.groupId}`,
+          )}
           isSelected={
             selectedGroup?.groupId === group.groupId &&
             selectedGroup?.relayUrl === group.relayUrl
@@ -262,11 +305,13 @@ export function GroupListViewer({ identifier }: GroupListViewerProps) {
 
   // Chat view content
   const chatContent = selectedGroup ? (
-    <MemoizedChatViewer
-      groupId={selectedGroup.groupId}
-      relayUrl={selectedGroup.relayUrl}
-      headerPrefix={sidebarToggle}
-    />
+    <WindowIdContext.Provider value={panes.conversationId}>
+      <MemoizedChatViewer
+        groupId={selectedGroup.groupId}
+        relayUrl={selectedGroup.relayUrl}
+        headerPrefix={sidebarToggle}
+      />
+    </WindowIdContext.Provider>
   ) : (
     <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
       {isMobile ? (
@@ -311,6 +356,7 @@ export function GroupListViewer({ identifier }: GroupListViewerProps) {
       <aside
         className="flex flex-col border-r bg-background"
         style={{ width: sidebarWidth }}
+        {...panes.listPaneProps}
       >
         {groupListContent}
       </aside>
@@ -325,7 +371,9 @@ export function GroupListViewer({ identifier }: GroupListViewerProps) {
       />
 
       {/* Right panel: Chat view */}
-      <div className="flex-1 min-w-0">{chatContent}</div>
+      <div className="flex-1 min-w-0" {...panes.conversationPaneProps}>
+        {chatContent}
+      </div>
     </div>
   );
 }

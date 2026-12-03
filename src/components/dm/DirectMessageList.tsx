@@ -16,6 +16,7 @@ import { UserName } from "@/components/nostr/UserName";
 import { RowMenu } from "@/components/chat/RowMenu";
 import { MutedSection } from "@/components/chat/MutedSection";
 import { cn } from "@/lib/utils";
+import { useSidebarKeyRow } from "@/components/chat/list-pane-keys";
 import type { DmConversationSummary } from "@/hooks/useDirectMessages";
 import type { BackfillProgress } from "@/services/dm-inbox";
 import { DM_UNREAD_CAP } from "@/services/dm-store";
@@ -135,6 +136,7 @@ function DirectMessageRow({
   const row = dmRowRef(conversation.conversationId);
   const pinned = isRowPinned(row);
   const muted = isRowMuted(row);
+  const keyRow = useSidebarKeyRow(`dm:${conversation.conversationId}`);
 
   // Deliberately the same row as a Concord channel: `py-0.5`, a `size-3` icon,
   // one `ml-auto` group on the right. They sit in the same column under
@@ -153,11 +155,13 @@ function DirectMessageRow({
       <button
         type="button"
         onClick={() => onSelect(conversation.conversationId)}
+        {...keyRow}
         className={cn(
           "flex w-full cursor-crosshair items-center gap-1.5 px-2 py-0.5 text-left text-sm hover:bg-muted/50",
           selected && "bg-muted/70 font-medium",
           conversation.unread && !muted && "font-semibold text-foreground",
           muted && "text-muted-foreground",
+          keyRow.className,
         )}
       >
         <Icon className="size-3 flex-shrink-0 text-muted-foreground" />
