@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { saveBlob } from "./files";
 import { openExternal } from "./links";
 import { classifyNavigation, isNativeApp } from "./platform";
+import { notifyWake } from "@/lib/wake-signal";
 
 /**
  * Android shell behaviour for the Capacitor build: the hardware Back button,
@@ -183,6 +184,10 @@ export async function installNativeShell(router: ShellRouter): Promise<void> {
   document.documentElement.dataset.native = "android";
 
   interceptLinks(router);
+
+  // Android freezes the WebView in the background and its sockets die
+  // unannounced. Same mechanism as a laptop waking: see `wake-signal.ts`.
+  await App.addListener("resume", () => notifyWake("resume"));
 
   await App.addListener("backButton", () => {
     const action = decideBack({

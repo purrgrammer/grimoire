@@ -14,6 +14,8 @@ import {
 } from "@/services/blocked-relays";
 import defaultPool from "@/services/relay-pool";
 import defaultEventStore from "@/services/event-store";
+import { LIVE_RECONNECT } from "./relay-reconnect";
+import { createResumeCursor } from "./resume-cursor";
 
 export type RequestEventsOptions = GroupRequestOptions & {
   pool?: RelayPool;
@@ -48,6 +50,12 @@ const REQUEST_TIMEOUT_MS = 10_000;
 
 /** Backoff before reopening a subscription the relay closed cleanly. */
 const RESUBSCRIBE_DELAY_MS = 5_000;
+
+/**
+ * Connection retries for a one-shot read. Bounded, unlike a live stream's: the
+ * caller is waiting on an answer and its own deadline ends the attempt.
+ */
+const ONE_SHOT_RECONNECT = 5;
 
 /** Upper bound on the per-subscription dedupe set. */
 const MAX_SEEN_IDS = 20_000;
@@ -218,6 +226,7 @@ export function requestEventsWithOutcome(
         eoseTimeout: options?.timeout ?? REQUEST_TIMEOUT_MS,
         // A one-shot never reopens; it is torn down as soon as it settles.
         resubscribe: false,
+        reconnect: ONE_SHOT_RECONNECT,
         onStatus: (state) => {
           latest = state;
           if (!Object.values(state.relays).includes("pending")) finish();
@@ -275,7 +284,11 @@ export function streamWithEose(
      * relay that CLOSEs after EOSE.
      */
     resubscribe?: RelayReqOptions["resubscribe"];
-    /** Retry connection errors. */
+    /**
+     * Retry connection errors. Defaults to retrying for as long as the stream
+     * is subscribed (`LIVE_RECONNECT`); a re-issued REQ resumes from where
+     * that relay had got to rather than replaying its stored events.
+     */
     reconnect?: RelayReqOptions["reconnect"];
   },
 ): Observable<NostrEvent> {
@@ -286,7 +299,7 @@ export function streamWithEose(
     onStatus,
     eoseTimeout = 15_000,
     resubscribe = { delay: RESUBSCRIBE_DELAY_MS },
-    reconnect = 5,
+    reconnect = LIVE_RECONNECT,
   } = options ?? {};
 
   // Blocked relays are dropped by the pool before a socket is opened, so they
@@ -312,6 +325,11 @@ export function streamWithEose(
     // those would never reach the caller.
     const seen = new Set<string>();
     let eoseEmitted = false;
+    // One per relay: each resumes from what IT delivered, so a relay that was
+    // away for an hour is not asked to start where a healthy one has got to.
+    const cursors = new Map(
+      targets.map((url) => [url, createResumeCursor(filters)]),
+    );
 
     let eoseTimer: ReturnType<typeof setTimeout> | undefined;
     let lastStatus = "";
@@ -397,11 +415,15 @@ export function streamWithEose(
     });
 
     const sub = pool
-      .req(targets, filters, { resubscribe, reconnect })
+      .req(targets, (relay) => cursors.get(relay.url)?.filters ?? filters, {
+        resubscribe,
+        reconnect,
+      })
       .subscribe({
         next: (message) => {
           switch (message.type) {
             case "EVENT": {
+              cursors.get(message.from)?.seen(message.event);
               // Mirrors what pool.subscription({ eventStore }) did via
               // mapEventsToStore: add every copy, emit the instance the store
               // retained, and drop what the store rejects.
@@ -442,6 +464,7 @@ export function streamWithEose(
             case "EOSE":
             case "CLOSED":
             case "ERROR":
+              if (message.type === "EOSE") cursors.get(message.from)?.eose();
               // This outcome describes the initial history read. A relay may
               // close its live tail AFTER a real EOSE without invalidating it.
               if (
