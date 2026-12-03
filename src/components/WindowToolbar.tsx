@@ -1,5 +1,4 @@
 import {
-  X,
   Pencil,
   MoreVertical,
   WandSparkles,
@@ -26,6 +25,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
+import { CloseWindowButton } from "@/components/CloseWindowButton";
 import { SpellDialog } from "@/components/nostr/SpellDialog";
 import { reconstructCommand as reconstructReqCommand } from "@/lib/spell-conversion";
 import { toast } from "sonner";
@@ -250,18 +250,7 @@ export function WindowToolbar({
           )}
         </>
       )}
-      {onClose && (
-        <Button
-          variant="link"
-          size="icon"
-          className="h-10 w-10 md:h-9 md:w-9 text-muted-foreground"
-          onClick={onClose}
-          title="Close window"
-          aria-label="Close window"
-        >
-          <X className="size-5 md:size-4" />
-        </Button>
-      )}
+      {onClose && <CloseWindowButton onClose={onClose} />}
     </>
   );
 }
