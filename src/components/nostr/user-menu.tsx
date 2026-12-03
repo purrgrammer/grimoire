@@ -139,7 +139,9 @@ export default function UserMenu() {
   }
 
   function openWallet() {
-    addWindow("wallet", {}, "Wallet");
+    // Third argument is the window's command string, not a label: the toolbar
+    // shows it in "Edit command" and puts it in the pop-out URL.
+    addWindow("wallet", {}, "wallet");
   }
 
   function openDonate() {

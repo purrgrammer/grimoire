@@ -18,6 +18,36 @@
       content="black-translucent"
     />
     <title>grimoire - a nostr client for magicians</title>
+    <script>
+      // Pre-paint theme guard. The stylesheet's own colours are the light
+      // theme and ThemeProvider only runs once the bundle has loaded, so
+      // without this a dark theme starts with a white page. Mirrors
+      // src/lib/themes: no saved choice means "dark", and "system" follows
+      // prefers-color-scheme. The two values are the dark theme's background
+      // and foreground (src/lib/themes/builtin/dark.ts); applyTheme()
+      // overwrites both. src/lib/themes/system.test.tsx holds them in sync.
+      (function () {
+        try {
+          var id = "dark";
+          var saved = localStorage.getItem("grimoire-theme");
+          if (saved) id = JSON.parse(saved).themeId || "dark";
+          if (id === "system") {
+            id =
+              window.matchMedia &&
+              !window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "light"
+                : "dark";
+          }
+          if (id === "dark") {
+            var style = document.documentElement.style;
+            style.setProperty("--background", "222.2 84% 4.9%");
+            style.setProperty("--foreground", "210 40% 98%");
+          }
+        } catch (e) {
+          // Storage or matchMedia refused: ThemeProvider decides after load.
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -45,6 +45,12 @@ library and protocol questions — prefer them over recalling API shapes.
 - A singleton `EventStore` — the single source of truth for all Nostr events
 - Reactive: components subscribe via hooks and update on new events
 - Handles replaceable events and deduplication automatically
+- Verifies every event on `add()` and returns `null` for a forged one. The
+  singleton is a subclass that verifies *first*: upstream's check sits after
+  two early returns (kind 5, and events matching a recorded deletion) that
+  would otherwise accept unsigned input. Code that keeps a relay's own copy
+  instead of reading from the store — the REQ timeline — must check
+  `getEventValidity()` (`src/lib/event-validity.ts`) itself.
 
 **Relay state** (`src/services/relay-liveness.ts`)
 

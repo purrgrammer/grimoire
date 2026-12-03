@@ -167,3 +167,64 @@ export function validateZapSupport(lnurlData: LnUrlPayResponse): void {
     throw new Error("Invalid nostrPubkey format in LNURL response");
   }
 }
+
+/** What a LUD-06 metadata string says in text. */
+export interface LnurlMetadata {
+  /** The `text/plain` entry — the short description. */
+  description?: string;
+  /** The `text/identifier` (LUD-16) entry, else `text/email`. */
+  identifier?: string;
+}
+
+/**
+ * LUD-06 allows a base64 image of up to 136,536 characters alongside the text
+ * entries; anything much larger than that is not metadata worth parsing.
+ */
+const MAX_LNURL_METADATA_LENGTH = 200_000;
+/** A display cap: these strings come from a wallet or a remote service. */
+const MAX_LNURL_METADATA_TEXT_LENGTH = 640;
+
+/**
+ * Read the text entries out of a LUD-06 metadata string — the JSON array of
+ * `[mime, content]` pairs an LNURL-pay service commits its invoice to, e.g.
+ * `[["text/plain","Coffee"],["text/identifier","alice@example.com"]]`.
+ *
+ * The input is untrusted (it arrives as a wallet transaction description), so
+ * this returns `null` for anything that is not such an array or that carries
+ * neither a description nor an identifier, and never throws. Only strings are
+ * read; images and unknown mime types are ignored.
+ */
+export function parseLnurlMetadata(raw: unknown): LnurlMetadata | null {
+  if (typeof raw !== "string") return null;
+  if (raw.length > MAX_LNURL_METADATA_LENGTH) return null;
+  // Cheap reject before JSON.parse: most descriptions are plain prose.
+  if (!raw.trimStart().startsWith("[")) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+
+  const texts = new Map<string, string>();
+  for (const entry of parsed) {
+    if (!Array.isArray(entry)) continue;
+    const [mime, content] = entry as unknown[];
+    if (typeof mime !== "string" || typeof content !== "string") continue;
+    const text = content.trim().slice(0, MAX_LNURL_METADATA_TEXT_LENGTH);
+    // First entry of a type wins; LUD-06 allows only one of each anyway.
+    if (text && !texts.has(mime)) texts.set(mime, text);
+  }
+
+  const description = texts.get("text/plain");
+  // Both are `name@domain`; anything else is not shown as an address.
+  const identifier = [
+    texts.get("text/identifier"),
+    texts.get("text/email"),
+  ].find((value) => value !== undefined && /^[^\s@]+@[^\s@]+$/.test(value));
+  if (!description && !identifier) return null;
+
+  return { description, identifier };
+}
