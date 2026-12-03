@@ -487,3 +487,56 @@ export function reconstructCommand(
 
   return parts.join(" ");
 }
+
+/**
+ * Outcome of decoding a spell for display: the spell, or the message of the
+ * error `decodeSpell` threw.
+ */
+export type SpellDecodeResult =
+  { ok: true; spell: ParsedSpell } | { ok: false; error: string };
+
+/**
+ * `decodeSpell` that reports failure as a value instead of throwing.
+ *
+ * Renderers use this so only the decode sits inside `try` — JSX built inside
+ * a `try` suggests render errors of its children are caught, and they are not.
+ */
+export function tryDecodeSpell(event: SpellEvent): SpellDecodeResult {
+  try {
+    return { ok: true, spell: decodeSpell(event) };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "Unknown error",
+    };
+  }
+}
+
+/** A spell filter for display, where since/until may be relative ("7d"). */
+export type SpellDisplayFilter = Omit<NostrFilter, "since" | "until"> & {
+  since?: number | string;
+  until?: number | string;
+};
+
+/**
+ * The spell's filter with relative `since`/`until` tag values (e.g. "7d",
+ * "now") filled in when the decoded filter has no absolute timestamp.
+ */
+export function buildSpellDisplayFilter(
+  spell: ParsedSpell,
+  event: SpellEvent,
+): SpellDisplayFilter {
+  const displayFilter: SpellDisplayFilter = { ...spell.filter };
+
+  const sinceTag = event.tags.find((t) => t[0] === "since")?.[1];
+  const untilTag = event.tags.find((t) => t[0] === "until")?.[1];
+
+  if (sinceTag && !displayFilter.since) {
+    displayFilter.since = sinceTag;
+  }
+  if (untilTag && !displayFilter.until) {
+    displayFilter.until = untilTag;
+  }
+
+  return displayFilter;
+}

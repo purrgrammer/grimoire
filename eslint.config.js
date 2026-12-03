@@ -251,7 +251,7 @@ export default tseslint.config(
       "preserve-caught-error": "error", // rethrow without `{ cause }`
       "no-useless-assignment": "error",
       // react-hooks 7 ships the React Compiler rule set in `recommended`:
-      "react-hooks/error-boundaries": "warn",
+      "react-hooks/error-boundaries": "error",
       "react-hooks/set-state-in-effect": "warn",
       "react-hooks/set-state-in-render": "error",
       "react-hooks/refs": "warn",

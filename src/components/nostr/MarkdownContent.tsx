@@ -2,7 +2,6 @@ import { useMemo, useCallback } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { remarkNostrMentions } from "applesauce-content/markdown";
-import { nip19 } from "nostr-tools";
 import { UserName } from "./UserName";
 import { EmbeddedEvent } from "./EmbeddedEvent";
 import { MediaEmbed } from "./MediaEmbed";
@@ -10,6 +9,7 @@ import { SyntaxHighlight } from "@/components/SyntaxHighlight";
 import { CodeCopyButton } from "@/components/CodeCopyButton";
 import { useCopy } from "@/hooks/useCopy";
 import { useAddWindow } from "@/core/state";
+import { parseNostrMentionHref } from "@/lib/nostr-mention-href";
 import type { NostrEvent } from "@/types/nostr";
 
 /**
@@ -23,107 +23,73 @@ function NostrMention({
   sourceEvent?: NostrEvent;
 }) {
   const addWindow = useAddWindow();
+  const mention = parseNostrMentionHref(href);
 
-  try {
-    // Remove nostr: prefix and any trailing characters
-    const cleanHref = href.replace(/^nostr:/, "").trim();
-
-    // If it doesn't look like a nostr identifier, just return the href as-is
-    if (!cleanHref.match(/^(npub|nprofile|note|nevent|naddr)/)) {
+  switch (mention.type) {
+    case "profile":
       return (
-        <a
-          href={href}
-          className="text-accent underline decoration-dotted break-all"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          {href}
-        </a>
+        <span className="inline-flex items-center">
+          <UserName
+            pubkey={mention.pubkey}
+            className="text-accent font-semibold"
+          />
+        </span>
+      );
+    case "event":
+      return (
+        <EmbeddedEvent
+          eventPointer={mention.pointer}
+          context={sourceEvent}
+          onOpen={(id) => {
+            addWindow(
+              "open",
+              { id: id as string },
+              `Event ${(id as string).slice(0, 8)}...`,
+            );
+          }}
+        />
+      );
+    case "address": {
+      const { pointer } = mention;
+      return (
+        <EmbeddedEvent
+          addressPointer={pointer}
+          context={sourceEvent}
+          onOpen={(opened) => {
+            addWindow(
+              "open",
+              opened,
+              `${pointer.kind}:${pointer.identifier.slice(0, 8)}...`,
+            );
+          }}
+        />
       );
     }
-
-    const parsed = nip19.decode(cleanHref);
-
-    switch (parsed.type) {
-      case "npub":
-        return (
-          <span className="inline-flex items-center">
-            <UserName
-              pubkey={parsed.data}
-              className="text-accent font-semibold"
-            />
-          </span>
-        );
-      case "nprofile":
-        return (
-          <span className="inline-flex items-center">
-            <UserName
-              pubkey={parsed.data.pubkey}
-              className="text-accent font-semibold"
-            />
-          </span>
-        );
-      case "note":
-        // note is just an event ID, wrap in EventPointer
-        return (
-          <EmbeddedEvent
-            eventPointer={{ id: parsed.data }}
-            context={sourceEvent}
-            onOpen={(id) => {
-              addWindow(
-                "open",
-                { id: id as string },
-                `Event ${(id as string).slice(0, 8)}...`,
-              );
-            }}
-          />
-        );
-      case "nevent":
-        // nevent includes full EventPointer with relay hints
-        return (
-          <EmbeddedEvent
-            eventPointer={parsed.data}
-            context={sourceEvent}
-            onOpen={(id) => {
-              addWindow(
-                "open",
-                { id: id as string },
-                `Event ${(id as string).slice(0, 8)}...`,
-              );
-            }}
-          />
-        );
-      case "naddr":
-        return (
-          <EmbeddedEvent
-            addressPointer={parsed.data}
-            context={sourceEvent}
-            onOpen={(pointer) => {
-              addWindow(
-                "open",
-                pointer,
-                `${parsed.data.kind}:${parsed.data.identifier.slice(0, 8)}...`,
-              );
-            }}
-          />
-        );
-      default:
-        return <span className="text-muted-foreground">{cleanHref}</span>;
-    }
-  } catch (error) {
-    // If parsing fails, just render as a regular link
-    console.error("Failed to parse nostr link:", href, error);
-    return (
-      <a
-        href={href}
-        className="text-accent underline decoration-dotted break-all"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        {href}
-      </a>
-    );
+    case "unknown":
+      return (
+        <span className="text-muted-foreground">{mention.identifier}</span>
+      );
+    case "invalid":
+      // If parsing fails, just render as a regular link
+      console.error("Failed to parse nostr link:", href, mention.error);
+      return <NostrHrefLink href={href} />;
+    case "link":
+      // Not a nostr identifier: return the href as-is
+      return <NostrHrefLink href={href} />;
   }
+}
+
+function NostrHrefLink({ href }: { href: string }) {
+  return (
+    <a
+      href={href}
+      className="text-accent underline decoration-dotted break-all"
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      {href}
+    </a>
+  );
 }
 
 /**
