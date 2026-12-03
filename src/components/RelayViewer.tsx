@@ -4,6 +4,7 @@ import { useCopy } from "../hooks/useCopy";
 import { Button } from "./ui/button";
 import { UserName } from "./nostr/UserName";
 import { RelaySupportedNips } from "./nostr/RelaySupportedNips";
+import { relaySupportsSubgroups } from "@/lib/nip29/tree";
 import { RelayListsMenu } from "./nostr/RelayListsMenu";
 
 export interface RelayViewerProps {
@@ -65,6 +66,16 @@ export function RelayViewer({ url }: RelayViewerProps) {
           <h3 className="mb-2 font-semibold text-sm">Software</h3>
           <span className="text-sm text-muted-foreground">
             {info.software || info.version}
+          </span>
+        </div>
+      )}
+
+      {/* NIP-29 capabilities the relay advertises beyond the NIP number */}
+      {relaySupportsSubgroups(info) && (
+        <div>
+          <h3 className="mb-2 font-semibold text-sm">Relay groups</h3>
+          <span className="text-sm text-muted-foreground">
+            Supports subgroups (NIP-29 parent/child groups)
           </span>
         </div>
       )}
