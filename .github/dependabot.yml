@@ -57,8 +57,6 @@ updates:
       # blossom-client-sdk is no longer ignored (moved to 5.x in #275).
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
-      - dependency-name: typescript
-        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
