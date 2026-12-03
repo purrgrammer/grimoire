@@ -275,3 +275,99 @@ export function insertWindow(
     config.splitPercentage,
   );
 }
+
+/**
+ * Swaps the positions of two windows in the layout tree.
+ *
+ * Only the two leaves change places: every split, direction and percentage
+ * stays as it was, so the result is the same shape of tree the layout already
+ * is (and already is on the wire, in a spellbook). Returns the input untouched
+ * when either window is missing or both are the same.
+ */
+export function swapLeaves(
+  layout: MosaicNode<string> | null,
+  a: string,
+  b: string,
+): MosaicNode<string> | null {
+  if (layout === null || a === b) return layout;
+  const leaves = findAllLeaves(layout).map((leaf) => leaf.leafId);
+  if (!leaves.includes(a) || !leaves.includes(b)) return layout;
+
+  const swap = (node: MosaicNode<string>): MosaicNode<string> => {
+    if (typeof node === "string") {
+      if (node === a) return b;
+      if (node === b) return a;
+      return node;
+    }
+    return { ...node, first: swap(node.first), second: swap(node.second) };
+  };
+  return swap(layout);
+}
+
+/** How far one resize step moves a divider, in percentage points. */
+export const RESIZE_STEP = 5;
+/** A split never leaves either side smaller than this. */
+export const MIN_SPLIT_PERCENTAGE = 10;
+
+/**
+ * Moves the divider nearest to a window, along one axis.
+ *
+ * `direction` is where the divider goes: "right" and "down" grow whatever is
+ * on its first (left/top) side, "left" and "up" shrink it. The divider is that
+ * of the closest enclosing split on the matching axis — a row split for
+ * left/right, a column split for up/down — which is the one a user would drag.
+ * The percentage is clamped so neither side collapses.
+ *
+ * Returns the input untouched when the window is not in the tree, has no
+ * enclosing split on that axis, or the divider is already at its limit.
+ */
+export function resizeLeaf(
+  layout: MosaicNode<string> | null,
+  windowId: string,
+  direction: "left" | "right" | "up" | "down",
+  step: number = RESIZE_STEP,
+): MosaicNode<string> | null {
+  if (layout === null) return layout;
+  const axis = direction === "left" || direction === "right" ? "row" : "column";
+  const delta = direction === "right" || direction === "down" ? step : -step;
+
+  let changed = false;
+
+  // Returns the rewritten subtree, whether the window is inside it, and
+  // whether a divider below this point has already been moved.
+  const visit = (
+    node: MosaicNode<string>,
+  ): { node: MosaicNode<string>; found: boolean; done: boolean } => {
+    if (typeof node === "string") {
+      return { node, found: node === windowId, done: false };
+    }
+    const first = visit(node.first);
+    const second = first.found ? null : visit(node.second);
+    const child = first.found ? first : second!;
+    if (!child.found) return { node, found: false, done: false };
+
+    const next = first.found
+      ? { ...node, first: child.node }
+      : { ...node, second: child.node };
+    if (child.done || node.direction !== axis) {
+      return { node: child.done ? next : node, found: true, done: child.done };
+    }
+
+    const current = node.splitPercentage ?? 50;
+    const moved = Math.min(
+      100 - MIN_SPLIT_PERCENTAGE,
+      Math.max(MIN_SPLIT_PERCENTAGE, current + delta),
+    );
+    changed = moved !== current;
+    return {
+      node: { ...node, splitPercentage: moved },
+      found: true,
+      done: true,
+    };
+  };
+
+  const result = visit(layout);
+  // Unchanged (no such divider, or at its limit): hand back the same object,
+  // so nothing re-renders or is persisted.
+  return changed ? result.node : layout;
+}

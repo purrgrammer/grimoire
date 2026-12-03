@@ -18,7 +18,12 @@ export function KeyboardShortcutsDialog({
   open,
   onOpenChange,
 }: KeyboardShortcutsDialogProps) {
-  const mod = isApplePlatform() ? "⌘" : "Ctrl";
+  const apple = isApplePlatform();
+  const labels: Record<string, string> = {
+    mod: apple ? "⌘" : "Ctrl",
+    alt: apple ? "⌥" : "Alt",
+    shift: apple ? "⇧" : "Shift",
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -45,7 +50,7 @@ export function KeyboardShortcutsDialog({
                     <dd className="flex-shrink-0">
                       <KbdGroup>
                         {shortcut.keys.map((key) => (
-                          <Kbd key={key}>{key === "mod" ? mod : key}</Kbd>
+                          <Kbd key={key}>{labels[key] ?? key}</Kbd>
                         ))}
                       </KbdGroup>
                     </dd>

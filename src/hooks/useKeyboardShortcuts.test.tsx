@@ -395,6 +395,84 @@ describe("useKeyboardShortcuts", () => {
       for (const id of ["left", "right"]) {
         expect(closeButton(id).getAttribute("aria-label")).toBe("Close window");
       }
+  describe("moving and resizing the focused window", () => {
+    const ROW = {
+      direction: "row" as const,
+      first: "left",
+      second: "right",
+      splitPercentage: 50,
+    };
+    const layoutNow = () =>
+      store.get(grimoireStateAtom).workspaces["ws-1"].layout;
+    const withLayout = () => {
+      const state = stateWith(win("left", "nip 01"), win("right", "kinds"));
+      state.workspaces["ws-1"].layout = ROW;
+      store.set(grimoireStateAtom, state);
+    };
+    const ALT = { metaKey: true, altKey: true };
+    const SHIFT_ALT = { metaKey: true, altKey: true, shiftKey: true };
+
+    beforeEach(withLayout);
+
+    it("swaps the focused window with its neighbour and keeps it focused", () => {
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of left"));
+
+      expect(press("ArrowRight", ALT)).toBe(false);
+
+      expect(layoutNow()).toEqual({ ...ROW, first: "right", second: "left" });
+      expect(store.get(focusedWindowIdAtom)).toBe("left");
+    });
+
+    it("leaves the layout alone at an edge, and still takes the key", () => {
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of left"));
+
+      expect(press("ArrowLeft", ALT)).toBe(false);
+      expect(press("ArrowUp", ALT)).toBe(false);
+
+      expect(layoutNow()).toEqual(ROW);
+    });
+
+    it("moves the divider with Shift+Alt, from either window", () => {
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of left"));
+      press("ArrowRight", SHIFT_ALT);
+      expect(layoutNow()).toEqual({ ...ROW, splitPercentage: 55 });
+
+      fireEvent.pointerDown(screen.getByText("body of right"));
+      press("ArrowLeft", SHIFT_ALT);
+      press("ArrowLeft", SHIFT_ALT);
+      expect(layoutNow()).toEqual({ ...ROW, splitPercentage: 45 });
+    });
+
+    it("does not resize on an axis the window has no divider on", () => {
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of left"));
+
+      press("ArrowDown", SHIFT_ALT);
+
+      expect(layoutNow()).toEqual(ROW);
+    });
+
+    it("does nothing without a focused window, in a field, or under a dialog", () => {
+      mount();
+      expect(press("ArrowRight", ALT)).toBe(true);
+
+      const field = screen.getByLabelText("field in left");
+      act(() => field.focus());
+      press("ArrowRight", ALT, field);
+      press("ArrowRight", SHIFT_ALT, field);
+
+      fireEvent.pointerDown(screen.getByText("body of left"));
+      const dialog = document.createElement("div");
+      dialog.setAttribute("role", "dialog");
+      document.body.appendChild(dialog);
+      press("ArrowRight", ALT);
+      press("ArrowRight", SHIFT_ALT);
+      dialog.remove();
+
+      expect(layoutNow()).toEqual(ROW);
     });
   });
 

@@ -20,7 +20,9 @@ export type ShortcutAction =
   | "focus-left"
   | "focus-right"
   | "focus-up"
-  | "focus-down";
+  | "focus-down"
+  | `move-${Direction}`
+  | `resize-${Direction}`;
 
 export type Direction = "left" | "right" | "up" | "down";
 
@@ -55,8 +57,9 @@ const ARROWS: Record<string, ShortcutAction> = {
  *
  * - Letters match only with no Cmd/Ctrl/Alt held, so `Cmd+E`, `Ctrl+D`,
  *   `Alt+N` and friends stay with the browser and the OS.
- * - Arrows match only with Cmd or Ctrl and nothing else: Alt and Shift are left
- *   free for the move/resize combinations the issue proposes.
+ * - Arrows match only with Cmd or Ctrl: alone they move focus, with Alt they
+ *   move the focused window, with Shift+Alt they resize it. Shift alone is
+ *   left to text selection.
  * - A held key (`repeat`) matches arrows — walking across windows — but not
  *   letters, which would otherwise reopen what Escape just closed.
  */
@@ -66,8 +69,11 @@ export function matchShortcut(event: ShortcutKeyEvent): ShortcutAction | null {
   const mod = event.metaKey || event.ctrlKey;
 
   if (event.key in ARROWS) {
-    if (!mod || event.altKey || event.shiftKey) return null;
-    return ARROWS[event.key];
+    if (!mod) return null;
+    const focus = ARROWS[event.key];
+    if (!event.altKey) return event.shiftKey ? null : focus;
+    const direction = focus.slice("focus-".length) as Direction;
+    return event.shiftKey ? `resize-${direction}` : `move-${direction}`;
   }
 
   if (mod || event.altKey || event.repeat) return null;
@@ -255,6 +261,14 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       {
         keys: ["mod", "←↑↓→"],
         description: "Focus the window in that direction",
+      },
+      {
+        keys: ["alt", "mod", "←↑↓→"],
+        description: "Move the focused window that way",
+      },
+      {
+        keys: ["shift", "alt", "mod", "←↑↓→"],
+        description: "Resize: move the focused window's divider that way",
       },
       { keys: ["E"], description: "Edit the focused window's command" },
       {
