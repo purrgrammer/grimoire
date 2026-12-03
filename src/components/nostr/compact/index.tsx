@@ -100,6 +100,7 @@ import { ZapCompactPreview } from "./ZapCompactPreview";
 import { OnchainZapCompactPreview } from "./OnchainZapCompactPreview";
 import { VoiceMessageCompactPreview } from "./VoiceMessageCompactPreview";
 import { ClassifiedCompactPreview } from "./ClassifiedCompactPreview";
+import { AttestationCompactPreview } from "./AttestationCompactPreview";
 import {
   GitStatusCompactPreview,
   GitTicketCompactPreview,
@@ -133,3 +134,6 @@ registerCompactRenderer(30618, RepositoryStateCompactPreview);
 // NIP-99 classified listings: title, price and (when wide) location on one line.
 registerCompactRenderer(30402, ClassifiedCompactPreview);
 registerCompactRenderer(30403, ClassifiedCompactPreview);
+
+// Attestr attestations (kind 31871): status word and notes on one line.
+registerCompactRenderer(31871, AttestationCompactPreview);
