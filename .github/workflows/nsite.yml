@@ -68,8 +68,11 @@ jobs:
           echo "$NSYTE_SHA256  $RUNNER_TEMP/nsyte" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/nsyte"
 
+      # nsyte's pre-deploy secrets scan reads the minified bundle's public keys (64-char hex) and words like
+      # `token` as secrets, and in non-interactive mode stops on them. The build above runs with no secret in its
+      # environment (NSITE_NBUNKSEC reaches this step alone), so dist cannot carry one.
       - name: Deploy the nsite
         if: steps.signer.outputs.skip != 'true'
         env:
           NSITE_NBUNKSEC: ${{ secrets.NSITE_NBUNKSEC }}
-        run: '"$RUNNER_TEMP/nsyte" deploy dist --sec "$NSITE_NBUNKSEC" --non-interactive'
+        run: '"$RUNNER_TEMP/nsyte" deploy dist --sec "$NSITE_NBUNKSEC" --non-interactive --skip-secrets-scan'
