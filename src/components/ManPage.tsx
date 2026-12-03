@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import { windowKeyShortcuts } from "@/lib/window-key-docs";
 import { manPages, type ManPageEntry } from "@/types/man";
 import { parseAndExecuteCommand } from "@/lib/command-parser";
 import { useAddWindow } from "@/core/state";
@@ -233,6 +234,29 @@ export default function ManPage({ cmd }: ManPageProps) {
                 </div>
               );
             })}
+          </div>
+        </section>
+      )}
+
+      {/* KEYS: what the per-window keys do in this command's window */}
+      {windowKeyShortcuts(page.appId).length > 0 && (
+        <section>
+          <h2 className="font-bold mb-2">KEYS</h2>
+          <div className="ml-8 space-y-1">
+            {windowKeyShortcuts(page.appId).map((shortcut) => (
+              <div key={shortcut.description} className="flex gap-4">
+                <span className="w-16 flex-shrink-0 text-accent">
+                  {shortcut.keys.join(" ")}
+                </span>
+                <span className="text-muted-foreground">
+                  {shortcut.description}
+                </span>
+              </div>
+            ))}
+            <div className="text-muted-foreground pt-1">
+              While the window is focused and you are not typing. Press ? for
+              all shortcuts.
+            </div>
           </div>
         </section>
       )}

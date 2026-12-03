@@ -19,6 +19,9 @@ import { useCopy } from "../hooks/useCopy";
 import { getSeenRelays } from "applesauce-core/helpers/relays";
 import { getTagValue } from "applesauce-core/helpers";
 import { useRelayState } from "@/hooks/useRelayState";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import { encodeEventId } from "@/lib/event-id";
+import { toast } from "sonner";
 import { getConnectionIcon, getAuthIcon } from "@/lib/relay-status-utils";
 
 export interface EventDetailViewerProps {
@@ -34,6 +37,20 @@ export function EventDetailViewer({ pointer }: EventDetailViewerProps) {
   const [showJson, setShowJson] = useState(false);
   const { copy: copyBech32, copied: copiedBech32 } = useCopy();
   const { relays: relayStates } = useRelayState();
+
+  // Per-window keys (issue #21): i shows this event's JSON, c copies its id.
+  // Registered before the loading return; both wait for the event.
+  useWindowKeyActions({
+    info: () => {
+      if (!event) return false;
+      setShowJson((shown) => !shown);
+    },
+    copy: () => {
+      if (!event) return false;
+      void copyBech32(encodeEventId(event));
+      toast.success("Event ID copied");
+    },
+  });
 
   // Loading state
   if (!event) {

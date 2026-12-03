@@ -35,6 +35,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { SyntaxHighlight } from "@/components/SyntaxHighlight";
 import { CodeCopyButton } from "@/components/CodeCopyButton";
 import { useCopy } from "@/hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
+import { toast } from "sonner";
+import { useAddWindow } from "@/core/state";
 import type { NostrFilter } from "@/types/nostr";
 import { resolveFilterAliases, getTagValues } from "@/lib/nostr-utils";
 import type { Filter } from "nostr-tools";
@@ -332,6 +340,28 @@ export default function CountViewer({
   );
 
   const { results, loading, refresh } = useCount(filter, relays);
+  const addWindow = useAddWindow();
+
+  // Per-window keys (issue #21): r recounts; ↑/↓ walk the relays of a
+  // multi-relay count, Enter opens the selected relay, c copies its URL.
+  const { copy: copyText } = useCopy();
+  const selection = useKeyboardSelection({
+    items: relays.length > 1 ? relays : [],
+    getId: (url) => url,
+    label: "Relay",
+    onOpen: (url) => addWindow("relay", { url }),
+  });
+  useWindowKeyActions({
+    ...selection.actions,
+    refresh: () => {
+      void refresh();
+    },
+    copy: () => {
+      if (!selection.selectedItem) return false;
+      void copyText(selection.selectedItem);
+      toast.success("Relay URL copied");
+    },
+  });
 
   const isSingleRelay = relays.length === 1;
   const singleResult = isSingleRelay ? results.get(relays[0]) : null;
@@ -591,7 +621,8 @@ export default function CountViewer({
 
       {/* Results */}
       {(!needsAccount || accountPubkey) && (
-        <div className="flex-1 overflow-auto">
+        <div className="flex-1 overflow-auto" {...selection.listProps}>
+          <KeyboardSelectionStatus status={selection.status} />
           {isSingleRelay && singleResult ? (
             <SingleRelayResult result={singleResult} />
           ) : (
@@ -601,7 +632,14 @@ export default function CountViewer({
                   url,
                   status: "pending" as const,
                 };
-                return <RelayResultRow key={url} result={result} />;
+                return (
+                  <div
+                    key={url}
+                    {...selectedItemProps(selection.isSelected(url))}
+                  >
+                    <RelayResultRow result={result} />
+                  </div>
+                );
               })}
             </div>
           )}
