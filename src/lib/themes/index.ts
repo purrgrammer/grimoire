@@ -25,5 +25,15 @@ export {
 // Theme application
 export { applyTheme, getThemeVariables } from "./apply";
 
+// "System": follow the OS colour scheme
+export type { ColorScheme } from "./system";
+export {
+  SYSTEM_THEME_ID,
+  SYSTEM_THEME_FOR_SCHEME,
+  getSystemColorScheme,
+  subscribeSystemColorScheme,
+  resolveThemeId,
+} from "./system";
+
 // Context and hooks
 export { ThemeProvider, useTheme } from "./context";
