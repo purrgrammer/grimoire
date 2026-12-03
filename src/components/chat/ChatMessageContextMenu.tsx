@@ -59,6 +59,12 @@ interface ChatMessageContextMenuProps {
   /** Whether the viewer may pin/unpin — an admin or moderator of this group. */
   canPin?: boolean;
   onTogglePin?: () => void;
+  /**
+   * Delete this message from the group as a moderator (NIP-29 `kind:9005`).
+   * Absent unless the viewer is staff — and distinct from `deleteMessage`,
+   * which is an author retracting their own.
+   */
+  onRemoveFromGroup?: () => void;
 }
 
 /**
@@ -81,6 +87,7 @@ export function ChatMessageContextMenu({
   isPinned,
   canPin,
   onTogglePin,
+  onRemoveFromGroup,
 }: ChatMessageContextMenuProps) {
   const addWindow = useAddWindow();
   const { copy, copied } = useCopy();
@@ -305,6 +312,18 @@ export function ChatMessageContextMenu({
               >
                 <Trash2 className="size-4 mr-2" />
                 Delete Message
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+            </>
+          )}
+          {onRemoveFromGroup && !canDelete && (
+            <>
+              <ContextMenuItem
+                onClick={onRemoveFromGroup}
+                className="text-destructive focus:text-destructive"
+              >
+                <Trash2 className="size-4 mr-2" />
+                Delete for Everyone
               </ContextMenuItem>
               <ContextMenuSeparator />
             </>

@@ -39,7 +39,8 @@ import { publishEventToRelays, publishEvent } from "@/services/hub";
 import accountManager from "@/services/accounts";
 import { getQuotePointer } from "@/lib/nostr-utils";
 import { getEventPointerFromETag } from "applesauce-core/helpers/pointers";
-import { mergeRelaySets } from "applesauce-core/helpers";
+import { mergeRelaySets, normalizeURL } from "applesauce-core/helpers";
+import { getSeenRelays } from "applesauce-core/helpers/relays";
 import { normalizeRelayURL } from "@/lib/relay-url";
 import {
   GroupMessageFactory,
@@ -48,6 +49,23 @@ import {
 import { resolveGroupMetadata } from "@/lib/chat/group-metadata-helpers";
 import { markGroupRead, readGroupLastRead } from "@/services/nip29-reads";
 import { parseGroupSelection } from "@/lib/nip29/group-selection";
+import {
+  isPreviousRejection,
+  pickPreviousRefs,
+  previousTags,
+  PREVIOUS_WINDOW,
+} from "@/lib/nip29/previous";
+import {
+  buildDeleteEventTags,
+  buildEditMetadataTags,
+  buildPutUserTags,
+  buildRemoveUserTags,
+  KIND_DELETE_EVENT,
+  KIND_EDIT_METADATA,
+  KIND_PUT_USER,
+  KIND_REMOVE_USER,
+  type GroupMetadataEdit,
+} from "@/lib/nip29/moderation";
 import {
   buildUpdatePinListTags,
   KIND_GROUP_PIN_LIST,
@@ -425,22 +443,73 @@ export class Nip29Adapter extends ChatProtocolAdapter {
       }
     }
 
-    // GroupMessageFactory auto-handles h-tag, hashtags, mentions and emojis
-    const event = await GroupMessageFactory.create(
-      { id: groupId, relay: relayUrl },
-      content,
-      {
-        // No threading for now, so no .previous() refs are set
+    // GroupMessageFactory auto-handles h-tag, hashtags, mentions and emojis.
+    // Its own `.previous()` is not used: it samples the window at random and
+    // writes one tag per reference, of which relays read only the first.
+    await this.publishToGroup(relayUrl, groupId, activePubkey, (previous) =>
+      GroupMessageFactory.create({ id: groupId, relay: relayUrl }, content, {
         emojis: options?.emojiTags
           ? toApplesauceEmojis(options.emojiTags)
           : undefined,
-      },
-    )
-      .modifyPublicTags((tags) => [...tags, ...extraTags])
-      .sign(activeSigner);
+      })
+        .modifyPublicTags((tags) => [...tags, ...extraTags, ...previous])
+        .sign(activeSigner),
+    );
+  }
 
-    // Publish only to the group relay
-    await publishEventToRelays(event, [relayUrl]);
+  /**
+   * Sign an event for the group with timeline references and publish it to the
+   * group's relay — the only relay a NIP-29 event belongs on.
+   *
+   * The references come from events this client received FROM THAT RELAY. The
+   * EventStore is not relay-scoped and a group id is only unique within its
+   * relay, so the `#h` timeline is narrowed by the seen-relay mark applesauce
+   * stamps on every event a socket delivers. That covers whichever subscription
+   * happened to bring the event in — the open pane's, the sidebar's window, a
+   * pagination read — and leaves out a same-named group on another relay, whose
+   * ids this relay would refuse.
+   *
+   * A relay holds only its last 50 events per group, of every kind, and this
+   * client does not subscribe to every kind — so in a busy group the newest
+   * events held here can already have left the relay's window. The relay says
+   * so; the answer is to ask it what it holds now and sign once more, rather
+   * than to leave the message failed over references the user never chose.
+   */
+  private async publishToGroup(
+    relayUrl: string,
+    groupId: string,
+    self: string,
+    sign: (previous: string[][]) => Promise<NostrEvent>,
+  ): Promise<void> {
+    const refs = pickPreviousRefs(this.seenOnRelay(relayUrl, groupId), self);
+    try {
+      await publishEventToRelays(await sign(previousTags(refs)), [relayUrl]);
+    } catch (error) {
+      if (refs.length === 0 || !isPreviousRejection(error)) throw error;
+      const fresh = pickPreviousRefs(
+        await requestEvents(
+          [relayUrl],
+          [{ "#h": [groupId], limit: PREVIOUS_WINDOW }],
+        ),
+        self,
+      );
+      // The same references would be refused the same way.
+      if (fresh.join() === refs.join()) throw error;
+      await publishEventToRelays(await sign(previousTags(fresh)), [relayUrl]);
+    }
+  }
+
+  /** The group's events this client received from its relay, in no order. */
+  private seenOnRelay(relayUrl: string, groupId: string): NostrEvent[] {
+    let relay: string;
+    try {
+      relay = normalizeURL(relayUrl);
+    } catch {
+      return [];
+    }
+    return eventStore
+      .getTimeline({ "#h": [groupId] })
+      .filter((event) => getSeenRelays(event)?.has(relay));
   }
 
   /**
@@ -478,13 +547,12 @@ export class Nip29Adapter extends ChatProtocolAdapter {
     // ReactionFactory auto-handles e-tag, k-tag, p-tag and custom emoji
     const emojiArg = customEmoji ? toApplesauceEmoji(customEmoji) : emoji;
 
-    const event = await ReactionFactory.create(messageEvent, emojiArg)
-      // Add h-tag for group context (NIP-29 specific)
-      .modifyPublicTags((tags) => [...tags, ["h", groupId]])
-      .sign(activeSigner);
-
-    // Publish only to the group relay
-    await publishEventToRelays(event, [relayUrl]);
+    await this.publishToGroup(relayUrl, groupId, activePubkey, (previous) =>
+      ReactionFactory.create(messageEvent, emojiArg)
+        // Add h-tag for group context (NIP-29 specific)
+        .modifyPublicTags((tags) => [...tags, ["h", groupId], ...previous])
+        .sign(activeSigner),
+    );
   }
 
   /**
@@ -873,13 +941,14 @@ export class Nip29Adapter extends ChatProtocolAdapter {
       ["relay", relayUrl],
     ];
 
-    const event = await activeSigner.signEvent({
-      kind: 9021,
-      content: "",
-      tags,
-      created_at: Math.floor(Date.now() / 1000),
-    });
-    await publishEventToRelays(event, [relayUrl]);
+    await this.publishToGroup(relayUrl, groupId, activePubkey, (previous) =>
+      activeSigner.signEvent({
+        kind: 9021,
+        content: "",
+        tags: [...tags, ...previous],
+        created_at: Math.floor(Date.now() / 1000),
+      }),
+    );
   }
 
   /**
@@ -906,13 +975,14 @@ export class Nip29Adapter extends ChatProtocolAdapter {
       ["relay", relayUrl],
     ];
 
-    const event = await activeSigner.signEvent({
-      kind: 9022,
-      content: "",
-      tags,
-      created_at: Math.floor(Date.now() / 1000),
-    });
-    await publishEventToRelays(event, [relayUrl]);
+    await this.publishToGroup(relayUrl, groupId, activePubkey, (previous) =>
+      activeSigner.signEvent({
+        kind: 9022,
+        content: "",
+        tags: [...tags, ...previous],
+        created_at: Math.floor(Date.now() / 1000),
+      }),
+    );
   }
 
   /**
@@ -1112,13 +1182,109 @@ export class Nip29Adapter extends ChatProtocolAdapter {
       : [];
     const nextEntries = transform(currentEntries);
 
-    const event = await activeSigner.signEvent({
-      kind: KIND_UPDATE_PIN_LIST,
-      content: "",
-      tags: buildUpdatePinListTags(groupId, nextEntries),
-      created_at: Math.floor(Date.now() / 1000),
+    const self = accountManager.active$.value?.pubkey ?? "";
+    await this.publishToGroup(relayUrl, groupId, self, (previous) =>
+      activeSigner.signEvent({
+        kind: KIND_UPDATE_PIN_LIST,
+        content: "",
+        tags: [...buildUpdatePinListTags(groupId, nextEntries), ...previous],
+        created_at: Math.floor(Date.now() / 1000),
+      }),
+    );
+  }
+
+  /**
+   * Delete someone's event from the group (`kind:9005`).
+   *
+   * The relay drops the event; nothing tells this client's store, so on
+   * success it is dropped here too rather than staying on screen until reload.
+   */
+  async removeMessage(
+    conversation: Conversation,
+    messageId: string,
+  ): Promise<void> {
+    await this.moderate(conversation, KIND_DELETE_EVENT, (groupId) =>
+      buildDeleteEventTags(groupId, messageId),
+    );
+    eventStore.remove(messageId);
+  }
+
+  /** Remove a user from the group (`kind:9001`). */
+  async removeMember(
+    conversation: Conversation,
+    pubkey: string,
+  ): Promise<void> {
+    await this.moderate(conversation, KIND_REMOVE_USER, (groupId) =>
+      buildRemoveUserTags(groupId, pubkey),
+    );
+  }
+
+  /** Add a user, or set the roles of one already in (`kind:9000`). */
+  async putMember(
+    conversation: Conversation,
+    pubkey: string,
+    roles: string[] = [],
+  ): Promise<void> {
+    await this.moderate(conversation, KIND_PUT_USER, (groupId) =>
+      buildPutUserTags(groupId, pubkey, roles),
+    );
+  }
+
+  /**
+   * Edit the group's name, description or picture (`kind:9002`).
+   *
+   * Built on the relay's CURRENT `kind:39000`, read fresh for the same reason
+   * the pin list is: the event replaces the group's metadata, so every field
+   * this client does not edit has to be sent back as it stands. Refuses to
+   * guess when the relay publishes none — an edit made from nothing would
+   * clear whatever flags and parent the group has.
+   */
+  async editGroupMetadata(
+    conversation: Conversation,
+    edit: GroupMetadataEdit,
+  ): Promise<void> {
+    const relayUrl = conversation.metadata?.relayUrl;
+    const id = conversation.metadata?.groupId;
+    if (!id || !relayUrl) throw new Error("Group ID and relay URL required");
+    const current = await requestEvent([relayUrl], {
+      kinds: [39000],
+      "#d": [id],
+      limit: 1,
     });
-    await publishEventToRelays(event, [relayUrl]);
+    if (!current) {
+      throw new Error(
+        "The relay did not return this group's metadata, so it cannot be edited safely",
+      );
+    }
+    await this.moderate(conversation, KIND_EDIT_METADATA, (groupId) =>
+      buildEditMetadataTags(groupId, current.tags, edit),
+    );
+  }
+
+  /** Sign one moderation event and publish it to the group's relay. */
+  private async moderate(
+    conversation: Conversation,
+    kind: number,
+    tags: (groupId: string) => string[][],
+  ): Promise<void> {
+    const account = accountManager.active$.value;
+    const activeSigner = account?.signer;
+    if (!account?.pubkey || !activeSigner) {
+      throw new Error("No active account or signer");
+    }
+    const groupId = conversation.metadata?.groupId;
+    const relayUrl = conversation.metadata?.relayUrl;
+    if (!groupId || !relayUrl) {
+      throw new Error("Group ID and relay URL required");
+    }
+    await this.publishToGroup(relayUrl, groupId, account.pubkey, (previous) =>
+      activeSigner.signEvent({
+        kind,
+        content: "",
+        tags: [...tags(groupId), ...previous],
+        created_at: Math.floor(Date.now() / 1000),
+      }),
+    );
   }
 
   /**

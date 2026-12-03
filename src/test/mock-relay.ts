@@ -69,6 +69,39 @@ export type MockRelayBehaviour =
       eoseDelayMs?: number;
       /** Deliver the page oldest-first. Relays are not obliged to sort. */
       oldestFirst?: boolean;
+    }
+  /**
+   * A NIP-29 group relay that checks timeline references the way relay29 and
+   * pyramid do: only the FIRST `previous` tag is read, and every value in it
+   * must be a prefix of one of the last 50 event ids the relay holds for that
+   * `h` — any kind, arrival order. One unknown reference refuses the event.
+   *
+   * Neither of those relays requires the tag; the NIP only recommends that
+   * relays enforce "at least 3". `minPrevious` models a relay that does, capped
+   * at how many events by OTHER authors the window holds, since a group nobody
+   * else has written in could otherwise never receive its second author.
+   *
+   * REQs get real filter semantics (`ids`, `kinds`, `authors`, `#x`, `since`,
+   * `until`, `limit`) and an accepted event is delivered live to every open
+   * subscription it matches, so a chat pane driven against this behaves like
+   * one driven against a group relay.
+   */
+  | {
+      kind: "nip29";
+      events?: NostrEvent[];
+      minPrevious?: number;
+      /**
+       * What the relay does about an event it accepted — the `kind:39000`,
+       * `39002` or `9001` a group relay issues in response to a moderation
+       * event. Returned events are stored and delivered live; an addressable
+       * one replaces the copy the relay held. Left to the test because it
+       * needs the relay's key, and `refuse` because who may moderate is relay
+       * policy the NIP does not define.
+       */
+      react?: (
+        event: NostrEvent,
+        held: readonly NostrEvent[],
+      ) => { refuse?: string; emit?: NostrEvent[] } | undefined;
     };
 
 export interface MockRelay {
@@ -141,7 +174,19 @@ export async function startMockRelay(
   const port = typeof address === "object" && address ? address.port : 0;
 
   /** Every open subscription, so `push` can reach them. */
-  const live = new Set<{ socket: import("ws").WebSocket; subId: string }>();
+  const live = new Set<{
+    socket: import("ws").WebSocket;
+    subId: string;
+    filters?: MockFilter[];
+  }>();
+
+  /** `nip29` only: everything the relay holds, in arrival order. */
+  const groupEvents: NostrEvent[] =
+    behaviour.kind === "nip29"
+      ? [...(behaviour.events ?? [])].sort(
+          (a, b) => a.created_at - b.created_at,
+        )
+      : [];
 
   server.on("connection", (socket) => {
     connections++;
@@ -216,6 +261,43 @@ export async function startMockRelay(
           return;
         }
         if (behaviour.kind === "silent") return;
+        if (behaviour.kind === "nip29") {
+          const refusal = checkPrevious(
+            event,
+            groupEvents,
+            behaviour.minPrevious ?? 0,
+          );
+          if (refusal) {
+            socket.send(JSON.stringify(["OK", event.id, false, refusal]));
+            return;
+          }
+          const reaction = behaviour.react?.(event, groupEvents);
+          if (reaction?.refuse) {
+            socket.send(
+              JSON.stringify(["OK", event.id, false, reaction.refuse]),
+            );
+            return;
+          }
+          for (const issued of [event, ...(reaction?.emit ?? [])]) {
+            const d = issued.tags.find((t) => t[0] === "d")?.[1];
+            if (issued.kind >= 30000 && issued.kind < 40000) {
+              const at = groupEvents.findIndex(
+                (e) =>
+                  e.kind === issued.kind &&
+                  e.tags.find((t) => t[0] === "d")?.[1] === d,
+              );
+              if (at >= 0) groupEvents.splice(at, 1);
+            }
+            groupEvents.push(issued);
+            for (const entry of live) {
+              if (entry.filters?.some((f) => matchesFilter(issued, f))) {
+                entry.socket.send(
+                  JSON.stringify(["EVENT", entry.subId, issued]),
+                );
+              }
+            }
+          }
+        }
         stored.push(event);
         socket.send(JSON.stringify(["OK", event.id, true, ""]));
         return;
@@ -239,6 +321,24 @@ export async function startMockRelay(
       const subId = message[1] as string;
       // A REQ that is not refused leaves a standing subscription behind, which
       // is what `push` delivers to. Refusing branches below return early.
+      if (behaviour.kind === "nip29") {
+        const filters = message.slice(2) as MockFilter[];
+        live.add({ socket, subId, filters });
+        const matched = new Map<string, NostrEvent>();
+        for (const filter of filters) {
+          const hits = groupEvents
+            .filter((e) => matchesFilter(e, filter))
+            .sort((a, b) => b.created_at - a.created_at);
+          for (const event of hits.slice(0, filter.limit ?? hits.length)) {
+            matched.set(event.id, event);
+          }
+        }
+        for (const event of matched.values()) {
+          socket.send(JSON.stringify(["EVENT", subId, event]));
+        }
+        socket.send(JSON.stringify(["EOSE", subId]));
+        return;
+      }
       live.add({ socket, subId });
 
       if (behaviour.kind === "nip42-gated") {
@@ -371,11 +471,61 @@ export async function startMockRelay(
 }
 
 interface MockFilter {
+  ids?: string[];
   authors?: string[];
   kinds?: number[];
   since?: number;
   until?: number;
   limit?: number;
+  [tag: `#${string}`]: string[] | undefined;
+}
+
+/** NIP-01 filter matching, minus `limit` — that is the caller's to apply. */
+function matchesFilter(event: NostrEvent, filter: MockFilter): boolean {
+  if (filter.ids && !filter.ids.includes(event.id)) return false;
+  if (filter.authors && !filter.authors.includes(event.pubkey)) return false;
+  if (filter.kinds && !filter.kinds.includes(event.kind)) return false;
+  if (filter.since !== undefined && event.created_at < filter.since)
+    return false;
+  if (filter.until !== undefined && event.created_at > filter.until)
+    return false;
+  for (const [key, values] of Object.entries(filter)) {
+    if (!key.startsWith("#") || !Array.isArray(values)) continue;
+    const name = key.slice(1);
+    if (!event.tags.some((t) => t[0] === name && values.includes(t[1])))
+      return false;
+  }
+  return true;
+}
+
+/** How many events a group relay keeps for `previous` checking. */
+const PREVIOUS_WINDOW = 50;
+
+/**
+ * The refusal a relay29-style relay answers an EVENT with, or undefined when
+ * its timeline references hold up.
+ */
+function checkPrevious(
+  event: NostrEvent,
+  held: NostrEvent[],
+  minPrevious: number,
+): string | undefined {
+  const groupId = event.tags.find((t) => t[0] === "h")?.[1];
+  if (!groupId) return undefined;
+  const window = held
+    .filter((e) => e.tags.some((t) => t[0] === "h" && t[1] === groupId))
+    .slice(-PREVIOUS_WINDOW);
+  const refs = event.tags.find((t) => t[0] === "previous")?.slice(1) ?? [];
+  for (const ref of refs) {
+    if (ref.length > 64) return `invalid value '${ref}' in previous tag`;
+    if (!window.some((e) => e.id.startsWith(ref)))
+      return `previous id '${ref}' wasn't found in this relay`;
+  }
+  const available = window.filter((e) => e.pubkey !== event.pubkey).length;
+  const required = Math.min(minPrevious, available);
+  if (refs.length < required)
+    return `blocked: at least ${required} previous references are required`;
+  return undefined;
 }
 
 /**

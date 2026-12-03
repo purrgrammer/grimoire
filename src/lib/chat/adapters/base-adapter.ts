@@ -1,3 +1,4 @@
+import type { GroupMetadataEdit } from "@/lib/nip29/moderation";
 import type { Observable, Subscription } from "rxjs";
 import type { EventPointer, AddressPointer } from "nostr-tools/nip19";
 import type {
@@ -233,6 +234,24 @@ export abstract class ChatProtocolAdapter {
 
   /** The inverse of {@link pinMessage}. */
   unpinMessage?(conversation: Conversation, messageId: string): Promise<void>;
+
+  /**
+   * Moderation — acting on OTHER people's messages and membership. Optional and
+   * feature-detected like the pin list; only NIP-29 defines them (`kind:9005`,
+   * `9001`, `9000`, `9002`). The UI offers them to the group's admins and
+   * moderators, and the relay decides.
+   */
+  removeMessage?(conversation: Conversation, messageId: string): Promise<void>;
+  removeMember?(conversation: Conversation, pubkey: string): Promise<void>;
+  putMember?(
+    conversation: Conversation,
+    pubkey: string,
+    roles?: string[],
+  ): Promise<void>;
+  editGroupMetadata?(
+    conversation: Conversation,
+    edit: GroupMetadataEdit,
+  ): Promise<void>;
 
   /**
    * Announce a settled Lightning payment as a zap ON THIS PROTOCOL, rather than
