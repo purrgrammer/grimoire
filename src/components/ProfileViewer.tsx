@@ -174,49 +174,41 @@ export function ProfileViewer({ pubkey }: ProfileViewerProps) {
     : [];
   const payments = mergeProfilePayments(paymentTargets, profile);
 
-  // Blossom servers state (kind 10063)
-  const [blossomServers, setBlossomServers] = useState<string[]>([]);
+  // Blossom server list (kind 10063). The store is authoritative; the Dexie
+  // cache only fills in until the event is in the store, and is keyed on the
+  // pubkey it was read for so a slow read can neither overwrite fresher store
+  // data nor land on a different profile.
+  const blossomEvent = use$(
+    () =>
+      resolvedPubkey
+        ? eventStore.replaceable(USER_SERVER_LIST_KIND, resolvedPubkey, "")
+        : undefined,
+    [eventStore, resolvedPubkey],
+  );
+  const [cachedBlossom, setCachedBlossom] = useState<{
+    pubkey: string;
+    servers: string[];
+  } | null>(null);
+  const blossomServers = blossomEvent
+    ? getServersFromEvent(blossomEvent)
+    : cachedBlossom && cachedBlossom.pubkey === resolvedPubkey
+      ? cachedBlossom.servers
+      : [];
 
-  // Fetch Blossom server list (kind 10063)
   useEffect(() => {
-    if (!resolvedPubkey) {
-      setBlossomServers([]);
-      return;
-    }
+    if (blossomEvent) blossomServerCache.set(blossomEvent);
+  }, [blossomEvent]);
+
+  useEffect(() => {
+    if (!resolvedPubkey) return;
+    let cancelled = false;
 
     // First, check cache for instant display
     blossomServerCache.getServers(resolvedPubkey).then((cachedServers) => {
-      if (cachedServers && cachedServers.length > 0) {
-        setBlossomServers(cachedServers);
+      if (!cancelled && cachedServers && cachedServers.length > 0) {
+        setCachedBlossom({ pubkey: resolvedPubkey, servers: cachedServers });
       }
     });
-
-    // Check if we already have the event in EventStore
-    const existingEvent = eventStore.getReplaceable(
-      USER_SERVER_LIST_KIND,
-      resolvedPubkey,
-      "",
-    );
-    if (existingEvent) {
-      const servers = getServersFromEvent(existingEvent);
-      setBlossomServers(servers);
-      // Also update cache
-      blossomServerCache.set(existingEvent);
-    }
-
-    // Subscribe to EventStore for reactive updates
-    const storeSubscription = eventStore
-      .replaceable(USER_SERVER_LIST_KIND, resolvedPubkey, "")
-      .subscribe((event) => {
-        if (event) {
-          const servers = getServersFromEvent(event);
-          setBlossomServers(servers);
-          // Also update cache
-          blossomServerCache.set(event);
-        } else {
-          setBlossomServers([]);
-        }
-      });
 
     // Also fetch from network to get latest data, from the author's own write
     // relays — same reason as the payment targets above: the loader has no
@@ -229,10 +221,10 @@ export function ProfileViewer({ pubkey }: ProfileViewerProps) {
     }).subscribe();
 
     return () => {
-      storeSubscription.unsubscribe();
+      cancelled = true;
       networkSubscription.unsubscribe();
     };
-  }, [resolvedPubkey, eventStore, outboxKey]);
+  }, [resolvedPubkey, outboxKey]);
 
   // Combine all relays (inbox + outbox) for nprofile
   const allRelays = [...new Set([...inboxRelays, ...outboxRelays])];

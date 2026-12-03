@@ -242,17 +242,18 @@ export default tseslint.config(
       ],
 
       // --- Rules newly promoted to error by eslint 10 / react-hooks 7 ---
-      // These flag real issues in pre-existing code, but fixing them all is a
-      // separate refactor (~140 sites). Kept at "warn" so the signal stays
-      // visible without breaking the lint gate. Promote to "error" per-rule as
-      // each backlog is cleared.
+      // They flagged ~140 sites in pre-existing code and were pinned to "warn"
+      // while each backlog was cleared (#278). All clear now, so each is
+      // "error": a new violation fails the lint gate rather than joining a
+      // backlog nobody counts. Listed explicitly, not inherited from
+      // `recommended`, so a plugin upgrade cannot silently demote one.
       //
       // eslint 10 moved these into js.configs.recommended:
       "preserve-caught-error": "error", // rethrow without `{ cause }`
       "no-useless-assignment": "error",
       // react-hooks 7 ships the React Compiler rule set in `recommended`:
       "react-hooks/error-boundaries": "error",
-      "react-hooks/set-state-in-effect": "warn",
+      "react-hooks/set-state-in-effect": "error",
       "react-hooks/set-state-in-render": "error",
       "react-hooks/refs": "error",
       "react-hooks/static-components": "error",

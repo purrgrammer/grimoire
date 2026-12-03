@@ -824,44 +824,41 @@ function useDynamicTitle(window: WindowInstance): WindowTitleData {
     return `Relay Pool (${connectedCount}/${relayList.length})`;
   }, [appId, relays]);
 
-  // Chat viewer title - resolve conversation to get partner name
-  const [chatTitle, setChatTitle] = useState<string | null>(null);
+  // Chat viewer title - resolve conversation to get partner name. The
+  // resolved title is stored against the conversation it names, so switching
+  // conversations never shows the previous one's title (and a late answer for
+  // the old one cannot overwrite the new one).
+  // Currently only NIP-29 is supported; any other protocol is just "Chat".
+  const isChat = appId === "chat";
+  const chatKey =
+    isChat && (props.protocol as ChatProtocol) === "nip-29"
+      ? (JSON.stringify(props.identifier as ProtocolIdentifier) ?? null)
+      : null;
+  const [resolvedChat, setResolvedChat] = useState<{
+    key: string;
+    title: string;
+  } | null>(null);
   useEffect(() => {
-    if (appId !== "chat") {
-      setChatTitle(null);
-      return;
-    }
-
-    const protocol = props.protocol as ChatProtocol;
-    const identifier = props.identifier as ProtocolIdentifier;
-
-    // Get adapter and resolve conversation
-    // Currently only NIP-29 is supported
-    const getAdapter = () => {
-      switch (protocol) {
-        case "nip-29":
-          return new Nip29Adapter();
-        default:
-          return null;
-      }
-    };
-
-    const adapter = getAdapter();
-    if (!adapter) {
-      setChatTitle("Chat");
-      return;
-    }
-
-    // Resolve conversation asynchronously
-    adapter
-      .resolveConversation(identifier)
-      .then((conversation) => {
-        setChatTitle(conversation.title);
-      })
-      .catch(() => {
-        setChatTitle("Chat");
+    if (!chatKey) return;
+    let cancelled = false;
+    new Nip29Adapter()
+      .resolveConversation(JSON.parse(chatKey) as ProtocolIdentifier)
+      .then((conversation) => conversation.title)
+      .catch(() => "Chat")
+      .then((title) => {
+        if (!cancelled) setResolvedChat({ key: chatKey, title });
       });
-  }, [appId, props]);
+    return () => {
+      cancelled = true;
+    };
+  }, [chatKey]);
+  const chatTitle = !isChat
+    ? null
+    : !chatKey
+      ? "Chat"
+      : resolvedChat?.key === chatKey
+        ? resolvedChat.title
+        : null;
 
   // A call names the Concord channel it is in. Both ids come from the window's
   // own props.

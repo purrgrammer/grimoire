@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from "react";
 import { getObject } from "@fiatjaf/git-natural-api";
+import { useAsyncResult } from "./useAsyncResult";
 
 interface UseGitBlobOptions {
   /** Git server URL */
@@ -55,83 +55,52 @@ export function useGitBlob({
   hash,
   enabled = true,
 }: UseGitBlobOptions): UseGitBlobResult {
-  const [content, setContent] = useState<Uint8Array | null>(null);
-  const [text, setText] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
-  const [isBinary, setIsBinary] = useState(false);
-
-  // Track mounted state to prevent state updates after unmount
-  const isMountedRef = useRef(true);
-
-  const fetchBlob = useCallback(async () => {
-    if (!serverUrl || !hash) {
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    setContent(null);
-    setText(null);
-    setIsBinary(false);
-
-    try {
-      const object = await getObject(serverUrl, hash);
-
-      if (!isMountedRef.current) return;
-
-      if (!object || !object.data) {
-        throw new Error("Empty or invalid blob");
-      }
-
-      const data = object.data;
-      setContent(data);
-
-      // Check if binary
-      const binary = detectBinary(data);
-      setIsBinary(binary);
-
-      // Try to decode as text if not binary
-      if (!binary) {
-        try {
-          const decoder = new TextDecoder("utf-8", { fatal: true });
-          setText(decoder.decode(data));
-        } catch {
-          // Decoding failed, treat as binary
-          setIsBinary(true);
-        }
-      }
-    } catch (e) {
-      if (!isMountedRef.current) return;
-
-      const err = e instanceof Error ? e : new Error(String(e));
-      console.warn(`[useGitBlob] Failed to fetch blob ${hash}:`, err.message);
-      setError(err);
-    } finally {
-      if (isMountedRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [serverUrl, hash]);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-
-    if (enabled && serverUrl && hash) {
-      fetchBlob();
-    }
-
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, [enabled, serverUrl, hash, fetchBlob]);
+  // Keyed on the server and hash, so picking another file while one is still
+  // loading can never show the earlier file's content for the new one.
+  const key = enabled && serverUrl && hash ? `${serverUrl}\n${hash}` : null;
+  const { value, loading, error, refetch } = useAsyncResult(key, () =>
+    fetchBlob(serverUrl!, hash!),
+  );
 
   return {
-    content,
-    text,
+    content: value?.content ?? null,
+    text: value?.text ?? null,
     loading,
     error,
-    isBinary,
-    refetch: fetchBlob,
+    isBinary: value?.isBinary ?? false,
+    refetch,
   };
+}
+
+async function fetchBlob(
+  serverUrl: string,
+  hash: string,
+): Promise<{ content: Uint8Array; text: string | null; isBinary: boolean }> {
+  try {
+    const object = await getObject(serverUrl, hash);
+
+    if (!object || !object.data) {
+      throw new Error("Empty or invalid blob");
+    }
+
+    const data = object.data;
+
+    // Check if binary
+    if (detectBinary(data)) {
+      return { content: data, text: null, isBinary: true };
+    }
+
+    // Try to decode as text if not binary
+    try {
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      return { content: data, text: decoder.decode(data), isBinary: false };
+    } catch {
+      // Decoding failed, treat as binary
+      return { content: data, text: null, isBinary: true };
+    }
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    console.warn(`[useGitBlob] Failed to fetch blob ${hash}:`, err.message);
+    throw err;
+  }
 }

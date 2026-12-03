@@ -20,25 +20,32 @@ export function useHighlightedCode(
   language: string | null | undefined,
 ): UseHighlightedCodeResult {
   const [html, setHtml] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
+  // The input the last result (or error) belongs to: anything else is loading.
+  const [settled, setSettled] = useState<{
+    code: string;
+    language: string | null | undefined;
+    error: Error | null;
+  } | null>(null);
+  const current =
+    settled?.code === code && settled.language === language ? settled : null;
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
 
     highlightCode(code, language)
       .then((result) => {
         if (!cancelled) {
           setHtml(result);
-          setLoading(false);
+          setSettled({ code, language, error: null });
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err : new Error(String(err)));
-          setLoading(false);
+          setSettled({
+            code,
+            language,
+            error: err instanceof Error ? err : new Error(String(err)),
+          });
         }
       });
 
@@ -47,5 +54,5 @@ export function useHighlightedCode(
     };
   }, [code, language]);
 
-  return { html, loading, error };
+  return { html, loading: !current, error: current?.error ?? null };
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import type { NostrEvent, Filter } from "nostr-tools";
 import { useEventStore, use$ } from "applesauce-react/hooks";
 import { createTimelineLoader } from "@/services/loaders";
@@ -33,43 +33,52 @@ export function useTimeline(
 ): UseTimelineReturn {
   const { limit } = options;
   const eventStore = useEventStore();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
 
   // Stabilize filters and relays to prevent unnecessary re-renders
   const stableFilters = useStableValue(filters);
   const stableRelays = useStableArray(relays);
 
+  // One load per (id, relays, filters, limit). Its outcome is stored against
+  // the run that produced it, so a new query starts out loading with no error
+  // instead of inheriting the previous query's settled state for a frame.
+  const run = useMemo(
+    () => ({ id, relays: stableRelays, filters: stableFilters, limit }),
+    [id, stableRelays, stableFilters, limit],
+  );
+  const [outcome, setOutcome] = useState<{
+    run: typeof run;
+    error: Error | null;
+  } | null>(null);
+  const settled = outcome?.run === run ? outcome : null;
+  const loading = run.relays.length > 0 && !settled;
+  const error = settled?.error ?? null;
+
   // Load events into store
   useEffect(() => {
-    if (stableRelays.length === 0) return;
+    if (run.relays.length === 0) return;
 
     const loader = createTimelineLoader(
       pool,
-      stableRelays.concat(FALLBACK_RELAYS),
-      stableFilters,
+      run.relays.concat(FALLBACK_RELAYS),
+      run.filters,
       {
         eventStore,
-        limit,
+        limit: run.limit,
       },
     );
-
-    setLoading(true);
-    setError(null);
 
     const subscription = loader().subscribe({
       error: (err: Error) => {
         console.error("Timeline error:", err);
-        setError(err);
-        setLoading(false);
+        setOutcome({ run, error: err });
       },
       complete: () => {
-        setLoading(false);
+        setOutcome({ run, error: null });
       },
     });
 
     return () => subscription.unsubscribe();
-  }, [id, stableRelays, limit, eventStore, stableFilters]);
+  }, [run, eventStore]);
 
   // Watch store for matching events.
   //
