@@ -4,7 +4,8 @@ import {
   applyPresetToLayout,
   BUILT_IN_PRESETS,
 } from "./layout-presets";
-import type { MosaicNode } from "react-mosaic-component";
+import { makeBinarySplit, readLayout, type LayoutNode } from "./layout-tree";
+import type { WireLayoutNode } from "./layout-tree";
 
 describe("layout-presets", () => {
   describe("collectWindowIds", () => {
@@ -13,17 +14,17 @@ describe("layout-presets", () => {
     });
 
     it("collects IDs from binary tree", () => {
-      const layout: MosaicNode<string> = {
+      const layout: WireLayoutNode = {
         direction: "row",
         first: "w1",
         second: "w2",
         splitPercentage: 50,
       };
-      expect(collectWindowIds(layout)).toEqual(["w1", "w2"]);
+      expect(collectWindowIds(readLayout(layout))).toEqual(["w1", "w2"]);
     });
 
     it("collects IDs in depth-first order", () => {
-      const layout: MosaicNode<string> = {
+      const layout: WireLayoutNode = {
         direction: "row",
         first: {
           direction: "column",
@@ -39,7 +40,12 @@ describe("layout-presets", () => {
         },
         splitPercentage: 50,
       };
-      expect(collectWindowIds(layout)).toEqual(["w1", "w2", "w3", "w4"]);
+      expect(collectWindowIds(readLayout(layout))).toEqual([
+        "w1",
+        "w2",
+        "w3",
+        "w4",
+      ]);
     });
   });
 
@@ -196,20 +202,23 @@ describe("layout-presets", () => {
 
   describe("applyPresetToLayout", () => {
     it("throws error if too few windows", () => {
-      const layout: MosaicNode<string> = "w1";
+      const layout: WireLayoutNode = "w1";
       expect(() => applyPresetToLayout(layout, BUILT_IN_PRESETS.grid)).toThrow(
         "at least 2 windows",
       );
     });
 
     it("applies grid preset to existing layout", () => {
-      const existingLayout: MosaicNode<string> = {
+      const existingLayout: WireLayoutNode = {
         direction: "row",
         first: "w1",
         second: "w2",
         splitPercentage: 50,
       };
-      const result = applyPresetToLayout(existingLayout, BUILT_IN_PRESETS.grid);
+      const result = applyPresetToLayout(
+        readLayout(existingLayout),
+        BUILT_IN_PRESETS.grid,
+      );
       const windowIds = collectWindowIds(result);
       expect(windowIds).toEqual(["w1", "w2"]);
     });
@@ -217,14 +226,9 @@ describe("layout-presets", () => {
     it("preserves all windows when applying preset", () => {
       const originalWindows = ["w1", "w2", "w3", "w4", "w5", "w6", "w7"];
       // Create a simple layout
-      let layout: MosaicNode<string> = originalWindows[0];
+      let layout: LayoutNode = originalWindows[0];
       for (let i = 1; i < originalWindows.length; i++) {
-        layout = {
-          direction: "row",
-          first: layout,
-          second: originalWindows[i],
-          splitPercentage: 50,
-        };
+        layout = makeBinarySplit("row", layout, originalWindows[i], 50);
       }
 
       const result = applyPresetToLayout(layout, BUILT_IN_PRESETS.grid);

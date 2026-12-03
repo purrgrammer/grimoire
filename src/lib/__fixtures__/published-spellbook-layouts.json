@@ -1,0 +1,1087 @@
+[
+  {
+    "direction": "row",
+    "first": { "direction": "column", "first": "w0", "second": "w1" },
+    "second": {
+      "direction": "column",
+      "first": "w2",
+      "second": "w3",
+      "splitPercentage": 34.05918481295366
+    },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 24.134419551934826
+    },
+    "second": {
+      "direction": "column",
+      "first": "w2",
+      "second": "w3",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "column",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 53.0040733197556
+    },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "column", "first": "w1", "second": "w2" },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 72.15686274509804
+    },
+    "second": {
+      "direction": "column",
+      "first": "w2",
+      "second": "w3",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 60.81504702194357
+  },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  "w0",
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "row",
+      "first": "w0",
+      "second": { "direction": "row", "first": "w1", "second": "w2" },
+      "splitPercentage": 30.633520449077782
+    },
+    "second": {
+      "direction": "column",
+      "first": "w3",
+      "second": "w4",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 72.71137026239067
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "row", "first": "w1", "second": "w2" },
+    "splitPercentage": 32.06172310330047
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": {
+          "direction": "column",
+          "first": "w0",
+          "second": "w1",
+          "splitPercentage": 37.64705882352942
+        },
+        "second": "w2",
+        "splitPercentage": 50
+      },
+      "second": { "direction": "row", "first": "w3", "second": "w4" },
+      "splitPercentage": 54.88599348534202
+    },
+    "second": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": "w5",
+        "second": "w6",
+        "splitPercentage": 50
+      },
+      "second": {
+        "direction": "row",
+        "first": "w7",
+        "second": "w8",
+        "splitPercentage": 50
+      },
+      "splitPercentage": 57.03648548026806
+    },
+    "splitPercentage": 51.001177856301524
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "row", "first": "w1", "second": "w2" },
+    "splitPercentage": 32.3581041544763
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": {
+          "direction": "column",
+          "first": "w0",
+          "second": "w1",
+          "splitPercentage": 47.19222462203023
+        },
+        "second": {
+          "direction": "column",
+          "first": "w2",
+          "second": { "direction": "column", "first": "w3", "second": "w4" },
+          "splitPercentage": 58.85529157667387
+        },
+        "splitPercentage": 50
+      },
+      "second": {
+        "direction": "row",
+        "first": "w5",
+        "second": { "direction": "column", "first": "w6", "second": "w7" },
+        "splitPercentage": 50
+      },
+      "splitPercentage": 69.15608663181479
+    },
+    "second": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": {
+          "direction": "column",
+          "first": "w8",
+          "second": "w9",
+          "splitPercentage": 62.708102108768045
+        },
+        "second": {
+          "direction": "column",
+          "first": "w10",
+          "second": { "direction": "column", "first": "w11", "second": "w12" },
+          "splitPercentage": 21.975582685904552
+        },
+        "splitPercentage": 50
+      },
+      "second": {
+        "direction": "row",
+        "first": "w13",
+        "second": "w14",
+        "splitPercentage": 50
+      },
+      "splitPercentage": 67.2890216579537
+    },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 25.317401045556387
+    },
+    "second": {
+      "direction": "row",
+      "first": "w2",
+      "second": { "direction": "row", "first": "w3", "second": "w4" },
+      "splitPercentage": 22.860238353196106
+    },
+    "splitPercentage": 37.50731421884142
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "column",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 23.197995225220954
+    },
+    "splitPercentage": 50
+  },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 50
+    },
+    "second": {
+      "direction": "column",
+      "first": "w2",
+      "second": "w3",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": "w0",
+        "second": "w1",
+        "splitPercentage": 50
+      },
+      "second": "w2",
+      "splitPercentage": 50
+    },
+    "second": {
+      "direction": "column",
+      "first": "w3",
+      "second": "w4",
+      "splitPercentage": 50
+    }
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "column", "first": "w1", "second": "w2" },
+    "splitPercentage": 27.849757885093574
+  },
+  "w0",
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 34.86239270818236
+    },
+    "second": "w2",
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": { "direction": "row", "first": "w0", "second": "w1" },
+    "second": {
+      "direction": "column",
+      "first": { "direction": "column", "first": "w2", "second": "w3" },
+      "second": "w4",
+      "splitPercentage": 70.20164301717699
+    },
+    "splitPercentage": 58.89212827988338
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 50
+    },
+    "second": "w2",
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 69.69821408441632
+    },
+    "second": {
+      "direction": "column",
+      "first": "w2",
+      "second": "w3",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "column",
+      "first": "w1",
+      "second": { "direction": "column", "first": "w2", "second": "w3" },
+      "splitPercentage": 69.54314720812182
+    },
+    "splitPercentage": 50
+  },
+  { "direction": "row", "first": "w0", "second": "w1" },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "row", "first": "w1", "second": "w2" },
+    "splitPercentage": 33.39140534262485
+  },
+  "w0",
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": { "direction": "row", "first": "w1", "second": "w2" },
+      "splitPercentage": 36.9640787949015
+    },
+    "second": {
+      "direction": "row",
+      "first": "w3",
+      "second": {
+        "direction": "row",
+        "first": { "direction": "column", "first": "w4", "second": "w5" },
+        "second": { "direction": "column", "first": "w6", "second": "w7" },
+        "splitPercentage": 42.63322884012538
+      },
+      "splitPercentage": 33.333333333333336
+    },
+    "splitPercentage": 25
+  },
+  "w0",
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  { "direction": "row", "first": "w0", "second": "w1" },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 50
+    },
+    "second": { "direction": "column", "first": "w2", "second": "w3" },
+    "splitPercentage": 50
+  },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "row",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 33.333333333333336
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "row",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 33.39140534262485
+  },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 25 },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 70 },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "row", "first": "w1", "second": "w2" },
+    "splitPercentage": 33.333333333333336
+  },
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  { "direction": "column", "first": "w0", "second": "w1" },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": "w1",
+    "splitPercentage": 28.01724137931034
+  },
+  "w0",
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "row",
+      "first": "w0",
+      "second": { "direction": "row", "first": "w1", "second": "w2" },
+      "splitPercentage": 30.633520449077782
+    },
+    "second": {
+      "direction": "column",
+      "first": "w3",
+      "second": "w4",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 72.71137026239067
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "row", "first": "w1", "second": "w2" },
+    "splitPercentage": 32.06172310330047
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "row",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 51.001177856301524
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "row", "first": "w1", "second": "w2" },
+    "splitPercentage": 32.3581041544763
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": {
+          "direction": "column",
+          "first": "w0",
+          "second": "w1",
+          "splitPercentage": 47.19222462203023
+        },
+        "second": {
+          "direction": "column",
+          "first": "w2",
+          "second": { "direction": "column", "first": "w3", "second": "w4" },
+          "splitPercentage": 58.85529157667387
+        },
+        "splitPercentage": 50
+      },
+      "second": {
+        "direction": "row",
+        "first": "w5",
+        "second": { "direction": "column", "first": "w6", "second": "w7" },
+        "splitPercentage": 50
+      },
+      "splitPercentage": 69.15608663181479
+    },
+    "second": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": {
+          "direction": "column",
+          "first": "w8",
+          "second": "w9",
+          "splitPercentage": 62.708102108768045
+        },
+        "second": {
+          "direction": "column",
+          "first": "w10",
+          "second": { "direction": "column", "first": "w11", "second": "w12" },
+          "splitPercentage": 21.975582685904552
+        },
+        "splitPercentage": 50
+      },
+      "second": {
+        "direction": "row",
+        "first": "w13",
+        "second": "w14",
+        "splitPercentage": 50
+      },
+      "splitPercentage": 67.2890216579537
+    },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 25.317401045556387
+    },
+    "second": {
+      "direction": "row",
+      "first": "w2",
+      "second": { "direction": "row", "first": "w3", "second": "w4" },
+      "splitPercentage": 22.860238353196106
+    },
+    "splitPercentage": 37.50731421884142
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "column",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 23.197995225220954
+    },
+    "splitPercentage": 50
+  },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 50
+    },
+    "second": {
+      "direction": "column",
+      "first": "w2",
+      "second": "w3",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": "w0",
+        "second": "w1",
+        "splitPercentage": 50
+      },
+      "second": "w2",
+      "splitPercentage": 50
+    },
+    "second": {
+      "direction": "column",
+      "first": "w3",
+      "second": "w4",
+      "splitPercentage": 50
+    }
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "column", "first": "w1", "second": "w2" },
+    "splitPercentage": 27.849757885093574
+  },
+  "w0",
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 34.86239270818236
+    },
+    "second": "w2",
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": { "direction": "row", "first": "w0", "second": "w1" },
+    "second": {
+      "direction": "column",
+      "first": { "direction": "column", "first": "w2", "second": "w3" },
+      "second": "w4",
+      "splitPercentage": 70.20164301717699
+    },
+    "splitPercentage": 58.89212827988338
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 50
+    },
+    "second": "w2",
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 69.69821408441632
+    },
+    "second": {
+      "direction": "column",
+      "first": "w2",
+      "second": "w3",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 50
+    },
+    "second": {
+      "direction": "column",
+      "first": "w2",
+      "second": { "direction": "column", "first": "w3", "second": "w4" },
+      "splitPercentage": 69.54314720812182
+    },
+    "splitPercentage": 50
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "row",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 33.333333333333336
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "row", "first": "w1", "second": "w2" },
+    "splitPercentage": 33.39140534262485
+  },
+  "w0",
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": { "direction": "row", "first": "w1", "second": "w2" },
+      "splitPercentage": 36.9640787949015
+    },
+    "second": {
+      "direction": "row",
+      "first": "w3",
+      "second": {
+        "direction": "row",
+        "first": { "direction": "column", "first": "w4", "second": "w5" },
+        "second": { "direction": "column", "first": "w6", "second": "w7" },
+        "splitPercentage": 42.63322884012538
+      },
+      "splitPercentage": 33.333333333333336
+    },
+    "splitPercentage": 25
+  },
+  "w0",
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  { "direction": "row", "first": "w0", "second": "w1" },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 50
+    },
+    "second": { "direction": "column", "first": "w2", "second": "w3" },
+    "splitPercentage": 50
+  },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  {
+    "direction": "column",
+    "first": { "direction": "row", "first": "w0", "second": "w1" },
+    "second": "w2",
+    "splitPercentage": 59
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "row",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 33.333333333333336
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "row", "first": "w1", "second": "w2" },
+    "splitPercentage": 33.39140534262485
+  },
+  "w0",
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": { "direction": "row", "first": "w1", "second": "w2" },
+      "splitPercentage": 36.9640787949015
+    },
+    "second": {
+      "direction": "row",
+      "first": "w3",
+      "second": {
+        "direction": "row",
+        "first": { "direction": "column", "first": "w4", "second": "w5" },
+        "second": { "direction": "column", "first": "w6", "second": "w7" },
+        "splitPercentage": 42.63322884012538
+      },
+      "splitPercentage": 33.333333333333336
+    },
+    "splitPercentage": 25
+  },
+  "w0",
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  { "direction": "row", "first": "w0", "second": "w1" },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 50
+    },
+    "second": { "direction": "column", "first": "w2", "second": "w3" },
+    "splitPercentage": 50
+  },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  { "direction": "column", "first": "w0", "second": "w1" },
+  "w0",
+  "w0",
+  "w0",
+  {
+    "direction": "row",
+    "first": { "direction": "row", "first": "w0", "second": "w1" },
+    "second": "w2",
+    "splitPercentage": 50
+  },
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": "w1",
+    "splitPercentage": 30.373337915296954
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "row",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 31.543116490166412
+    },
+    "second": "w2",
+    "splitPercentage": 58.84834221088785
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "row",
+      "first": {
+        "direction": "column",
+        "first": "w0",
+        "second": "w1",
+        "splitPercentage": 43.966637857478396
+      },
+      "second": "w2",
+      "splitPercentage": 32.1258341277407
+    },
+    "second": "w3",
+    "splitPercentage": 73.75377655820951
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "column",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 50
+  },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 42 },
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  {
+    "direction": "column",
+    "first": "w0",
+    "second": "w1",
+    "splitPercentage": 75.66225165562915
+  },
+  {
+    "direction": "column",
+    "first": "w0",
+    "second": "w1",
+    "splitPercentage": 65.68483063328424
+  },
+  {
+    "direction": "column",
+    "first": "w0",
+    "second": "w1",
+    "splitPercentage": 55.960264900662246
+  },
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "row",
+      "first": "w1",
+      "second": { "direction": "column", "first": "w2", "second": "w3" },
+      "splitPercentage": 50.721336370539106
+    },
+    "splitPercentage": 25
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "row",
+      "first": "w0",
+      "second": {
+        "direction": "row",
+        "first": "w1",
+        "second": "w2",
+        "splitPercentage": 54.20217370395305
+      },
+      "splitPercentage": 31.543116490166412
+    },
+    "second": "w3",
+    "splitPercentage": 73.0392156862745
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "row",
+      "first": {
+        "direction": "column",
+        "first": "w0",
+        "second": "w1",
+        "splitPercentage": 36.616454229432215
+      },
+      "second": {
+        "direction": "column",
+        "first": "w2",
+        "second": "w3",
+        "splitPercentage": 50
+      },
+      "splitPercentage": 51.070663811563165
+    },
+    "second": {
+      "direction": "row",
+      "first": { "direction": "column", "first": "w4", "second": "w5" },
+      "second": "w6",
+      "splitPercentage": 53.28116887331256
+    },
+    "splitPercentage": 49.235635213494994
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": "w1",
+    "splitPercentage": 44.86607142857143
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "row",
+      "first": "w1",
+      "second": {
+        "direction": "row",
+        "first": "w2",
+        "second": "w3",
+        "splitPercentage": 50
+      },
+      "splitPercentage": 33.333333333333336
+    },
+    "splitPercentage": 25
+  },
+  "w0",
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "row",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 33.333333333333336
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 50
+    },
+    "second": "w2",
+    "splitPercentage": 20
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "row",
+      "first": "w1",
+      "second": {
+        "direction": "row",
+        "first": "w2",
+        "second": {
+          "direction": "row",
+          "first": "w3",
+          "second": {
+            "direction": "row",
+            "first": "w4",
+            "second": "w5",
+            "splitPercentage": 50
+          },
+          "splitPercentage": 33.333333333333336
+        },
+        "splitPercentage": 25
+      },
+      "splitPercentage": 20
+    },
+    "splitPercentage": 16.666666666666668
+  },
+  "w0",
+  "w0",
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": "w0",
+      "second": "w1",
+      "splitPercentage": 50
+    },
+    "second": {
+      "direction": "column",
+      "first": "w2",
+      "second": "w3",
+      "splitPercentage": 50
+    }
+  },
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": {
+      "direction": "column",
+      "first": "w1",
+      "second": "w2",
+      "splitPercentage": 50
+    },
+    "splitPercentage": 50
+  },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  {
+    "direction": "row",
+    "first": { "direction": "column", "first": "w0", "second": "w1" },
+    "second": {
+      "direction": "row",
+      "first": "w2",
+      "second": {
+        "direction": "row",
+        "first": "w3",
+        "second": {
+          "direction": "row",
+          "first": "w4",
+          "second": "w5",
+          "splitPercentage": 50
+        },
+        "splitPercentage": 33.333333333333336
+      },
+      "splitPercentage": 25
+    },
+    "splitPercentage": 16.666666666666668
+  },
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "row",
+      "first": { "direction": "column", "first": "w0", "second": "w1" },
+      "second": { "direction": "column", "first": "w2", "second": "w3" }
+    },
+    "second": "w4",
+    "splitPercentage": 76.17290458618872
+  },
+  "w0",
+  "w0",
+  "w0",
+  {
+    "direction": "row",
+    "first": "w0",
+    "second": { "direction": "column", "first": "w1", "second": "w2" }
+  },
+  {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": "w0",
+        "second": "w1",
+        "splitPercentage": 50
+      },
+      "second": "w2",
+      "splitPercentage": 29.21096810296586
+    },
+    "second": {
+      "direction": "row",
+      "first": {
+        "direction": "row",
+        "first": "w3",
+        "second": "w4",
+        "splitPercentage": 56.87053216838761
+      },
+      "second": { "direction": "row", "first": "w5", "second": "w6" },
+      "splitPercentage": 50
+    },
+    "splitPercentage": 25.05952380952381
+  },
+  "w0",
+  { "direction": "row", "first": "w0", "second": "w1", "splitPercentage": 50 },
+  "w0",
+  "w0",
+  "w0",
+  "w0",
+  "w0"
+]

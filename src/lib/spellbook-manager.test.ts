@@ -6,7 +6,18 @@ import {
   slugify,
 } from "./spellbook-manager";
 import { GrimoireState, WindowInstance, Workspace } from "@/types/app";
-import { SPELLBOOK_KIND, SpellbookEvent } from "@/types/spell";
+import {
+  SPELLBOOK_KIND,
+  SpellbookEvent,
+  type SpellbookWorkspace,
+} from "@/types/spell";
+import {
+  LayoutNotRepresentableError,
+  isLayoutSplit,
+  layoutRects,
+  makeSplit,
+  toWireLayout,
+} from "./layout-tree";
 import { GRIMOIRE_CLIENT_TAG } from "@/constants/app";
 
 // Mock Data
@@ -55,22 +66,14 @@ const mockWorkspace1: Workspace = {
 const mockWorkspace2: Workspace = {
   id: "ws-2",
   number: 2,
-  layout: {
-    direction: "row",
-    first: "win-2",
-    second: "win-1",
-  },
+  layout: makeSplit("row", ["win-2", "win-1"]),
   windowIds: ["win-1", "win-2"],
 };
 
 const mockWorkspaceWithReq: Workspace = {
   id: "ws-req",
   number: 3,
-  layout: {
-    direction: "row",
-    first: "win-req",
-    second: "win-req-2",
-  },
+  layout: makeSplit("row", ["win-req", "win-req-2"]),
   windowIds: ["win-req", "win-req-2"],
 };
 
@@ -108,6 +111,12 @@ const mockStateWithReq: GrimoireState = {
     insertionPosition: "second",
   },
 };
+
+/** A workspace as a published spellbook carries it: v1 binary layout */
+const wire = (ws: Workspace): SpellbookWorkspace => ({
+  ...ws,
+  layout: toWireLayout(ws.layout),
+});
 
 describe("Spellbook Manager", () => {
   describe("slugify", () => {
@@ -200,6 +209,111 @@ describe("Spellbook Manager", () => {
     });
   });
 
+  describe("layout wire format (#274)", () => {
+    const naryState = (layout: Workspace["layout"]): GrimoireState => ({
+      ...mockState,
+      windows: {
+        a: { id: "a", appId: "nip", props: {} },
+        b: { id: "b", appId: "nip", props: {} },
+        c: { id: "c", appId: "nip", props: {} },
+      },
+      workspaces: {
+        ws: { id: "ws", number: 1, layout, windowIds: ["a", "b", "c"] },
+      },
+    });
+
+    it("publishes v7 layouts as v1 binary trees, still version 1", () => {
+      // A three-way split, as a drop on a root edge makes in react-mosaic v7.
+      const state = naryState(makeSplit("row", ["a", "b", "c"], [50, 25, 25]));
+      const { eventProps } = createSpellbook({ state, title: "N-ary" });
+      const content = JSON.parse(eventProps.content);
+
+      expect(content.version).toBe(1);
+      expect(content.workspaces.ws.layout).toEqual({
+        direction: "row",
+        first: "a",
+        second: {
+          direction: "row",
+          first: "b",
+          second: "c",
+          splitPercentage: 50,
+        },
+        splitPercentage: 50,
+      });
+    });
+
+    it("round-trips publish → parse → load with every window in place", () => {
+      const layout = makeSplit(
+        "column",
+        ["a", makeSplit("row", ["b", "c"], [70, 30])],
+        [40, 60],
+      );
+      const { eventProps } = createSpellbook({
+        state: naryState(layout),
+        title: "Round trip",
+      });
+      const parsed = parseSpellbook({
+        id: "e",
+        pubkey: "p",
+        created_at: 1,
+        sig: "s",
+        ...eventProps,
+      } as SpellbookEvent);
+      const loaded = loadSpellbook(mockState, parsed);
+      const ws = Object.values(loaded.workspaces)[0];
+
+      // Ids are regenerated on load; map them back by the window record.
+      const byOldId = new Map(
+        Object.values(loaded.windows).map((w) => [
+          w.id,
+          Object.keys(parsed.content.windows).find(
+            (old) => parsed.content.windows[old].appId === w.appId,
+          )!,
+        ]),
+      );
+      expect(byOldId.size).toBe(3);
+      expect(layoutRects(ws.layout).size).toBe(3);
+      expect([...layoutRects(layout).values()]).toEqual([
+        ...layoutRects(ws.layout).values(),
+      ]);
+      expect(isLayoutSplit(ws.layout)).toBe(true);
+    });
+
+    it("refuses to publish a tab group", () => {
+      const state = naryState({
+        type: "tabs",
+        tabs: ["a", "b", "c"],
+        activeTabIndex: 0,
+      });
+      expect(() => createSpellbook({ state, title: "Tabs" })).toThrow(
+        LayoutNotRepresentableError,
+      );
+    });
+
+    it("loads a book whose layout is garbage as a row of its windows", () => {
+      const loaded = loadSpellbook(mockState, {
+        slug: "bad",
+        title: "Bad",
+        content: {
+          version: 1,
+          workspaces: {
+            ws: {
+              id: "ws",
+              number: 1,
+              layout: { nonsense: true } as never,
+              windowIds: ["win-1", "win-2"],
+            },
+          },
+          windows: { "win-1": mockWindow1, "win-2": mockWindow2 },
+        },
+        referencedSpells: [],
+      });
+      const ws = Object.values(loaded.workspaces)[0];
+      expect(isLayoutSplit(ws.layout)).toBe(true);
+      expect(ws.windowIds).toHaveLength(2);
+    });
+  });
+
   describe("parseSpellbook", () => {
     it("keeps the JSON.parse failure as the cause", () => {
       const event: SpellbookEvent = {
@@ -228,7 +342,7 @@ describe("Spellbook Manager", () => {
     it("parses a valid spellbook event", () => {
       const content = {
         version: 1,
-        workspaces: { "ws-1": mockWorkspace1 },
+        workspaces: { "ws-1": wire(mockWorkspace1) },
         windows: { "win-1": mockWindow1 },
       };
 
@@ -319,7 +433,7 @@ describe("Spellbook Manager", () => {
     it("replaces all workspaces with imported ones and regenerates IDs", () => {
       const spellbookContent = {
         version: 1,
-        workspaces: { "ws-1": mockWorkspace1 },
+        workspaces: { "ws-1": wire(mockWorkspace1) },
         windows: { "win-1": mockWindow1 },
       };
 
@@ -358,7 +472,7 @@ describe("Spellbook Manager", () => {
     it("updates layout tree with new window IDs", () => {
       const spellbookContent = {
         version: 1,
-        workspaces: { "ws-2": mockWorkspace2 },
+        workspaces: { "ws-2": wire(mockWorkspace2) },
         windows: { "win-1": mockWindow1, "win-2": mockWindow2 },
       };
 
@@ -376,22 +490,23 @@ describe("Spellbook Manager", () => {
         (w) => w.number === 1,
       )!;
 
-      expect(typeof newWs.layout).toBe("object");
-      if (typeof newWs.layout === "object" && newWs.layout !== null) {
+      expect(isLayoutSplit(newWs.layout)).toBe(true);
+      if (isLayoutSplit(newWs.layout)) {
+        const [first, second] = newWs.layout.children;
         // Check that leaf nodes are new UUIDs, not old IDs
-        expect(newWs.layout.first).not.toBe("win-2");
-        expect(newWs.layout.second).not.toBe("win-1");
+        expect(first).not.toBe("win-2");
+        expect(second).not.toBe("win-1");
 
         // Check that they match the windowIds list
-        expect(newWs.windowIds).toContain(newWs.layout.first);
-        expect(newWs.windowIds).toContain(newWs.layout.second);
+        expect(newWs.windowIds).toContain(first);
+        expect(newWs.windowIds).toContain(second);
       }
     });
 
     it("sets activeSpellbook with source tracking from network event", () => {
       const spellbookContent = {
         version: 1,
-        workspaces: { "ws-1": mockWorkspace1 },
+        workspaces: { "ws-1": wire(mockWorkspace1) },
         windows: { "win-1": mockWindow1 },
       };
 
@@ -433,7 +548,7 @@ describe("Spellbook Manager", () => {
     it("sets activeSpellbook with source tracking from local spellbook", () => {
       const spellbookContent = {
         version: 1,
-        workspaces: { "ws-1": mockWorkspace1 },
+        workspaces: { "ws-1": wire(mockWorkspace1) },
         windows: { "win-1": mockWindow1 },
       };
 
@@ -462,7 +577,7 @@ describe("Spellbook Manager", () => {
     it("infers source from event presence when not provided", () => {
       const spellbookContent = {
         version: 1,
-        workspaces: { "ws-1": mockWorkspace1 },
+        workspaces: { "ws-1": wire(mockWorkspace1) },
         windows: { "win-1": mockWindow1 },
       };
 

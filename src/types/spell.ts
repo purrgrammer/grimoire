@@ -1,5 +1,6 @@
 import type { NostrEvent, NostrFilter } from "./nostr";
 import type { Workspace, WindowInstance } from "./app";
+import type { WireLayoutNode } from "@/lib/layout-tree";
 import { SPELL_KIND, SPELLBOOK_KIND } from "@/constants/kinds";
 
 export { SPELL_KIND, SPELLBOOK_KIND };
@@ -129,11 +130,25 @@ export interface EncodedSpell {
  * Content structure for a Spellbook (Kind 30777)
  * Represents a saved layout configuration (one or more workspaces)
  */
+/**
+ * A workspace as a spellbook carries it. `layout` is the v1 binary tree — the
+ * wire format every published spellbook uses — not the app's in-memory n-ary
+ * tree; `src/lib/layout-tree.ts` converts between the two. Untrusted: read it
+ * with `readLayout`, never hand it to the app as is.
+ */
+export interface SpellbookWorkspace extends Omit<Workspace, "layout"> {
+  layout: WireLayoutNode | null;
+}
+
 export interface SpellbookContent {
-  /** Schema version for migrations */
+  /**
+   * Schema version. Always 1: the layouts are v1 binary trees. A layout the
+   * v1 format cannot express (a mosaic tab group) is refused at publish time
+   * rather than written under a new version (issue #274).
+   */
   version: number;
   /** Workspaces included in this spellbook */
-  workspaces: Record<string, Workspace>;
+  workspaces: Record<string, SpellbookWorkspace>;
   /** Windows referenced by the workspaces */
   windows: Record<string, WindowInstance>;
 }

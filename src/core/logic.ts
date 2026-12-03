@@ -1,5 +1,4 @@
 import { v4 as uuidv4 } from "uuid";
-import type { MosaicNode } from "react-mosaic-component";
 import {
   GrimoireState,
   WindowInstance,
@@ -8,6 +7,11 @@ import {
   NWCConnection,
 } from "@/types/app";
 import { insertWindow } from "@/lib/layout-utils";
+import {
+  makeBinarySplit,
+  removeLayoutLeaf,
+  type LayoutNode,
+} from "@/lib/layout-tree";
 import { applyPresetToLayout, type LayoutPreset } from "@/lib/layout-presets";
 
 /**
@@ -228,43 +232,7 @@ export const addWindowInOwnWorkspace = (
 /**
  * Recursively removes a window from the layout tree.
  */
-const removeFromLayout = (
-  layout: MosaicNode<string> | null,
-  windowId: string,
-): MosaicNode<string> | null => {
-  if (layout === null) {
-    return null;
-  }
-
-  if (typeof layout === "string") {
-    return layout === windowId ? null : layout;
-  }
-
-  const firstResult = removeFromLayout(layout.first, windowId);
-  const secondResult = removeFromLayout(layout.second, windowId);
-
-  if (firstResult === null && secondResult !== null) {
-    return secondResult;
-  }
-
-  if (secondResult === null && firstResult !== null) {
-    return firstResult;
-  }
-
-  if (firstResult === null && secondResult === null) {
-    return null;
-  }
-
-  if (firstResult === layout.first && secondResult === layout.second) {
-    return layout;
-  }
-
-  return {
-    ...layout,
-    first: firstResult!,
-    second: secondResult!,
-  };
-};
+const removeFromLayout = removeLayoutLeaf;
 
 /**
  * Removes a window from the active workspace's layout and windowIds.
@@ -318,16 +286,11 @@ export const moveWindowToWorkspace = (
     (id) => id !== windowId,
   );
 
-  let newTargetLayout: MosaicNode<string>;
+  let newTargetLayout: LayoutNode;
   if (targetWs.layout === null) {
     newTargetLayout = windowId;
   } else {
-    newTargetLayout = {
-      direction: "row",
-      first: targetWs.layout,
-      second: windowId,
-      splitPercentage: 50,
-    };
+    newTargetLayout = makeBinarySplit("row", targetWs.layout, windowId, 50);
   }
 
   return {
@@ -396,7 +359,7 @@ export const moveWindowToNewWorkspace = (
 
 export const updateLayout = (
   state: GrimoireState,
-  layout: MosaicNode<string> | null,
+  layout: LayoutNode | null,
 ): GrimoireState => {
   const activeId = state.activeWorkspaceId;
   return {

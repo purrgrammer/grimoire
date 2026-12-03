@@ -1,4 +1,4 @@
-import { MosaicWindow, MosaicBranch } from "react-mosaic-component";
+import { MosaicWindow, type MosaicPath } from "react-mosaic-component";
 import { WindowInstance } from "@/types/app";
 import { WindowToolbar } from "./WindowToolbar";
 import { WindowRenderer } from "./WindowRenderer";
@@ -10,7 +10,7 @@ import { focusedWindowIdAtom, WINDOW_ID_ATTRIBUTE } from "@/core/window-focus";
 interface WindowTileProps {
   id: string;
   window: WindowInstance;
-  path: MosaicBranch[];
+  path: MosaicPath;
   onClose: (id: string) => void;
   onEditCommand: () => void; // Callback to open CommandLauncher
 }

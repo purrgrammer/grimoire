@@ -34,6 +34,7 @@ import { grimoireStateAtom, useGrimoire } from "@/core/state";
 import RunCommandPage from "./RunCommandPage";
 import { WindowToolbar } from "@/components/WindowToolbar";
 import { CURRENT_VERSION } from "@/lib/migrations";
+import { makeBinarySplit } from "@/lib/layout-tree";
 import type { GrimoireState, WindowInstance, Workspace } from "@/types/app";
 
 const RUN_ID = "pop-out:kind 1";
@@ -62,12 +63,7 @@ const layoutOf = (ids: string[]): Workspace["layout"] =>
     ? null
     : ids.length === 1
       ? ids[0]
-      : {
-          direction: "column",
-          first: ids[0],
-          second: ids[1],
-          splitPercentage: 40,
-        };
+      : makeBinarySplit("column", ids[0], ids[1], 40);
 
 /**
  * Tab 1 (active) holds `windows`; tab 2 holds one more window, so there are

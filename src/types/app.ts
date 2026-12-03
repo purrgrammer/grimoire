@@ -1,4 +1,4 @@
-import type { MosaicNode } from "react-mosaic-component";
+import type { LayoutNode } from "@/lib/layout-tree";
 import type { GlobalRelayState } from "./relay-state";
 
 export type AppId =
@@ -78,7 +78,11 @@ export interface Workspace {
   id: string;
   number: number; // Numeric identifier for shortcuts (e.g., Cmd+1, Cmd+2)
   label?: string; // Optional user-editable label
-  layout: MosaicNode<string> | null;
+  /**
+   * react-mosaic v7's n-ary tree (schema v11+). Spellbooks publish it in the
+   * v1 binary format instead: see `src/lib/layout-tree.ts`.
+   */
+  layout: LayoutNode | null;
   windowIds: string[];
 }
 

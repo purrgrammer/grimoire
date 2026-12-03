@@ -103,6 +103,12 @@ callback from mosaic; adding and removing windows goes through `logic.ts`.
 > The layout tree is also a **wire format**: spellbooks are published to Nostr
 > (kind 30777) with the tree serialized inside `content`. Changing its shape
 > breaks every already-published spellbook, so treat it as a protocol concern.
+> In memory it is react-mosaic v7's n-ary tree; on the wire it stays the v1
+> binary tree (`{ direction, first, second, splitPercentage }`, content
+> `version: 1`). `src/lib/layout-tree.ts` is the only crossing (`toWireLayout`
+> / `readLayout`), and the types keep the two apart. v7 tab groups have no v1
+> form and are refused at publish — supporting them needs a versioned format,
+> which is an owner decision, not a refactor.
 
 ### Command system
 
