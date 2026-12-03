@@ -12,3 +12,9 @@ export const focusedWindowIdAtom = atom<string | null>(null);
 
 /** Attribute `WindowTile` puts on each window's toolbar, carrying its id. */
 export const WINDOW_ID_ATTRIBUTE = "data-window-id";
+
+/**
+ * Attribute on a window toolbar's close button, so the `k` shortcut can press
+ * the same button a click would — and get the same confirmation.
+ */
+export const CLOSE_WINDOW_ATTRIBUTE = "data-close-window";

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { CLOSE_WINDOW_ATTRIBUTE } from "@/core/window-focus";
 
 /**
  * How long the confirmation stays armed before the button reverts to the
@@ -63,6 +64,7 @@ export function CloseWindowButton({ onClose }: CloseWindowButtonProps) {
             ? "mx-1 h-8 gap-1 px-2 text-sm md:h-7 md:text-xs"
             : "h-10 w-10 md:h-9 md:w-9 text-muted-foreground",
         )}
+        {...{ [CLOSE_WINDOW_ATTRIBUTE]: "" }}
         onClick={handleClick}
         onKeyDown={handleKeyDown}
         onBlur={() => setArmed(false)}

@@ -1,7 +1,11 @@
 import { useEffect } from "react";
 import { useAtom, useSetAtom } from "jotai";
 import { useGrimoire } from "@/core/state";
-import { focusedWindowIdAtom, WINDOW_ID_ATTRIBUTE } from "@/core/window-focus";
+import {
+  CLOSE_WINDOW_ATTRIBUTE,
+  focusedWindowIdAtom,
+  WINDOW_ID_ATTRIBUTE,
+} from "@/core/window-focus";
 import { commandLauncherEditModeAtom } from "@/core/command-launcher-state";
 import { reconstructCommand } from "@/lib/command-reconstructor";
 import {
@@ -140,6 +144,21 @@ export function useKeyboardShortcuts({
           });
           openCommandLauncher();
           break;
+        case "close-window": {
+          if (!focused) return;
+          // Press the window's own close button rather than closing: the
+          // first press arms its inline confirmation and moves focus onto
+          // it, so `k` again or Enter confirms, and Escape, moving away or
+          // its timeout cancels — one confirmation, however it was started.
+          const button = visibleWindows()
+            .find((w) => w.id === focused.id)
+            ?.handle.closest(TILE_SELECTOR)
+            ?.querySelector<HTMLElement>(`[${CLOSE_WINDOW_ATTRIBUTE}]`);
+          if (!button) return;
+          button.focus({ preventScroll: true });
+          button.click();
+          break;
+        }
         case "focus-left":
           if (!moveFocus("left")) return;
           break;

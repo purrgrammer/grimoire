@@ -26,6 +26,7 @@ describe("matchShortcut", () => {
     expect(matchShortcut(key("n"))).toBe("new-window");
     expect(matchShortcut(key("e"))).toBe("edit-window");
     expect(matchShortcut(key("d"))).toBe("duplicate-window");
+    expect(matchShortcut(key("k"))).toBe("close-window");
   });
 
   it("matches letters typed with Caps Lock or Shift", () => {
@@ -37,7 +38,7 @@ describe("matchShortcut", () => {
     // Cmd+N new window, Ctrl+D bookmark, Cmd+E use selection for find, Alt+D
     // address bar …
     for (const mod of ["metaKey", "ctrlKey", "altKey"] as const) {
-      for (const k of ["n", "e", "d", "?"]) {
+      for (const k of ["n", "e", "d", "k", "?"]) {
         expect(matchShortcut(key(k, { [mod]: true }))).toBeNull();
       }
     }
@@ -45,6 +46,8 @@ describe("matchShortcut", () => {
 
   it("does not repeat a letter while it is held", () => {
     expect(matchShortcut(key("n", { repeat: true }))).toBeNull();
+    // Held `k` must not arm and confirm a close in one press.
+    expect(matchShortcut(key("k", { repeat: true }))).toBeNull();
   });
 
   it("ignores keys pressed during IME composition", () => {
@@ -76,7 +79,7 @@ describe("matchShortcut", () => {
   });
 
   it("ignores everything else", () => {
-    for (const k of ["k", "x", "Enter", "Escape", "Tab", " ", "1"]) {
+    for (const k of ["j", "x", "Enter", "Escape", "Tab", " ", "1"]) {
       expect(matchShortcut(key(k))).toBeNull();
     }
     // Existing shortcuts keep their own handlers.
@@ -270,7 +273,7 @@ describe("cheat sheet", () => {
       g.shortcuts.map((s) => s.keys.join("+")),
     );
     expect(documented).toEqual(
-      expect.arrayContaining(["?", "N", "E", "D", "mod+←↑↓→"]),
+      expect.arrayContaining(["?", "N", "E", "D", "K", "mod+←↑↓→"]),
     );
   });
 
