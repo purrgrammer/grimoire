@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { Subject } from "rxjs";
 import type { NostrEvent } from "nostr-tools";
 import { BlockingRelayPool } from "./blocking-relay-pool";
@@ -27,12 +27,45 @@ afterEach(async () => {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Poll until `check` holds. Timed on the monotonic clock, so it keeps working
+ * in a test that freezes `Date.now`.
+ */
 async function until(check: () => boolean, ms = 8_000): Promise<void> {
-  const deadline = Date.now() + ms;
+  const deadline = performance.now() + ms;
   while (!check()) {
-    if (Date.now() > deadline) throw new Error("condition not reached");
+    if (performance.now() > deadline) throw new Error("condition not reached");
     await wait(20);
   }
+}
+
+/**
+ * How many times the relay has been sent the subscription's own REQ.
+ *
+ * This, not a new connection, is when a pushed event can be delivered: the
+ * socket opens first and the REQ follows, and an event pushed in between goes
+ * to no one. `reqCount()` cannot stand in for it — probes are REQs too.
+ */
+function subscribed(r: MockRelay): number {
+  return r.reqFilters().filter((filter) => "kinds" in filter).length;
+}
+
+/**
+ * Repeat a wake signal until `check` holds.
+ *
+ * A wake only cuts short a backoff that is being waited out at that moment.
+ * One signal, sent after a fixed sleep, assumes the relay is in that state by
+ * then; repeating it assumes nothing about where the redial cycle has got to.
+ */
+async function wakeUntil(
+  wake$: Subject<WakeReason>,
+  check: () => boolean,
+): Promise<void> {
+  await until(() => {
+    if (check()) return true;
+    wake$.next("online");
+    return false;
+  });
 }
 
 async function relay(...args: Parameters<typeof startMockRelay>) {
@@ -70,6 +103,11 @@ function resumablePool(
 function subscribe(pool: BlockingRelayPool, url: string) {
   const ids: string[] = [];
   const ended: string[] = [];
+  let eoses = 0;
+  // Passive: watching frames does not open or hold the connection.
+  const frames = pool.relay(url).message$.subscribe((message) => {
+    if (Array.isArray(message) && message[0] === "EOSE") eoses++;
+  });
   const sub = pool
     .subscription([url], [{ kinds: [1] }], { eventStore: null })
     .subscribe({
@@ -77,8 +115,21 @@ function subscribe(pool: BlockingRelayPool, url: string) {
       error: () => ended.push("error"),
       complete: () => ended.push("complete"),
     });
-  teardowns.push(() => sub.unsubscribe());
-  return { ids, ended };
+  teardowns.push(() => {
+    sub.unsubscribe();
+    frames.unsubscribe();
+  });
+  return {
+    ids,
+    ended,
+    /**
+     * The relay's whole answer has been read: nothing of it is still in
+     * flight. Waiting on the stored EVENT alone is not that — the EOSE is a
+     * separate frame, and one that lands after the relay "vanished" is a
+     * message from a socket the test is about to call dead.
+     */
+    settled: () => eoses > 0,
+  };
 }
 
 /** Every value `connected$` takes, so a test can show the state was honest. */
@@ -97,17 +148,14 @@ describe("half-open sockets (#28)", () => {
     const r = await relay({ kind: "normal", events: [stored] });
     const { pool, wake$ } = resumablePool();
     const history = connectionHistory(pool, r.url);
-    const { ids, ended } = subscribe(pool, r.url);
-    await until(() => ids.length === 1);
+    const { ids, ended, settled } = subscribe(pool, r.url);
+    await until(() => ids.length === 1 && settled());
 
     // The laptop sleeps: the peer is gone, the socket still says OPEN.
     r.blackhole();
     wake$.next("clock-jump");
 
-    await until(() => r.connectionCount() === 2);
-    // The probe went into the dead socket and was never read, so the relay
-    // counts two REQs: the original and the one re-issued on the new socket.
-    await until(() => r.reqCount() === 2);
+    await until(() => r.connectionCount() === 2 && subscribed(r) === 2);
     r.push(fresh);
     await until(() => ids.includes("02"));
 
@@ -119,12 +167,50 @@ describe("half-open sockets (#28)", () => {
   it("finds a dead socket without any wake signal", async () => {
     const r = await relay({ kind: "normal", events: [stored] });
     const { pool } = resumablePool({ probeIntervalMs: 200 });
-    const { ids } = subscribe(pool, r.url);
-    await until(() => ids.length === 1);
+    const { ids, settled } = subscribe(pool, r.url);
+    await until(() => ids.length === 1 && settled());
 
     r.blackhole();
 
-    await until(() => r.connectionCount() === 2);
+    await until(() => r.connectionCount() === 2 && subscribed(r) === 2);
+    r.push(fresh);
+    await until(() => ids.includes("02"));
+  });
+
+  it("is not fooled by a message that shares a millisecond with the probe", async () => {
+    // Failed once in CI: the relay's last frame and the wake probe fell in the
+    // same millisecond, the frame was read as the probe's answer, and the dead
+    // socket was left alone. With the clock frozen every frame shares the
+    // probe's millisecond, so a timestamp comparison can never tell them apart.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    teardowns.push(() => clock.mockRestore());
+
+    const r = await relay({ kind: "normal", events: [stored] });
+    const { pool, wake$ } = resumablePool();
+    const { ids, settled } = subscribe(pool, r.url);
+    await until(() => ids.length === 1 && settled());
+
+    r.blackhole();
+    wake$.next("clock-jump");
+
+    await until(() => r.connectionCount() === 2 && subscribed(r) === 2);
+    r.push(fresh);
+    await until(() => ids.includes("02"));
+  });
+
+  it("recovers when a frame was still in flight as the relay vanished", async () => {
+    // A frame that arrives after the probe is honest evidence of life, so the
+    // wake probe lets the socket be. The quiet check must then catch it.
+    const r = await relay({ kind: "normal", events: [stored] });
+    const { pool, wake$ } = resumablePool({ probeIntervalMs: 300 });
+    const { ids, settled } = subscribe(pool, r.url);
+    await until(() => ids.length === 1 && settled());
+
+    r.push(fakeEvent({ id: "03", created_at: stored.created_at + 30 }));
+    r.blackhole();
+    wake$.next("clock-jump");
+
+    await until(() => r.connectionCount() === 2 && subscribed(r) === 2);
     r.push(fresh);
     await until(() => ids.includes("02"));
   });
@@ -176,8 +262,7 @@ describe("relay-initiated closes", () => {
     // A relay restarting politely: close frame, code 1001.
     r.closeCleanly();
 
-    await until(() => r.connectionCount() === 2);
-    await until(() => r.reqCount() === 2);
+    await until(() => r.connectionCount() === 2 && subscribed(r) === 2);
     r.push(fresh);
     await until(() => ids.includes("02"));
     expect(ended).toEqual([]);
@@ -206,9 +291,10 @@ describe("outages", () => {
     }
 
     r.setRefusing(false);
-    await wait(1_150);
-    wake$.next("online");
-    await until(() => r.connectionCount() === 2);
+    await wakeUntil(
+      wake$,
+      () => r.connectionCount() === 2 && subscribed(r) === 2,
+    );
     r.push(fresh);
     await until(() => ids.includes("02"));
   }, 30_000);
@@ -226,8 +312,10 @@ describe("outages", () => {
     expect(r.connectionCount()).toBe(1);
 
     online = true;
-    wake$.next("online");
-    await until(() => r.connectionCount() === 2);
+    await wakeUntil(
+      wake$,
+      () => r.connectionCount() === 2 && subscribed(r) === 2,
+    );
     r.push(fresh);
     await until(() => ids.includes("02"));
   }, 15_000);
