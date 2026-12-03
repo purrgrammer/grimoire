@@ -1844,6 +1844,13 @@ export const EVENT_KINDS: Record<number | string, EventKind> = {
     nip: "29",
     icon: Users,
   },
+  39003: {
+    kind: 39003,
+    name: "Group Roles",
+    description: "The roles a group's relay supports",
+    nip: "29",
+    icon: Shield,
+  },
   39004: {
     kind: 39004,
     name: "Group Participants",

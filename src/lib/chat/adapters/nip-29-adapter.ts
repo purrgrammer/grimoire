@@ -49,6 +49,11 @@ import {
 import { resolveGroupMetadata } from "@/lib/chat/group-metadata-helpers";
 import { markGroupRead, readGroupLastRead } from "@/services/nip29-reads";
 import { parseGroupSelection } from "@/lib/nip29/group-selection";
+import {
+  KIND_GROUP_ROLES,
+  parseGroupRoles,
+  rolesOfAdminTag,
+} from "@/lib/nip29/roles";
 import { GROUP_FLAG_HINTS, isGroupMember } from "@/lib/nip29/flags";
 import { splitInvite } from "@/lib/nip29/invite";
 import {
@@ -197,6 +202,13 @@ export class Nip29Adapter extends ChatProtocolAdapter {
       limit: 1,
     };
 
+    // The roles this relay supports, with its description of each (kind
+    // 39003, optional). Started here so it runs alongside the requests below.
+    const rolesRequest = requestEvents(
+      [relayUrl],
+      [{ kinds: [KIND_GROUP_ROLES], "#d": [groupId], limit: 1 }],
+    );
+
     // Independent requests, so run them concurrently: each is bounded
     // separately, and awaiting in sequence doubles the wait on a relay that
     // never answers.
@@ -228,6 +240,8 @@ export class Nip29Adapter extends ChatProtocolAdapter {
     const description = resolved.description;
     const icon = resolved.icon;
 
+    const groupRoles = parseGroupRoles((await rolesRequest)[0]);
+
     const adminEvents = participantEvents.filter((e) => e.kind === 39001);
     const memberEvents = participantEvents.filter((e) => e.kind === 39002);
 
@@ -257,7 +271,14 @@ export class Nip29Adapter extends ChatProtocolAdapter {
           const pubkey = tag[1];
           const roles = tag.slice(2).filter((r) => r); // Get all roles after pubkey
           const primaryRole = normalizeRole(roles[0], "admin"); // Default to "admin" for kind 39001
-          participantsMap.set(pubkey, { pubkey, role: primaryRole });
+          // The relay's own names ride along: `role` is only the rank the UI
+          // sorts on, and flattening `ceo` to `admin` is what it used to show.
+          const named = rolesOfAdminTag(tag, groupRoles);
+          participantsMap.set(pubkey, {
+            pubkey,
+            role: primaryRole,
+            ...(named.length > 0 && { roles: named }),
+          });
         }
       }
     }
@@ -290,6 +311,7 @@ export class Nip29Adapter extends ChatProtocolAdapter {
         relayUrl,
         ...(description && { description }),
         ...(icon && { icon }),
+        ...(groupRoles.length > 0 && { groupRoles }),
         // Stated only when the group has said no: an AV-only space
         // (`supported_kinds` present and empty, or listing kinds without 9)
         // would otherwise offer a composer whose every send the relay rejects.
