@@ -82,11 +82,22 @@ export function useSuggestionRenderer<T>(
         // Ignore updates that arrive after the suggestion session ended.
         // This prevents "No profiles found" from reappearing after autocomplete.
         if (!isActiveRef.current) return;
-        setState({
-          items: props.items as T[],
+        setState((prev) => ({
+          // Tiptap announces every keystroke twice: once at once with
+          // `loading: true` and no items, then again when the async `items()`
+          // settles. Taking the first at face value empties the list, which
+          // unmounts the popover and remounts it a tick later — on every
+          // character. The list flickers, loses its highlighted row, and a tap
+          // aimed at a suggestion lands on whatever is underneath.
+          //
+          // So while a lookup is in flight the previous answer stays up. The
+          // command and rect are still replaced: they carry the range of the
+          // text as it is NOW, and a pick made in this window must replace all
+          // of it.
+          items: props.loading && prev ? prev.items : (props.items as T[]),
           command: props.command as (item: T) => void,
           clientRect: props.clientRect as (() => DOMRect | null) | null,
-        });
+        }));
       },
 
       onKeyDown: (props: SuggestionKeyDownProps) => {

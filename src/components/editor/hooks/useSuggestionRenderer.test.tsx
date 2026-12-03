@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeAll } from "vitest";
-import { renderHook, act } from "@testing-library/react";
-import { forwardRef, useImperativeHandle } from "react";
+import { renderHook, act, render } from "@testing-library/react";
+import { forwardRef, useImperativeHandle, type ReactElement } from "react";
 import {
   useSuggestionRenderer,
   type SuggestionListHandle,
@@ -26,6 +26,11 @@ beforeAll(() => {
   Range.prototype.getBoundingClientRect = () => rect as DOMRect;
   Range.prototype.getClientRects = (() => []) as any;
   document.elementFromPoint = (() => null) as any;
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
 });
 
 // Minimal suggestion list component
@@ -44,8 +49,12 @@ MockList.displayName = "MockList";
  * Cast because the real SuggestionProps also carries floating-ui positioning
  * fields (placement, offset, flip, floatingUi, ...) the hook never reads.
  */
-function makeProps(items: string[]): SuggestionProps<string> {
+function makeProps(
+  items: string[],
+  extra: Partial<SuggestionProps<string>> = {},
+): SuggestionProps<string> {
   return {
+    loading: false,
     items,
     command: vi.fn(),
     clientRect: () => new DOMRect(),
@@ -55,7 +64,16 @@ function makeProps(items: string[]): SuggestionProps<string> {
     text: "",
     decorationNode: null,
     event: null,
+    ...extra,
   } as unknown as SuggestionProps<string>;
+}
+
+/** The props the hook hands the list component inside the popover. */
+function listProps(portal: ReactElement | null): SuggestionListProps<string> {
+  const popover = portal as ReactElement<{
+    children: ReactElement<SuggestionListProps<string>>;
+  }>;
+  return popover.props.children.props;
 }
 
 describe("useSuggestionRenderer", () => {
@@ -179,6 +197,94 @@ describe("useSuggestionRenderer", () => {
 
     // No items → hide the popup (cleaner than showing "No results")
     expect(result.current.portal).toBeNull();
+  });
+
+  it("keeps the list up while the next lookup is in flight", () => {
+    // Tiptap's order for one keystroke: onUpdate({ items: [], loading: true })
+    // at once, then onUpdate({ items, loading: false }) when items() resolves.
+    const { result } = renderHook(() => useSuggestionRenderer(MockList as any));
+    const handlers = result.current.render();
+
+    act(() => {
+      handlers.onStart!(makeProps(["alice", "albert"]));
+    });
+    const before = result.current.portal;
+
+    act(() => {
+      handlers.onUpdate!(makeProps([], { loading: true }));
+    });
+
+    // The popover must not unmount between the two halves of a keystroke
+    expect(result.current.portal).not.toBeNull();
+    expect(listProps(result.current.portal).items).toEqual(
+      listProps(before).items,
+    );
+
+    act(() => {
+      handlers.onUpdate!(makeProps(["alice"]));
+    });
+    expect(listProps(result.current.portal).items).toEqual(["alice"]);
+  });
+
+  it("hands the list the newest command while a lookup is in flight", () => {
+    // The command closes over the range of the text typed so far. A pick made
+    // between the two halves of a keystroke has to replace ALL of it, or the
+    // last character typed is left behind next to the mention.
+    const { result } = renderHook(() => useSuggestionRenderer(MockList as any));
+    const handlers = result.current.render();
+
+    act(() => {
+      handlers.onStart!(makeProps(["alice"]));
+    });
+
+    const fresh = vi.fn();
+    act(() => {
+      handlers.onUpdate!(makeProps([], { loading: true, command: fresh }));
+    });
+
+    expect(listProps(result.current.portal).command).toBe(fresh);
+  });
+
+  it("still hides when a finished lookup found nothing", () => {
+    const { result } = renderHook(() => useSuggestionRenderer(MockList as any));
+    const handlers = result.current.render();
+
+    act(() => {
+      handlers.onStart!(makeProps(["alice"]));
+    });
+    act(() => {
+      handlers.onUpdate!(makeProps([], { loading: true }));
+    });
+    act(() => {
+      handlers.onUpdate!(makeProps([], { loading: false }));
+    });
+
+    expect(result.current.portal).toBeNull();
+  });
+
+  it("does not let a press on the popover take focus from the editor", () => {
+    // A press that moves focus blurs the editor: on a phone the keyboard
+    // drops and the IME commits its composition before the pick is applied.
+    const { result } = renderHook(() => useSuggestionRenderer(MockList as any));
+    const handlers = result.current.render();
+    act(() => {
+      handlers.onStart!(makeProps(["alice"]));
+    });
+
+    const { baseElement, unmount } = render(result.current.portal);
+    const row = Array.from(baseElement.querySelectorAll("div")).find(
+      (el) => el.textContent === "alice" && el.children.length === 0,
+    )!;
+    const press = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      row.dispatchEvent(press);
+    });
+
+    expect(press.defaultPrevented).toBe(true);
+    unmount();
   });
 
   it("allows a new suggestion session after a previous one exits", () => {
