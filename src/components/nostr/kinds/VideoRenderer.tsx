@@ -48,6 +48,7 @@ export function Kind21Renderer({ event }: BaseEventProps) {
         {videoUrl ? (
           <MediaEmbed
             url={videoUrl}
+            author={event.pubkey}
             type="video"
             preset="preview"
             showControls

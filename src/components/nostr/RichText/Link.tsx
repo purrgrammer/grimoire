@@ -95,6 +95,7 @@ export function Link({ node }: LinkNodeProps) {
       return (
         <MediaEmbed
           url={src}
+          author={event?.pubkey}
           type="image"
           preset="inline"
           enableZoom
@@ -121,6 +122,7 @@ export function Link({ node }: LinkNodeProps) {
       return (
         <MediaEmbed
           url={src}
+          author={event?.pubkey}
           type="video"
           preset="inline"
           className="my-2 inline-block"
@@ -147,6 +149,7 @@ export function Link({ node }: LinkNodeProps) {
         <>
           <MediaEmbed
             url={src}
+            author={event?.pubkey}
             type="audio"
             onAudioClick={handleAudioClick}
             className="my-2 inline-block"

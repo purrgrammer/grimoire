@@ -23,6 +23,7 @@ import accountManager from "./accounts";
 import eventStore from "./event-store";
 import { addressLoader } from "./loaders";
 import type { Subscription } from "rxjs";
+import { parseBlobUrl } from "@/lib/blossom-fallback";
 
 /** Kind for user's Blossom server list (BUD-03) */
 export const USER_SERVER_LIST_KIND = 10063;
@@ -296,18 +297,13 @@ export async function mirrorBlob(
 
   // Create a BlobDescriptor from the source URL
   // Extract sha256 from URL (format: https://server/<sha256> or https://server/<sha256>.ext)
-  const urlObj = new URL(sourceUrl);
-  const pathParts = urlObj.pathname.split("/").filter(Boolean);
-  const lastPart = pathParts[pathParts.length - 1];
-  // Remove extension if present
-  const sha256 = lastPart.replace(/\.[^.]+$/, "");
-
-  if (!/^[0-9a-f]{64}$/i.test(sha256)) {
+  const address = parseBlobUrl(sourceUrl);
+  if (!address) {
     throw new Error("Invalid blob URL - could not extract SHA256 hash");
   }
 
   const blobDescriptor: BlobDescriptor = {
-    sha256: sha256.toLowerCase(),
+    sha256: address.sha256,
     size: 0, // Unknown
     url: sourceUrl,
     uploaded: 0, // Unknown

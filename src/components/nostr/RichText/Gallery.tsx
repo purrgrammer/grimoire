@@ -36,6 +36,7 @@ interface GalleryNodeProps {
  */
 function GalleryMedia({
   url,
+  author,
   imeta,
   showMedia,
   showImages,
@@ -45,6 +46,7 @@ function GalleryMedia({
   onAudioClick,
 }: {
   url: string;
+  author: string | undefined;
   imeta: ImetaEntry | undefined;
   showMedia: boolean;
   showImages: boolean;
@@ -79,7 +81,15 @@ function GalleryMedia({
           />
         );
       }
-      return <MediaEmbed url={src} type="image" preset="grid" enableZoom />;
+      return (
+        <MediaEmbed
+          url={src}
+          author={author}
+          type="image"
+          preset="grid"
+          enableZoom
+        />
+      );
     }
     return <MediaPlaceholder type="image" />;
   }
@@ -96,7 +106,9 @@ function GalleryMedia({
           />
         );
       }
-      return <MediaEmbed url={src} type="video" preset="grid" />;
+      return (
+        <MediaEmbed url={src} author={author} type="video" preset="grid" />
+      );
     }
     return <MediaPlaceholder type="video" />;
   }
@@ -113,7 +125,14 @@ function GalleryMedia({
           />
         );
       }
-      return <MediaEmbed url={src} type="audio" onAudioClick={onAudioClick} />;
+      return (
+        <MediaEmbed
+          url={src}
+          author={author}
+          type="audio"
+          onAudioClick={onAudioClick}
+        />
+      );
     }
     return <MediaPlaceholder type="audio" />;
   }
@@ -141,6 +160,7 @@ export function Gallery({ node }: GalleryNodeProps) {
   const renderLink = (url: string, index: number) => (
     <GalleryMedia
       url={url}
+      author={event?.pubkey}
       imeta={event ? findImetaForUrl(event, url) : undefined}
       showMedia={options.showMedia}
       showImages={options.showImages}
