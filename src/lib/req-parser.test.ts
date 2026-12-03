@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { parseReqCommand } from "./req-parser";
+import { parseReqCommand, ReqParseError } from "./req-parser";
 import { nip19 } from "nostr-tools";
+import { manPages } from "@/types/man";
 
 describe("parseReqCommand", () => {
   describe("kind flag (-k, --kind)", () => {
@@ -32,11 +33,6 @@ describe("parseReqCommand", () => {
     it("should handle --kind long form", () => {
       const result = parseReqCommand(["--kind", "1,3,7"]);
       expect(result.filter.kinds).toEqual([1, 3, 7]);
-    });
-
-    it("should ignore invalid kinds", () => {
-      const result = parseReqCommand(["-k", "1,invalid,3"]);
-      expect(result.filter.kinds).toEqual([1, 3]);
     });
   });
 
@@ -185,12 +181,6 @@ describe("parseReqCommand", () => {
     it("should preserve @domain case (normalization happens in resolution)", () => {
       const result = parseReqCommand(["-a", "@Habla.News"]);
       expect(result.domainAuthors).toEqual(["Habla.News"]);
-    });
-
-    it("should reject invalid @domain formats", () => {
-      const result = parseReqCommand(["-a", "@invalid"]);
-      expect(result.domainAuthors).toBeUndefined();
-      expect(result.filter.authors).toBeUndefined();
     });
   });
 
@@ -431,23 +421,6 @@ describe("parseReqCommand", () => {
           `30023:${pubkey}:encoded-article`,
         );
       });
-
-      it("should ignore invalid coordinate formats", () => {
-        // Missing parts
-        const result1 = parseReqCommand(["-e", "30023:abc"]);
-        expect(result1.filter["#a"]).toBeUndefined();
-
-        // Invalid pubkey (not 64 hex chars)
-        const result2 = parseReqCommand(["-e", "30023:abc123:article"]);
-        expect(result2.filter["#a"]).toBeUndefined();
-
-        // Invalid kind (not a number)
-        const result3 = parseReqCommand([
-          "-e",
-          `abc:${"a".repeat(64)}:article`,
-        ]);
-        expect(result3.filter["#a"]).toBeUndefined();
-      });
     });
 
     describe("mixed format support", () => {
@@ -547,36 +520,11 @@ describe("parseReqCommand", () => {
     });
 
     describe("error handling", () => {
-      it("should ignore invalid bech32", () => {
-        const result = parseReqCommand(["-e", "nevent1invalid"]);
-
-        expect(result.filter.ids).toBeUndefined();
-        expect(result.filter["#e"]).toBeUndefined();
-        expect(result.filter["#a"]).toBeUndefined();
-      });
-
-      it("should ignore invalid naddr", () => {
-        const result = parseReqCommand(["-e", "naddr1invalid"]);
-
-        expect(result.filter["#a"]).toBeUndefined();
-      });
-
       it("should skip empty values in comma-separated list", () => {
         const hex = "a".repeat(64);
         const result = parseReqCommand(["-e", `${hex},,`]);
 
         expect(result.filter["#e"]).toEqual([hex]);
-      });
-
-      it("should continue parsing after encountering invalid values", () => {
-        const hex1 = "a".repeat(64);
-        const hex2 = "b".repeat(64);
-        const result = parseReqCommand([
-          "-e",
-          `${hex1},invalid_bech32,${hex2}`,
-        ]);
-
-        expect(result.filter["#e"]).toEqual([hex1, hex2]);
       });
     });
 
@@ -750,38 +698,10 @@ describe("parseReqCommand", () => {
     });
 
     describe("error handling", () => {
-      it("should ignore invalid bech32", () => {
-        const result = parseReqCommand(["-i", "note1invalid"]);
-        expect(result.filter.ids).toBeUndefined();
-      });
-
-      it("should ignore invalid nevent", () => {
-        const result = parseReqCommand(["-i", "nevent1invalid"]);
-        expect(result.filter.ids).toBeUndefined();
-      });
-
-      it("should ignore naddr (not valid for direct ID lookup)", () => {
-        const pubkey = "b".repeat(64);
-        const naddr = nip19.naddrEncode({
-          kind: 30023,
-          pubkey: pubkey,
-          identifier: "test-article",
-        });
-        const result = parseReqCommand(["-i", naddr]);
-        expect(result.filter.ids).toBeUndefined();
-      });
-
       it("should skip empty values", () => {
         const hex = "a".repeat(64);
         const result = parseReqCommand(["-i", `${hex},,`]);
         expect(result.filter.ids).toEqual([hex]);
-      });
-
-      it("should continue parsing after invalid values", () => {
-        const hex1 = "a".repeat(64);
-        const hex2 = "b".repeat(64);
-        const result = parseReqCommand(["-i", `${hex1},invalid,${hex2}`]);
-        expect(result.filter.ids).toEqual([hex1, hex2]);
       });
     });
 
@@ -1283,28 +1203,6 @@ describe("parseReqCommand", () => {
       });
     });
 
-    describe("invalid time formats", () => {
-      it("should return undefined for invalid time format", () => {
-        const result = parseReqCommand(["--since", "invalid"]);
-        expect(result.filter.since).toBeUndefined();
-      });
-
-      it("should return undefined for time unit without number", () => {
-        const result = parseReqCommand(["--since", "h"]);
-        expect(result.filter.since).toBeUndefined();
-      });
-
-      it("should return undefined for unsupported unit", () => {
-        const result = parseReqCommand(["--since", "5x"]);
-        expect(result.filter.since).toBeUndefined();
-      });
-
-      it("should return undefined for negative time", () => {
-        const result = parseReqCommand(["--since", "-5h"]);
-        expect(result.filter.since).toBeUndefined();
-      });
-    });
-
     describe("combined time flags", () => {
       it("should parse both --since and --until", () => {
         const result = parseReqCommand([
@@ -1590,21 +1488,6 @@ describe("parseReqCommand", () => {
       expect(result.filter["#a"]).toEqual(["30023:abc:article"]);
     });
 
-    it("should ignore --tag without letter argument", () => {
-      const result = parseReqCommand(["--tag"]);
-      expect(result.filter["#a"]).toBeUndefined();
-    });
-
-    it("should ignore --tag without value argument", () => {
-      const result = parseReqCommand(["--tag", "a"]);
-      expect(result.filter["#a"]).toBeUndefined();
-    });
-
-    it("should ignore --tag with multi-character letter", () => {
-      const result = parseReqCommand(["--tag", "abc", "value"]);
-      expect(result.filter["#abc"]).toBeUndefined();
-    });
-
     it("should handle empty values in comma-separated list", () => {
       const result = parseReqCommand(["--tag", "a", "value1,,value2,,"]);
       expect(result.filter["#a"]).toEqual(["value1", "value2"]);
@@ -1820,15 +1703,293 @@ describe("parseReqCommand", () => {
       expect(result.relays).toBeUndefined();
       expect(result.closeOnEose).toBe(false);
     });
+  });
 
-    it("should handle flag without value", () => {
-      const result = parseReqCommand(["-k"]);
-      expect(result.filter.kinds).toBeUndefined();
+  // #107: the parser used to skip anything it could not read and build a
+  // filter from the rest. Skipping a constraint only ever widens a query, so
+  // every case below produced a request that looked valid and asked for more
+  // than the user typed. Each is now a ReqParseError.
+  describe("strict parsing (#107)", () => {
+    const RELAYS = [
+      "wss://relay.nostr.band",
+      "wss://relay.primal.net",
+      "wss://relay.damus.io",
+      "wss://nostr.mom",
+    ];
+    const hex = "a".repeat(64);
+    const parse = (cmd: string) => parseReqCommand(cmd.split(/\s+/));
+
+    describe("the issue's commands", () => {
+      it("rejects `--tag client WalletScrutiny.com …` instead of querying a relay named WalletScrutiny.com", () => {
+        const run = () =>
+          parse(
+            `--tag client WalletScrutiny.com -l 20 --close-on-eose ${RELAYS.join(" ")}`,
+          );
+        expect(run).toThrow(ReqParseError);
+        expect(run).toThrow(/single-letter tag name/);
+        expect(run).toThrow(/"#client" cannot be used as a filter/);
+      });
+
+      it("rejects `--tag client WalletScrutiny …` the same way", () => {
+        expect(() =>
+          parse(
+            `--tag client WalletScrutiny -l 20 --close-on-eose ${RELAYS.join(" ")}`,
+          ),
+        ).toThrow(/single-letter tag name.*got "client"/);
+      });
+
+      it("rejects the owner's suggested `-T client WalletScrutiny …` too: #client is not a NIP-01 filter key", () => {
+        expect(() =>
+          parse(
+            `-T client WalletScrutiny -l 20 --close-on-eose ${RELAYS.join(" ")}`,
+          ),
+        ).toThrow(/-T takes a single-letter tag name/);
+      });
+
+      it("keeps -l, --close-on-eose and every relay when the tag is a valid single letter", () => {
+        const result = parse(
+          `--tag r WalletScrutiny.com -l 20 --close-on-eose ${RELAYS.join(" ")}`,
+        );
+        expect(result.filter).toEqual({
+          "#r": ["WalletScrutiny.com"],
+          limit: 20,
+        });
+        expect(result.closeOnEose).toBe(true);
+        expect(result.relays).toEqual(RELAYS.map((r) => `${r}/`));
+      });
     });
 
-    it("should handle unknown flags gracefully", () => {
-      const result = parseReqCommand(["-x", "value", "-k", "1"]);
-      expect(result.filter.kinds).toEqual([1]);
+    describe("unknown flags and stray words", () => {
+      it("rejects an unknown flag", () => {
+        expect(() => parse("-x value -k 1")).toThrow(/Unknown flag "-x"/);
+        expect(() => parse("-k 1 --close-on-eos")).toThrow(
+          /Unknown flag "--close-on-eos"/,
+        );
+        expect(() => parse("-k1")).toThrow(/Unknown flag "-k1"/);
+      });
+
+      it("rejects a positional word that is not a relay", () => {
+        expect(() => parse("-k 1 WalletScrutiny")).toThrow(
+          /Unexpected argument "WalletScrutiny"/,
+        );
+        expect(() => parse("req -k 1")).toThrow(/Unexpected argument "req"/);
+      });
+
+      it("rejects the tail of an unquoted multi-word value", () => {
+        expect(() => parse("--search hello world")).toThrow(
+          /Unexpected argument "world".*Quote values/,
+        );
+      });
+
+      it("still accepts relays in any position", () => {
+        const result = parse(
+          "relay.damus.io -k 1 wss://nos.lol ws://localhost:7777",
+        );
+        expect(result.relays).toEqual([
+          "wss://relay.damus.io/",
+          "wss://nos.lol/",
+          "ws://localhost:7777/",
+        ]);
+        expect(result.filter.kinds).toEqual([1]);
+      });
+    });
+
+    describe("missing values", () => {
+      it.each([
+        ["-k"],
+        ["--kind"],
+        ["-a"],
+        ["--author"],
+        ["-l"],
+        ["--limit"],
+        ["-i"],
+        ["--id"],
+        ["-e"],
+        ["-p"],
+        ["-P"],
+        ["-t"],
+        ["-d"],
+        ["--since"],
+        ["--until"],
+        ["--search"],
+        ["-v"],
+        ["--view"],
+        ["-T"],
+        ["--tag"],
+      ])("%s at the end of the command", (flag) => {
+        expect(() =>
+          parseReqCommand(["-k", "1", flag].slice(flag === "-k" ? 2 : 0)),
+        ).toThrow(new RegExp(`${flag} requires`));
+      });
+
+      it("never reads the next flag as a value", () => {
+        expect(() => parse("-k -l 20")).toThrow(/-k requires a kind number/);
+        expect(() => parse("-l --close-on-eose")).toThrow(
+          /-l requires a number/,
+        );
+        expect(() => parse("-a -k 1")).toThrow(/-a requires an author/);
+        expect(() => parse("--search -k 1")).toThrow(/--search requires/);
+        expect(() => parse("--tag -l 20")).toThrow(
+          /--tag requires a tag letter/,
+        );
+        expect(() => parse("--tag r -l 20")).toThrow(
+          /--tag r requires a value/,
+        );
+      });
+
+      it("rejects an empty value and an all-separator list", () => {
+        expect(() => parseReqCommand(["-t", ""])).toThrow(/-t requires/);
+        expect(() => parseReqCommand(["-k", ",,"])).toThrow(
+          /-k requires a value/,
+        );
+        expect(() => parseReqCommand(["--tag", "r"])).toThrow(
+          /--tag r requires a value/,
+        );
+      });
+    });
+
+    describe("malformed values", () => {
+      it("rejects a kind list with one bad item rather than dropping it", () => {
+        expect(() => parse("-k 1,invalid,3")).toThrow(/Invalid kind "invalid"/);
+        expect(() => parse("-k 1abc")).toThrow(/Invalid kind "1abc"/);
+        expect(() => parse("-k 1.5")).toThrow(/Invalid kind "1.5"/);
+        expect(() => parse("-k 65536")).toThrow(/0 to 65535/);
+      });
+
+      it("rejects a limit that is not a whole number", () => {
+        expect(() => parse("-l twenty")).toThrow(/Invalid limit "twenty"/);
+        expect(() => parse("-l 20abc")).toThrow(/Invalid limit "20abc"/);
+        expect(() => parse("-l -5")).toThrow(/Invalid limit "-5"/);
+        expect(() => parse("-l 2.5")).toThrow(/Invalid limit/);
+      });
+
+      it("rejects an author it cannot read — never an author-less filter", () => {
+        expect(() => parse("-k 1 -a WalletScrutiny")).toThrow(
+          /Invalid pubkey "WalletScrutiny" for -a/,
+        );
+        expect(() => parse("-k 1 -a npub1invalid")).toThrow(/Invalid pubkey/);
+        expect(() => parse(`-k 1 -a ${hex},nope`)).toThrow(
+          /Invalid pubkey "nope"/,
+        );
+        expect(() => parse("-k 1 -a abc123")).toThrow(
+          /Invalid pubkey "abc123"/,
+        );
+        expect(() => parse("-a @invalid")).toThrow(/Invalid domain "@invalid"/);
+      });
+
+      it("rejects unreadable -p and -P values", () => {
+        expect(() => parse("-p nope")).toThrow(/Invalid pubkey "nope" for -p/);
+        expect(() => parse("-P nope")).toThrow(/Invalid pubkey "nope" for -P/);
+        expect(() => parse("-p @nope")).toThrow(/Invalid domain/);
+      });
+
+      it("rejects unreadable -e references", () => {
+        expect(() => parse("-e nevent1invalid")).toThrow(
+          /Invalid event reference/,
+        );
+        expect(() => parse("-e naddr1invalid")).toThrow(
+          /Invalid event reference/,
+        );
+        expect(() => parse("-e 30023:abc")).toThrow(/Invalid event reference/);
+        expect(() => parse("-e 30023:abc123:article")).toThrow(
+          /Invalid event reference/,
+        );
+        expect(() => parse(`-e ${hex},invalid_bech32`)).toThrow(
+          /Invalid event reference "invalid_bech32"/,
+        );
+      });
+
+      it("rejects unreadable -i ids, naddr included", () => {
+        expect(() => parse("-i note1invalid")).toThrow(/Invalid event id/);
+        expect(() => parse("-i nevent1invalid")).toThrow(/Invalid event id/);
+        expect(() => parse(`-i ${hex},invalid`)).toThrow(
+          /Invalid event id "invalid"/,
+        );
+        const naddr = nip19.naddrEncode({
+          kind: 30023,
+          pubkey: "b".repeat(64),
+          identifier: "test-article",
+        });
+        expect(() => parse(`-i ${naddr}`)).toThrow(/Invalid event id/);
+      });
+
+      it("rejects unreadable times", () => {
+        for (const bad of ["invalid", "h", "5x", "-5h", "12345", "yesterday"]) {
+          expect(() => parseReqCommand(["--since", bad])).toThrow(
+            /Invalid time .* for --since/,
+          );
+          expect(() => parseReqCommand(["--until", bad])).toThrow(
+            /Invalid time .* for --until/,
+          );
+        }
+      });
+
+      it("rejects an unknown view", () => {
+        expect(() => parse("-k 1 --view grid")).toThrow(/Invalid view "grid"/);
+        expect(() => parse("-k 1 -v")).toThrow(/-v requires/);
+      });
+
+      it("rejects tag names that are not one ASCII letter", () => {
+        expect(() => parse("--tag abc value")).toThrow(/single-letter/);
+        expect(() => parse("--tag 1 value")).toThrow(/single-letter/);
+        expect(() => parse("--tag # value")).toThrow(/single-letter/);
+        expect(() => parse("-T é value")).toThrow(/single-letter/);
+      });
+    });
+
+    describe("valid commands are unchanged", () => {
+      it("tolerates empty items inside a list", () => {
+        expect(parse("-k 1,,3,").filter.kinds).toEqual([1, 3]);
+      });
+
+      it("accepts upper- and lower-case single-letter tags", () => {
+        const result = parse("--tag L com.example -T g u4pruyd");
+        expect(result.filter["#L"]).toEqual(["com.example"]);
+        expect(result.filter["#g"]).toEqual(["u4pruyd"]);
+      });
+
+      it("merges a dedicated tag flag with --tag for the same letter", () => {
+        const result = parse(
+          `-p ${hex} --tag p ${"b".repeat(64)} -t a --tag t b`,
+        );
+        expect(result.filter["#p"]).toEqual([hex, "b".repeat(64)]);
+        expect(result.filter["#t"]).toEqual(["a", "b"]);
+      });
+
+      it("accepts a value that merely starts with a dash", () => {
+        expect(parseReqCommand(["--search", "-not this"]).filter.search).toBe(
+          "-not this",
+        );
+        expect(parseReqCommand(["-d", "-draft"]).filter["#d"]).toEqual([
+          "-draft",
+        ]);
+      });
+
+      it("accepts a multi-word value once it is one token", () => {
+        expect(parseReqCommand(["--search", "hello world"]).filter.search).toBe(
+          "hello world",
+        );
+      });
+
+      it("accepts limit 0", () => {
+        expect(parse("-l 0").filter.limit).toBe(0);
+      });
+
+      it("parses every example in the req man page", () => {
+        const npub = nip19.npubEncode(hex);
+        const note = nip19.noteEncode(hex);
+        const nevent = nip19.neventEncode({ id: hex, kind: 1 });
+        for (const example of manPages.req.examples ?? []) {
+          const command = example
+            .split(/\s{2,}|\t/)[0]
+            .replace(/^req\s*/, "")
+            .replace(/npub1\.\.\./g, npub)
+            .replace(/note1abc123\.\.\./g, note)
+            .replace(/nevent1\.\.\./g, nevent)
+            .replace(/30023:pubkey\.\.\./g, `30023:${hex}`);
+          expect(() => parse(command), example).not.toThrow();
+        }
+      });
     });
   });
 });

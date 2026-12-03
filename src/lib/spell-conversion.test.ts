@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { encodeSpell, decodeSpell } from "./spell-conversion";
+import { encodeSpell, decodeSpell, spellCommandArgs } from "./spell-conversion";
+import { parseReqCommand } from "./req-parser";
+import { parseCommandInput } from "./command-parser";
 import type { SpellEvent } from "@/types/spell";
 import { GRIMOIRE_CLIENT_TAG } from "@/constants/app";
 
@@ -614,6 +616,47 @@ describe("Spell Conversion", () => {
   });
 
   describe("Validation and edge cases", () => {
+    // #107: these used to encode a spell with the bad part silently left out.
+    it("should throw for an unknown flag", () => {
+      expect(() => encodeSpell({ command: "req --invalid-flag" })).toThrow(
+        'Unknown flag "--invalid-flag"',
+      );
+    });
+
+    it("should throw for an invalid kind", () => {
+      expect(() => encodeSpell({ command: "req -k invalid" })).toThrow(
+        'Invalid kind "invalid"',
+      );
+      expect(() => encodeSpell({ command: "req -k 1,invalid,3" })).toThrow(
+        'Invalid kind "invalid"',
+      );
+    });
+
+    it("should throw for a malformed author instead of publishing an author-less spell", () => {
+      expect(() => encodeSpell({ command: "req -k 1 -a invalid" })).toThrow(
+        'Invalid pubkey "invalid" for -a',
+      );
+    });
+
+    it("should throw for a multi-letter tag name", () => {
+      expect(() =>
+        encodeSpell({ command: "req --tag client WalletScrutiny -l 20" }),
+      ).toThrow(/single-letter tag name/);
+    });
+
+    it("should lift --title out of the command rather than reject it", () => {
+      const result = encodeSpell({
+        command: 'req -k 1 --title "My Feed" -l 5',
+      });
+      expect(result.filter).toEqual({ kinds: [1], limit: 5 });
+    });
+
+    it("should accept a count command", () => {
+      const result = encodeSpell({ command: "count relay.damus.io -k 3" });
+      expect(result.filter.kinds).toEqual([3]);
+      expect(result.relays).toEqual(["wss://relay.damus.io/"]);
+    });
+
     it("should throw error for empty command", () => {
       expect(() =>
         encodeSpell({
@@ -636,48 +679,6 @@ describe("Spell Conversion", () => {
           command: "req",
         }),
       ).toThrow(); // Will throw either empty tokens or no constraints error
-    });
-
-    it("should throw error for command with no valid filters", () => {
-      expect(() =>
-        encodeSpell({
-          command: "req --invalid-flag",
-        }),
-      ).toThrow(
-        "Spell command must specify at least one filter (kinds, authors, tags, time bounds, search, or limit)",
-      );
-    });
-
-    it("should throw error for command with only invalid values", () => {
-      expect(() =>
-        encodeSpell({
-          command: "req -k invalid",
-        }),
-      ).toThrow(
-        "Spell command must specify at least one filter (kinds, authors, tags, time bounds, search, or limit)",
-      );
-    });
-
-    it("should handle malformed author values gracefully", () => {
-      // Invalid hex should be ignored, not cause errors
-      const result = encodeSpell({
-        command: "req -k 1 -a invalid",
-      });
-
-      // Should have kinds but no authors
-      expect(result.filter.kinds).toEqual([1]);
-      expect(result.filter.authors).toBeUndefined();
-    });
-
-    it("should handle mixed valid and invalid values", () => {
-      const hex = "a".repeat(64);
-      const result = encodeSpell({
-        command: `req -k 1,invalid,3 -a ${hex},invalid`,
-      });
-
-      // Should keep only valid values
-      expect(result.filter.kinds).toEqual([1, 3]);
-      expect(result.filter.authors).toEqual([hex]);
     });
 
     it("should handle quotes in search query", () => {
@@ -760,6 +761,127 @@ describe("Spell Conversion", () => {
       // Parser normalizes to lowercase
       const authorsTag = result.tags.find((t) => t[0] === "authors");
       expect(authorsTag).toEqual(["authors", "$me", "$contacts"]);
+    });
+  });
+
+  describe("spellCommandArgs", () => {
+    it("strips the req/count prefix, honours quotes and lifts global flags", () => {
+      expect(spellCommandArgs('req -k 1 --search "hello world"')).toEqual([
+        "-k",
+        "1",
+        "--search",
+        "hello world",
+      ]);
+      expect(spellCommandArgs("COUNT relay.damus.io -k 3")).toEqual([
+        "relay.damus.io",
+        "-k",
+        "3",
+      ]);
+      expect(spellCommandArgs('req --title "My Feed" -k 1')).toEqual([
+        "-k",
+        "1",
+      ]);
+      expect(spellCommandArgs("req")).toEqual([]);
+    });
+  });
+
+  // A spell is cast by re-parsing the command reconstructed from its tags, and
+  // the parser now rejects stray words. Published spells whose values contain
+  // spaces must therefore come back as one argument each.
+  describe("published spells stay castable through the strict parser", () => {
+    const pubkey = "a".repeat(64);
+    const cast = (tags: string[][]) => {
+      const { command } = decodeSpell({
+        id: "0".repeat(64),
+        pubkey,
+        created_at: 1700000000,
+        kind: 777,
+        tags,
+        content: "",
+        sig: "0".repeat(128),
+      } as SpellEvent);
+      const parsed = parseCommandInput(command);
+      expect(parsed.error).toBeUndefined();
+      return { command, result: parseReqCommand(parsed.args) };
+    };
+
+    it("round-trips every tag shape encodeSpell emits", () => {
+      const id = "b".repeat(64);
+      const { result } = cast([
+        ["cmd", "REQ"],
+        ["k", "1"],
+        ["k", "30023"],
+        ["authors", "$me", "$contacts", pubkey],
+        ["ids", id],
+        ["tag", "e", id],
+        ["tag", "a", `30023:${pubkey}:article`],
+        ["tag", "p", "$me"],
+        ["tag", "P", pubkey],
+        ["tag", "t", "nostr", "grimoire"],
+        ["tag", "d", "article-1"],
+        ["tag", "r", "https://grimoire.rocks"],
+        ["tag", "L", "com.example"],
+        ["limit", "25"],
+        ["since", "7d"],
+        ["until", "now"],
+        ["search", "bitcoin"],
+        ["relays", "wss://relay.damus.io/", "wss://nos.lol/"],
+        ["close-on-eose", ""],
+      ]);
+      expect(result.filter.kinds).toEqual([1, 30023]);
+      expect(result.filter.authors).toEqual(["$me", "$contacts", pubkey]);
+      expect(result.filter["#e"]).toEqual([id]);
+      expect(result.filter["#a"]).toEqual([`30023:${pubkey}:article`]);
+      expect(result.filter["#p"]).toEqual(["$me"]);
+      expect(result.filter["#P"]).toEqual([pubkey]);
+      expect(result.filter["#t"]).toEqual(["nostr", "grimoire"]);
+      expect(result.filter["#d"]).toEqual(["article-1"]);
+      expect(result.filter["#r"]).toEqual(["https://grimoire.rocks"]);
+      expect(result.filter["#L"]).toEqual(["com.example"]);
+      expect(result.filter.limit).toBe(25);
+      expect(result.filter.since).toBeTypeOf("number");
+      expect(result.filter.until).toBeTypeOf("number");
+      expect(result.filter.search).toBe("bitcoin");
+      expect(result.relays).toEqual([
+        "wss://relay.damus.io/",
+        "wss://nos.lol/",
+      ]);
+      expect(result.closeOnEose).toBe(true);
+    });
+
+    it("quotes values containing spaces, quotes and shell operators", () => {
+      const { command, result } = cast([
+        ["cmd", "REQ"],
+        ["k", "30023"],
+        ["tag", "d", "my first article"],
+        ["tag", "t", "rock & roll"],
+        ["tag", "r", "a#b"],
+        ["search", 'say "hi" (now)'],
+      ]);
+      expect(command).toContain('-d "my first article"');
+      expect(result.filter["#d"]).toEqual(["my first article"]);
+      expect(result.filter["#t"]).toEqual(["rock & roll"]);
+      expect(result.filter["#r"]).toEqual(["a#b"]);
+      expect(result.filter.search).toBe('say "hi" (now)');
+    });
+
+    it("refuses a spell whose author is not a pubkey rather than casting it author-less", () => {
+      const { command } = decodeSpell({
+        id: "0".repeat(64),
+        pubkey,
+        created_at: 1700000000,
+        kind: 777,
+        tags: [
+          ["cmd", "REQ"],
+          ["k", "1"],
+          ["authors", "not-a-pubkey"],
+        ],
+        content: "",
+        sig: "0".repeat(128),
+      } as SpellEvent);
+      expect(() => parseReqCommand(parseCommandInput(command).args)).toThrow(
+        /Invalid pubkey "not-a-pubkey"/,
+      );
     });
   });
 });

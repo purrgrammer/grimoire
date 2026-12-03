@@ -8,6 +8,7 @@ import { useNostrEvent } from "@/hooks/useNostrEvent";
 import { useAddWindow } from "@/core/state";
 import { decodeSpell } from "@/lib/spell-conversion";
 import { parseSpellCommand } from "@/lib/spell-cast";
+import { toast } from "sonner";
 import type { SpellEvent } from "@/types/spell";
 import type { EventPointer } from "nostr-tools/nip19";
 import {
@@ -45,9 +46,11 @@ function FavoriteSpellItem({ pointer }: { pointer: EventPointer }) {
   const handleCast = async () => {
     if (!decoded) return;
     const result = await parseSpellCommand(decoded.command);
-    if (result) {
-      addWindow(result.appId, result.props, result.commandString);
+    if (result.error !== undefined) {
+      toast.error(`Can't cast spell: ${result.error}`);
+      return;
     }
+    addWindow(result.appId, result.props, result.commandString);
   };
 
   if (!decoded) {

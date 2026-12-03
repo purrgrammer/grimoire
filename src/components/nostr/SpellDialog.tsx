@@ -12,7 +12,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { parseReqCommand } from "@/lib/req-parser";
-import { reconstructCommand, detectCommandType } from "@/lib/spell-conversion";
+import {
+  reconstructCommand,
+  detectCommandType,
+  spellCommandArgs,
+} from "@/lib/spell-conversion";
 import type { ParsedSpell, SpellEvent } from "@/types/spell";
 import { Loader2 } from "lucide-react";
 import { saveSpell } from "@/services/spell-storage";
@@ -31,12 +35,8 @@ function filterSpellCommand(command: string): string {
     // Detect command type (REQ or COUNT)
     const cmdType = detectCommandType(command);
 
-    // Parse the command - remove prefix first
-    const commandWithoutPrefix = command.replace(/^\s*(req|count)\s+/i, "");
-    const tokens = commandWithoutPrefix.split(/\s+/);
-
     // Parse to get filter and relays
-    const parsed = parseReqCommand(tokens);
+    const parsed = parseReqCommand(spellCommandArgs(command));
 
     // Reconstruct with only filter-relevant parts
     return reconstructCommand(
