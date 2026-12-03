@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { parseReqCommand, ReqParseError } from "./req-parser";
+import {
+  parseReqCommand,
+  ReqParseError,
+  DEFAULT_FOLLOW_INTERVAL,
+} from "./req-parser";
 import { nip19 } from "nostr-tools";
 import { manPages } from "@/types/man";
 
@@ -1990,6 +1994,53 @@ describe("parseReqCommand", () => {
           expect(() => parse(command), example).not.toThrow();
         }
       });
+    });
+  });
+
+  // #46: `-f` existed without the rate limit the issue asked for.
+  describe("follow interval (-s, --sleep-interval)", () => {
+    const parse = (cmd: string) => parseReqCommand(cmd.split(/\s+/));
+
+    it("leaves the interval unset without -s, so the viewer default applies", () => {
+      const result = parse("-k 1 -f");
+      expect(result.follow).toBe(true);
+      expect(result.followInterval).toBeUndefined();
+      expect(DEFAULT_FOLLOW_INTERVAL).toBe(1);
+    });
+
+    it("parses -s N in either order relative to -f", () => {
+      expect(parse("-k 1 -f -s 5").followInterval).toBe(5);
+      expect(parse("-s 5 -k 1 -f").followInterval).toBe(5);
+      expect(parse("-k 1 --follow --sleep-interval 30").followInterval).toBe(
+        30,
+      );
+    });
+
+    it("accepts decimals and 0, like tail -s", () => {
+      expect(parse("-f -s 0.5").followInterval).toBe(0.5);
+      expect(parse("-f -s .25").followInterval).toBe(0.25);
+      expect(parse("-f -s 0").followInterval).toBe(0);
+      expect(parse("-f -s 3600").followInterval).toBe(3600);
+    });
+
+    it("does not disturb the rest of the command", () => {
+      const result = parse("-k 1 -l 20 -f -s 2 relay.damus.io");
+      expect(result.filter).toEqual({ kinds: [1], limit: 20 });
+      expect(result.relays).toEqual(["wss://relay.damus.io/"]);
+    });
+
+    it("rejects a missing or malformed interval", () => {
+      expect(() => parse("-f -s")).toThrow(/-s requires a number of seconds/);
+      expect(() => parse("-f -s -k 1")).toThrow(/-s requires/);
+      for (const bad of ["abc", "-1", "1s", "1e3", "3601", "1,2", "Infinity"]) {
+        expect(() => parseReqCommand(["-f", "-s", bad]), bad).toThrow(
+          /Invalid interval/,
+        );
+      }
+    });
+
+    it("rejects -s without -f", () => {
+      expect(() => parse("-k 1 -s 5")).toThrow(/requires -f/);
     });
   });
 });

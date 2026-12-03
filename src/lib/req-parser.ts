@@ -16,6 +16,7 @@ export interface ParsedReqCommand {
   closeOnEose?: boolean;
   view?: ViewMode; // Display mode for results
   follow?: boolean; // Auto-refresh mode (like tail -f)
+  followInterval?: number; // Seconds between follow-mode refreshes (-s); viewer default 1
   nip05Authors?: string[]; // NIP-05 identifiers that need async resolution
   nip05PTags?: string[]; // NIP-05 identifiers for #p tags that need async resolution
   nip05PTagsUppercase?: string[]; // NIP-05 identifiers for #P tags that need async resolution
@@ -70,7 +71,15 @@ const KNOWN_FLAGS = new Set([
   "--view",
   "-f",
   "--follow",
+  "-s",
+  "--sleep-interval",
 ]);
+
+/** Upper bound for `-s`, in seconds. */
+const MAX_FOLLOW_INTERVAL = 3600;
+
+/** Follow-mode refresh interval when `-s` is not given, in seconds. */
+export const DEFAULT_FOLLOW_INTERVAL = 1;
 
 const PUBKEY_FORMS =
   "npub, nprofile, hex pubkey, NIP-05 (user@domain.com or domain.com), @domain, $me or $contacts";
@@ -103,7 +112,7 @@ function parseRelayArg(arg: string): string {
  * - Time: --since, --until
  * - Search: --search
  * - Relays: wss://relay.com or relay.com (auto-adds wss://), relay hints from nprofile/nevent/naddr are automatically extracted
- * - Options: --close-on-eose (close stream after EOSE, default: stream stays open)
+ * - Options: --close-on-eose (close stream after EOSE, default: stream stays open), -f (follow), -s <seconds> (follow refresh interval)
  *
  * @throws ReqParseError on an unknown flag, a missing or malformed value, or a
  * positional argument that is not a relay. Nothing is skipped silently.
@@ -139,6 +148,7 @@ export function parseReqCommand(args: string[]): ParsedReqCommand {
   let closeOnEose = false;
   let view: ViewMode | undefined;
   let follow = false;
+  let followInterval: number | undefined;
 
   let i = 0;
 
@@ -365,6 +375,21 @@ export function parseReqCommand(args: string[]): ParsedReqCommand {
         break;
       }
 
+      case "-s":
+      case "--sleep-interval": {
+        // Seconds between refreshes in follow mode, as in `tail -f -s N`.
+        const value = valueOf(flag, "a number of seconds");
+        const seconds = /^(\d+\.?\d*|\.\d+)$/.test(value) ? Number(value) : NaN;
+        if (!(seconds >= 0 && seconds <= MAX_FOLLOW_INTERVAL)) {
+          fail(
+            `Invalid interval "${value}" for ${flag}: expected a number of seconds from 0 to ${MAX_FOLLOW_INTERVAL}`,
+          );
+        }
+        followInterval = seconds;
+        i += 2;
+        break;
+      }
+
       case "-T":
       case "--tag": {
         // Generic tag filter: --tag <letter> <value>
@@ -394,6 +419,12 @@ export function parseReqCommand(args: string[]): ParsedReqCommand {
     }
   }
 
+  // An interval with nothing to pace is a mistake, not a no-op: without -f the
+  // feed buffers new events behind a button and never refreshes on a timer.
+  if (followInterval !== undefined && !follow) {
+    fail("-s sets the refresh interval of follow mode and requires -f");
+  }
+
   // Convert accumulated sets to filter arrays (with deduplication)
   if (kinds.size > 0) filter.kinds = Array.from(kinds);
   if (authors.size > 0) filter.authors = Array.from(authors);
@@ -415,6 +446,7 @@ export function parseReqCommand(args: string[]): ParsedReqCommand {
     closeOnEose,
     view,
     follow,
+    followInterval,
     nip05Authors: nip05Authors.size > 0 ? Array.from(nip05Authors) : undefined,
     nip05PTags: nip05PTags.size > 0 ? Array.from(nip05PTags) : undefined,
     nip05PTagsUppercase:

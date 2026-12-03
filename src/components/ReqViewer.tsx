@@ -100,12 +100,13 @@ import { useStableRelayFilterMap } from "@/hooks/useStable";
 import { useNostrEvent } from "@/hooks/useNostrEvent";
 import { useFeedHomeEnd } from "@/hooks/useFeedHomeEnd";
 import { MemoizedCompactEventRow } from "./nostr/CompactEventRow";
+import { DEFAULT_FOLLOW_INTERVAL, type ViewMode } from "@/lib/req-parser";
+import { useThrottledValue } from "@/hooks/useThrottledValue";
 import {
   InvalidEventNotice,
   MemoizedInvalidEventRow,
 } from "./nostr/InvalidEvent";
 import { getEventValidity, isEventValid } from "@/lib/event-validity";
-import type { ViewMode } from "@/lib/req-parser";
 
 // Memoized FeedEvent to prevent unnecessary re-renders during scroll
 const MemoizedFeedEvent = memo(
@@ -146,6 +147,7 @@ interface ReqViewerProps {
    */
   validate?: boolean;
   follow?: boolean; // Auto-refresh mode (like tail -f)
+  followInterval?: number; // Seconds between follow-mode refreshes (-s)
   nip05Authors?: string[];
   nip05PTags?: string[];
   domainAuthors?: string[];
@@ -849,6 +851,7 @@ export default function ReqViewer({
   view = "list",
   validate = true,
   follow = false,
+  followInterval = DEFAULT_FOLLOW_INTERVAL,
   nip05Authors,
   nip05PTags,
   domainAuthors,
@@ -1086,8 +1089,18 @@ export default function ReqViewer({
     }
   }, [follow, eoseReceived, stream, isFrozen, events]);
 
+  // Follow mode shows new events without a click, so a busy filter would
+  // re-render the feed for every event. Pace it: the list is refreshed at most
+  // once per interval (-s, default 1s) and always lands on the latest events.
+  const followedEvents = useThrottledValue(
+    events,
+    follow ? followInterval * 1000 : 0,
+  );
+
   // Filter events based on freeze point
   const { visibleEvents, newEventCount } = useMemo(() => {
+    if (follow) return { visibleEvents: followedEvents, newEventCount: 0 };
+
     if (!isFrozen || !freezePoint) {
       return { visibleEvents: events, newEventCount: 0 };
     }
@@ -1099,7 +1112,7 @@ export default function ReqViewer({
           visibleEvents: events.slice(freezeIndex),
           newEventCount: freezeIndex,
         };
-  }, [events, isFrozen, freezePoint]);
+  }, [follow, followedEvents, events, isFrozen, freezePoint]);
 
   // Unfreeze handler - show new events and scroll to top
   const handleUnfreeze = useCallback(() => {

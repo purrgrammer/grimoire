@@ -239,7 +239,12 @@ export const manPages: Record<string, ManPageEntry> = {
       {
         flag: "-f, --follow",
         description:
-          "Auto-refresh mode (like tail -f). Automatically displays new events instead of buffering them behind a 'X new events' button. Refreshes every second.",
+          "Follow mode (like tail -f). Automatically displays new events instead of buffering them behind a 'X new events' button. The feed is refreshed at most once per interval (see -s), so a busy filter cannot re-render it for every event.",
+      },
+      {
+        flag: "-s, --sleep-interval <seconds>",
+        description:
+          "Refresh interval of follow mode in seconds (like tail -f -s N). Defaults to 1. Accepts decimals (-s 0.5) and 0 to show every event as it arrives; maximum 3600. Requires -f.",
       },
       {
         flag: "[relay...]",
@@ -281,6 +286,7 @@ export const manPages: Record<string, ManPageEntry> = {
       "req -k 1 -l 100 --view compact                                                                 Get notes in compact view mode",
       "req -k 1 -f                                                                                    Follow mode: auto-display new notes (1s refresh)",
       "req -k 1 -a $contacts -f                                                                       Follow your contacts' notes in real-time",
+      "req -k 1 -f -s 5                                                                               Follow mode, refreshing every 5 seconds",
     ],
     seeAlso: ["kind", "nip"],
     appId: "req",
