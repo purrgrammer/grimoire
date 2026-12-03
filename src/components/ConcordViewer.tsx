@@ -28,6 +28,21 @@ import {
 } from "@/components/ConcordInvitesPanel";
 import { ConcordGuestbookPanel } from "./ConcordGuestbookPanel";
 import { ConcordSearchPanel } from "./ConcordSearchPanel";
+import { nip19 } from "nostr-tools";
+import { useCopy } from "@/hooks/useCopy";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
+import {
+  SelectedSidebarRow,
+  useListPaneKeys,
+  useSidebarKeyRow,
+  useSidebarRowIds,
+} from "./chat/list-pane-keys";
+import { WindowIdContext } from "@/core/window-id-context";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import * as VisuallyHidden from "@radix-ui/react-visually-hidden";
@@ -975,6 +990,44 @@ export function ConcordViewer({
   );
 
   /**
+   * Per-window keys (issue #21): ↑/↓ walk the sidebar's rows in the order they
+   * are drawn, Enter clicks the selected one, `c` copies what it names and `r`
+   * is the refresh button. Once the reader clicks into the open conversation
+   * the keys are that conversation's own — see `list-pane-keys.ts`.
+   */
+  const { copy: copyRowId } = useCopy();
+  const [sidebarElement, setSidebarElement] = useState<HTMLElement | null>(
+    null,
+  );
+  const sidebarRowIds = useSidebarRowIds(sidebarElement);
+  const rowSelection = useKeyboardSelection({
+    items: sidebarRowIds,
+    getId: (id) => id,
+    label: "Row",
+    // The row's own click, so Enter can never drift from what a click does.
+    onOpen: () => rowSelection.getSelectedElement()?.click(),
+  });
+  const keyedRow = rowSelection.selectedItem;
+  const panes = useListPaneKeys(
+    {
+      ...rowSelection.actions,
+      copy: () => {
+        const text = keyedRow
+          ? sidebarRowCopyText(keyedRow, dms.conversations)
+          : null;
+        if (!text) return false;
+        void copyRowId(text);
+        toast.success("ID copied");
+      },
+      refresh: () => {
+        refreshList();
+        refresh();
+      },
+    },
+    !isMobile && desktopSidebarOpen,
+  );
+
+  /**
    * What the communities half of the sidebar has to say — INSIDE the sidebar,
    * not instead of the whole pane.
    *
@@ -1068,7 +1121,11 @@ export function ConcordViewer({
     );
 
   const sidebar = (
-    <div className="flex h-full flex-col">
+    <div
+      className="flex h-full flex-col"
+      ref={setSidebarElement}
+      {...rowSelection.listProps}
+    >
       {/* The heading IS the search box. The community name was redundant with
           the row that names it in the picker below and with the window title,
           and search is the thing worth reaching for at the top of a sidebar. */}
@@ -1136,10 +1193,14 @@ export function ConcordViewer({
           <button
             type="button"
             onClick={openDirectMessages}
+            data-key-row="section:dm"
+            {...selectedItemProps(rowSelection.isSelected("section:dm"))}
             className={cn(
               "flex w-full cursor-crosshair items-center gap-1.5 px-2 py-1 text-left text-sm hover:bg-muted/50",
               dmSectionOpen && "bg-muted/70 font-medium",
               dmUnreadCount > 0 && "font-semibold text-foreground",
+              selectedItemProps(rowSelection.isSelected("section:dm"))
+                .className,
             )}
           >
             <Mail className="size-4 shrink-0 text-muted-foreground" />
@@ -1239,10 +1300,14 @@ export function ConcordViewer({
           <button
             type="button"
             onClick={() => setGroupSectionOpen((open) => !open)}
+            data-key-row="section:groups"
+            {...selectedItemProps(rowSelection.isSelected("section:groups"))}
             className={cn(
               "flex w-full cursor-crosshair items-center gap-1.5 px-2 py-1 text-left text-sm hover:bg-muted/50",
               groupSectionOpen && "bg-muted/70 font-medium",
               groupUnreadCount > 0 && "font-semibold text-foreground",
+              selectedItemProps(rowSelection.isSelected("section:groups"))
+                .className,
             )}
           >
             <Users className="size-4 shrink-0 text-muted-foreground" />
@@ -1337,6 +1402,7 @@ export function ConcordViewer({
 
   return (
     <div className="flex h-full">
+      <KeyboardSelectionStatus status={rowSelection.status} />
       <NewConversationDialog
         open={composing}
         onOpenChange={setComposing}
@@ -1363,146 +1429,179 @@ export function ConcordViewer({
         </Sheet>
       ) : (
         desktopSidebarOpen && (
-          <div className="w-64 flex-shrink-0 border-r">{sidebar}</div>
+          <div className="w-64 flex-shrink-0 border-r" {...panes.listPaneProps}>
+            <SelectedSidebarRow value={keyedRow}>{sidebar}</SelectedSidebarRow>
+          </div>
         )
       )}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div
+        className="flex min-w-0 flex-1 flex-col"
+        {...panes.conversationPaneProps}
+      >
         {/* Above the pane, not instead of it: a stranded member can still read
             everything written before the rotation. */}
         {stranded && <StrandedBanner />}
         <div className="min-h-0 flex-1">
-          {searchActive ? (
-            // FIRST, above every selection. Search only becomes active when
-            // something has been typed, which is as deliberate an act as
-            // clicking a row — and the search box lives in the sidebar, which
-            // is on screen whatever the pane below is showing. Underneath the
-            // conversation branches it was a box that did nothing at all while
-            // a private conversation or a group was open.
-            <ConcordSearchPanel
-              hits={hits}
-              searching={searching}
-              waiting={searchWaiting}
-              query={query.trim()}
-              onOpen={handleOpenHit}
-              thisChannelOnly={searchThisChannel}
-              {...(openChannel
-                ? {
-                    scopeChannelName: openChannel.name,
-                    onToggleScope: () => setSearchThisChannel((v) => !v),
-                  }
-                : {})}
-            />
-          ) : dmIdentifier ? (
-            // Before every Concord branch, because a DM is a whole different
-            // conversation family and the panes below all belong to the
-            // community the reader has stepped away from.
-            <ChatViewer
-              protocol="nip-17"
-              identifier={dmIdentifier as ProtocolIdentifier}
-              headerPrefix={headerPrefix}
-            />
-          ) : groupIdentifier ? (
-            // Keyed on the relay too: the same group id on two relays is two
-            // rooms, and without the key the second selection would reuse the
-            // first one's mounted timeline.
-            <ChatViewer
-              key={groupKey(selectedGroup!)}
-              protocol="nip-29"
-              identifier={groupIdentifier}
-              headerPrefix={headerPrefix}
-              {...(groupHasSpace
-                ? {
-                    headerExtra: (
-                      <CallHeaderButton
-                        count={groupCallCount}
-                        active={
-                          call.status === "connected" &&
-                          isGroupCall(
-                            call,
-                            selectedGroup!.relayUrl,
-                            selectedGroup!.groupId,
-                          )
-                        }
-                        onOpen={openGroupCallWindow}
-                        emptyTitle="Start this group's space"
-                      />
-                    ),
-                  }
-                : {})}
-            />
-          ) : showInvites ? (
-            <ConcordInvitesPanel
-              invites={allInvites}
-              loading={invitesLoading}
-              {...(invitesError ? { error: invitesError } : {})}
-              {...(joining ? { joining } : {})}
-              {...(joinError ? { joinError } : {})}
-              onJoin={(invite) => void handleJoin(invite)}
-              onOpenLink={handleOpenLink}
-              headerPrefix={headerPrefix}
-              onRefresh={refreshInvites}
-            />
-          ) : showGuestbook ? (
-            <ConcordGuestbookPanel
-              feed={guestbook}
-              loading={guestbookLoading}
-            />
-          ) : identifier ? (
-            <div className="flex h-full min-h-0 flex-col">
-              <div className="min-h-0 flex-1">
-                <ChatViewer
-                  protocol="concord"
-                  identifier={identifier as ProtocolIdentifier}
-                  headerPrefix={headerPrefix}
-                  headerExtra={
-                    <>
-                      {/* Only the newest still-attached repository: a channel
+          <WindowIdContext.Provider value={panes.conversationId}>
+            {searchActive ? (
+              // FIRST, above every selection. Search only becomes active when
+              // something has been typed, which is as deliberate an act as
+              // clicking a row — and the search box lives in the sidebar, which
+              // is on screen whatever the pane below is showing. Underneath the
+              // conversation branches it was a box that did nothing at all while
+              // a private conversation or a group was open.
+              <ConcordSearchPanel
+                hits={hits}
+                searching={searching}
+                waiting={searchWaiting}
+                query={query.trim()}
+                onOpen={handleOpenHit}
+                thisChannelOnly={searchThisChannel}
+                {...(openChannel
+                  ? {
+                      scopeChannelName: openChannel.name,
+                      onToggleScope: () => setSearchThisChannel((v) => !v),
+                    }
+                  : {})}
+              />
+            ) : dmIdentifier ? (
+              // Before every Concord branch, because a DM is a whole different
+              // conversation family and the panes below all belong to the
+              // community the reader has stepped away from.
+              <ChatViewer
+                protocol="nip-17"
+                identifier={dmIdentifier as ProtocolIdentifier}
+                headerPrefix={headerPrefix}
+              />
+            ) : groupIdentifier ? (
+              // Keyed on the relay too: the same group id on two relays is two
+              // rooms, and without the key the second selection would reuse the
+              // first one's mounted timeline.
+              <ChatViewer
+                key={groupKey(selectedGroup!)}
+                protocol="nip-29"
+                identifier={groupIdentifier}
+                headerPrefix={headerPrefix}
+                {...(groupHasSpace
+                  ? {
+                      headerExtra: (
+                        <CallHeaderButton
+                          count={groupCallCount}
+                          active={
+                            call.status === "connected" &&
+                            isGroupCall(
+                              call,
+                              selectedGroup!.relayUrl,
+                              selectedGroup!.groupId,
+                            )
+                          }
+                          onOpen={openGroupCallWindow}
+                          emptyTitle="Start this group's space"
+                        />
+                      ),
+                    }
+                  : {})}
+              />
+            ) : showInvites ? (
+              <ConcordInvitesPanel
+                invites={allInvites}
+                loading={invitesLoading}
+                {...(invitesError ? { error: invitesError } : {})}
+                {...(joining ? { joining } : {})}
+                {...(joinError ? { joinError } : {})}
+                onJoin={(invite) => void handleJoin(invite)}
+                onOpenLink={handleOpenLink}
+                headerPrefix={headerPrefix}
+                onRefresh={refreshInvites}
+              />
+            ) : showGuestbook ? (
+              <ConcordGuestbookPanel
+                feed={guestbook}
+                loading={guestbookLoading}
+              />
+            ) : identifier ? (
+              <div className="flex h-full min-h-0 flex-col">
+                <div className="min-h-0 flex-1">
+                  <ChatViewer
+                    protocol="concord"
+                    identifier={identifier as ProtocolIdentifier}
+                    headerPrefix={headerPrefix}
+                    headerExtra={
+                      <>
+                        {/* Only the newest still-attached repository: a channel
                           carries intervals, and a header naming a detached one
                           would point at history. */}
-                      {openChannel?.repositories[0] && (
-                        <ChannelRepoBadge
-                          attachment={openChannel.repositories[0]}
+                        {openChannel?.repositories[0] && (
+                          <ChannelRepoBadge
+                            attachment={openChannel.repositories[0]}
+                          />
+                        )}
+                        <CallHeaderButton
+                          count={openCall.present.length}
+                          active={
+                            call.status === "connected" &&
+                            call.protocol === "concord" &&
+                            call.channelIdHex === openChannel?.idHex
+                          }
+                          onOpen={openCallWindow}
+                          emptyTitle="Start a call in this channel"
                         />
-                      )}
-                      <CallHeaderButton
-                        count={openCall.present.length}
-                        active={
-                          call.status === "connected" &&
-                          call.protocol === "concord" &&
-                          call.channelIdHex === openChannel?.idHex
-                        }
-                        onOpen={openCallWindow}
-                        emptyTitle="Start a call in this channel"
-                      />
-                      <PinsHeaderButton
-                        count={pins.length}
-                        unavailable={pinsUnavailable}
-                        open={showPins}
-                        onToggle={() => setShowPins((v) => !v)}
-                      />
-                    </>
-                  }
-                  belowHeader={
-                    showPins ? (
-                      <ConcordPinsList pins={pins} onOpen={handleOpenPin} />
-                    ) : undefined
-                  }
-                  onJumpHandled={handleJumpHandled}
-                  {...(jumpTo ? { jumpTo } : {})}
-                />
+                        <PinsHeaderButton
+                          count={pins.length}
+                          unavailable={pinsUnavailable}
+                          open={showPins}
+                          onToggle={() => setShowPins((v) => !v)}
+                        />
+                      </>
+                    }
+                    belowHeader={
+                      showPins ? (
+                        <ConcordPinsList pins={pins} onOpen={handleOpenPin} />
+                      ) : undefined
+                    }
+                    onJumpHandled={handleJumpHandled}
+                    {...(jumpTo ? { jumpTo } : {})}
+                  />
+                </div>
               </div>
-            </div>
-          ) : (
-            <Empty>
-              {loading
-                ? "Loading channels…"
-                : "No channels here can be opened with the keys you hold."}
-            </Empty>
-          )}
+            ) : (
+              <Empty>
+                {loading
+                  ? "Loading channels…"
+                  : "No channels here can be opened with the keys you hold."}
+              </Empty>
+            )}
+          </WindowIdContext.Provider>
         </div>
       </div>
     </div>
   );
+}
+
+/**
+ * What `c` copies for a sidebar row, from the id the row gave itself: a
+ * community's or channel's id, a group's `relay'group` address, the other
+ * party's npub for a one-to-one conversation. Section headings, the invites
+ * row and a group conversation name nothing that can be copied.
+ */
+function sidebarRowCopyText(
+  rowId: string,
+  conversations: readonly { conversationId: string; others: string[] }[],
+): string | null {
+  const separator = rowId.indexOf(":");
+  const family = rowId.slice(0, separator);
+  const value = rowId.slice(separator + 1);
+  if (family === "community" || family === "channel") return value;
+  if (family === "group") {
+    return value.replace(/^wss?:\/\//, "").replace(/\/(?=')/, "");
+  }
+  if (family === "dm") {
+    const others = conversations.find(
+      (c) => c.conversationId === value,
+    )?.others;
+    return others?.length === 1 ? nip19.npubEncode(others[0]) : null;
+  }
+  return null;
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
@@ -1576,6 +1675,7 @@ function CommunityRow({
   // The full id, not the prefix the row displays: it is what `chat <id>`
   // takes back, and what names the community in a filter or a bug report.
   const copyId = () => void navigator.clipboard.writeText(community.idHex);
+  const keyRow = useSidebarKeyRow(`community:${community.idHex}`);
   return (
     <NotifLevelMenu
       {...(onMarkRead && hasUnread
@@ -1587,10 +1687,12 @@ function CommunityRow({
       <button
         type="button"
         onClick={() => onSelect(community.idHex)}
+        {...keyRow}
         className={cn(
           "flex w-full cursor-crosshair items-center gap-1.5 px-2 py-1 text-left text-sm hover:bg-muted/50",
           selected && highlight && "bg-muted/70 font-medium",
           hasUnread && "font-semibold text-foreground",
+          keyRow.className,
         )}
       >
         {icon ? (

@@ -25,6 +25,8 @@ import { CallControls } from "@/components/call/CallControls";
 import { CallStage } from "@/components/call/CallStage";
 import { useRoomSpeakers } from "@/components/call/useRoomSpeakers";
 import { useRoomTracks } from "@/components/call/useRoomTracks";
+import { useCallWindowKeys } from "@/components/call/useCallWindowKeys";
+import { KeyboardSelectionStatus } from "@/components/KeyboardSelectionStatus";
 import { useAccount } from "@/hooks/useAccount";
 import { useGroupMetadata } from "@/hooks/useGroupMetadata";
 import { useGroupParticipants } from "@/hooks/useNip29Participants";
@@ -110,6 +112,15 @@ export function Nip29CallViewer({
 
   const error = joinError ?? (isThisCall ? call.error : undefined);
 
+  // Per-window keys (issue #21). The room is named the way `chat` and `call`
+  // take it back: `relay'group`.
+  const keys = useCallWindowKeys(
+    fold.present,
+    relayUrl && groupId
+      ? `${relayUrl.replace(/^wss?:\/\//, "").replace(/\/$/, "")}'${groupId}`
+      : undefined,
+  );
+
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-8 items-center gap-1.5 border-b px-2">
@@ -133,9 +144,11 @@ export function Nip29CallViewer({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3" {...keys.listProps}>
+        <KeyboardSelectionStatus status={keys.status} />
         <CallStage
           fold={fold}
+          selectedKey={keys.selectedKey}
           {...(connected && call.identity
             ? { ownIdentity: call.identity }
             : {})}

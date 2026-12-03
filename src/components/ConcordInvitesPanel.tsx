@@ -21,6 +21,7 @@ import { useConcordImage } from "@/hooks/useConcordImage";
 import { formatTimestamp, useLocale } from "@/hooks/useLocale";
 import type { ImagePointer } from "@/lib/concord/types";
 import type { PendingInvite } from "@/services/concord-invites";
+import { useSidebarKeyRow } from "@/components/chat/list-pane-keys";
 
 export function ConcordInvitesPanel({
   invites,
@@ -281,13 +282,15 @@ export function InvitesRow({
   active: boolean;
   onClick: () => void;
 }) {
+  const keyRow = useSidebarKeyRow("invites");
   return (
     <button
       type="button"
       onClick={onClick}
+      {...keyRow}
       className={`flex w-full cursor-crosshair items-center gap-1.5 px-2 py-1 text-left text-sm hover:bg-muted/50 ${
         active ? "bg-muted/70 font-medium" : ""
-      }`}
+      } ${keyRow.className ?? ""}`}
     >
       <MailPlus className="size-4 shrink-0 text-muted-foreground" />
       <span className="truncate">

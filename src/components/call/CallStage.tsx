@@ -43,6 +43,8 @@ import {
   type VoiceReactionEntry,
 } from "@/lib/concord/voice";
 import { cn } from "@/lib/utils";
+import { selectedItemProps } from "@/hooks/useKeyboardSelection";
+import { participantKey } from "@/components/call/useCallWindowKeys";
 
 export interface StageProps {
   fold: VoicePresenceFold;
@@ -67,6 +69,8 @@ export interface StageProps {
   emptyNote?: string;
   /** What to say when there is no room to be in yet. */
   noTargetNote?: string;
+  /** The tile the keyboard selection is on, as `participantKey` names it. */
+  selectedKey?: string | undefined;
 }
 
 export function CallStage(props: StageProps) {
@@ -110,7 +114,7 @@ export function CallStage(props: StageProps) {
       >
         {fold.present.map((p) => (
           <Tile
-            key={`${p.author}:${p.identity}`}
+            key={participantKey(p)}
             present={p}
             {...props}
             compact={Boolean(screen)}
@@ -131,6 +135,7 @@ function Tile({
   reactions,
   connected,
   compact,
+  selectedKey,
 }: StageProps & {
   present: VoicePresenceFold["present"][number];
   compact: boolean;
@@ -151,8 +156,11 @@ function Tile({
     bumpVolume((n) => n + 1);
   };
 
+  const keySelected = selectedKey === participantKey(present);
+
   const tile = (
     <div
+      {...selectedItemProps(keySelected)}
       className={cn(
         "relative flex flex-col items-center justify-center overflow-hidden rounded border transition-colors",
         compact ? "aspect-video" : "aspect-video min-h-24",
@@ -162,6 +170,10 @@ function Tile({
         // own, which is what makes it readable at a glance.
         isSpeaking && "border-primary ring-1 ring-primary",
         !verified && "opacity-70",
+        // A camera fills the tile and would hide a tint, so the keyboard
+        // selection is also an outline, which sits outside the picture.
+        keySelected && selectedItemProps(true).className,
+        keySelected && "outline-2 outline-primary",
       )}
     >
       {mine.length > 0 && (

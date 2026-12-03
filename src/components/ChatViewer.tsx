@@ -151,6 +151,8 @@ import { useMeasuredWidth } from "@/hooks/useMeasuredWidth";
 import { MessageActivity } from "./chat/MessageActivity";
 import { useSettings } from "@/hooks/useSettings";
 import { cn } from "@/lib/utils";
+import { selectedItemProps } from "@/hooks/useKeyboardSelection";
+import { useChatMessageKeys } from "./chat/useChatMessageKeys";
 
 interface ChatViewerProps {
   protocol: ChatProtocol;
@@ -997,6 +999,18 @@ const MessageItem = memo(function MessageItem({
   return messageContent;
 });
 
+/** A message row that can carry the keyboard selection's marker (issue #21). */
+function SelectableMessageItem({
+  selected,
+  ...props
+}: React.ComponentProps<typeof MessageItem> & { selected: boolean }) {
+  return (
+    <div {...selectedItemProps(selected)}>
+      <MessageItem {...props} />
+    </div>
+  );
+}
+
 /**
  * ChatViewer - Main chat interface component
  *
@@ -1472,6 +1486,23 @@ export function ChatViewer({
 
   // Ref to Virtuoso for programmatic scrolling; also wires up Home/End
   const { ref: virtuosoRef, onKeyDown: handleFeedKeyDown } = useFeedHomeEnd();
+
+  // Per-window keys (issue #21): selection over the rendered messages.
+  const messageKeys = useChatMessageKeys({
+    rows: messagesWithMarkers,
+    scrollToRow: (index) =>
+      virtuosoRef.current?.scrollIntoView({ index, behavior: "auto" }),
+    threads: folded.threads,
+    threadRootId,
+    showThread,
+    closeThread,
+    idsArePrivate: !!adapter.getCapabilities().messageIdsArePrivate,
+    chatId: conversation ? getChatIdentifier(conversation) : null,
+    retry:
+      conversationResult?.status === "error"
+        ? () => setRetryCount((c) => c + 1)
+        : undefined,
+  });
 
   // Re-armed per conversation AND per emptiness: the list unmounts whenever the
   // timeline has nothing, so both are ways it mounts afresh.
@@ -2513,7 +2544,12 @@ export function ChatViewer({
                   item.data.id === conversation.metadata?.commentRootEventId;
                 if (isNip22Root && item.data.event) {
                   return (
-                    <div key={item.data.id}>
+                    <div
+                      key={item.data.id}
+                      {...selectedItemProps(
+                        messageKeys.isSelected(item.data.id),
+                      )}
+                    >
                       <div className="[&>*]:border-b-0">
                         <KindRenderer event={item.data.event} />
                       </div>
@@ -2531,8 +2567,9 @@ export function ChatViewer({
                 }
 
                 return (
-                  <MessageItem
+                  <SelectableMessageItem
                     key={item.data.id}
+                    selected={messageKeys.isSelected(item.data.id)}
                     message={item.data}
                     adapter={adapter}
                     conversation={conversation}
@@ -2641,6 +2678,7 @@ export function ChatViewer({
 
         {/* Login dialog */}
         <LoginDialog open={showLogin} onOpenChange={setShowLogin} />
+        {messageKeys.overlay}
       </div>
 
       {threadView && (
