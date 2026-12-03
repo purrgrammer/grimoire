@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import {
   Server,
@@ -26,7 +26,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useGrimoire } from "@/core/state";
-import { useEventStore } from "applesauce-react/hooks";
+import { useEventStore, use$ } from "applesauce-react/hooks";
 import { addressLoader } from "@/services/loaders";
 import {
   USER_SERVER_LIST_KIND,
@@ -41,7 +41,6 @@ import {
 } from "@/services/blossom";
 import { useCopy } from "@/hooks/useCopy";
 import type { BlossomSubcommand } from "@/lib/blossom-parser";
-import type { Subscription } from "rxjs";
 import { formatDistanceToNow } from "date-fns";
 
 interface BlossomViewerProps {
@@ -97,101 +96,101 @@ export function BlossomViewer({
   }
 }
 
+const NO_SERVERS: string[] = [];
+const NO_STATUS: Record<string, ServerCheckResult> = {};
+const NO_BLOBS: BlobDescriptor[] = [];
+
+async function checkServers(
+  servers: string[],
+): Promise<Record<string, ServerCheckResult>> {
+  const results: Record<string, ServerCheckResult> = {};
+  await Promise.all(
+    servers.map(async (url) => {
+      results[url] = await checkServer(url);
+    }),
+  );
+  return results;
+}
+
+/**
+ * A pubkey's Blossom server list (kind 10063), read from the store and fetched
+ * by the address loader. `loading` is true until the list is in the store, the
+ * loader has answered, or `timeoutMs` has passed — each tracked per pubkey, so
+ * switching account never shows the previous one's servers or settled state.
+ */
+function useBlossomServerList(pubkey: string | undefined, timeoutMs = 5000) {
+  const eventStore = useEventStore();
+  const event = use$(
+    () =>
+      pubkey
+        ? eventStore.replaceable(USER_SERVER_LIST_KIND, pubkey, "")
+        : undefined,
+    [eventStore, pubkey],
+  );
+  const servers = useMemo(
+    () => (event ? getServersFromEvent(event) : NO_SERVERS),
+    [event],
+  );
+  const [settledFor, setSettledFor] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pubkey) return;
+    const settle = () => setSettledFor(pubkey);
+    const subscription = addressLoader({
+      kind: USER_SERVER_LIST_KIND,
+      pubkey,
+      identifier: "",
+    }).subscribe({ next: settle, error: settle });
+    const timeout = setTimeout(settle, timeoutMs);
+    return () => {
+      subscription.unsubscribe();
+      clearTimeout(timeout);
+    };
+  }, [pubkey, timeoutMs]);
+
+  const loading = !!pubkey && !event && settledFor !== pubkey;
+  return { servers, loading };
+}
+
 /**
  * ServersView - Display user's configured Blossom servers
  */
 function ServersView() {
   const { state } = useGrimoire();
-  const eventStore = useEventStore();
   const pubkey = state.activeAccount?.pubkey;
-  const [servers, setServers] = useState<string[]>([]);
-  const [serverStatus, setServerStatus] = useState<
-    Record<string, ServerCheckResult>
-  >({});
-  const [loading, setLoading] = useState(true);
-  const [checking, setChecking] = useState(false);
-
-  // Fetch server list from kind 10063
-  useEffect(() => {
-    if (!pubkey) {
-      setLoading(false);
-      return;
-    }
-
-    let subscription: Subscription | null = null;
-
-    const fetchServers = async () => {
-      // First check if we already have the event
-      const existingEvent = eventStore.getReplaceable(
-        USER_SERVER_LIST_KIND,
-        pubkey,
-        "",
-      );
-      if (existingEvent) {
-        setServers(getServersFromEvent(existingEvent));
-        setLoading(false);
-      }
-
-      // Also fetch from network
-      subscription = addressLoader({
-        kind: USER_SERVER_LIST_KIND,
-        pubkey,
-        identifier: "",
-      }).subscribe({
-        next: () => {
-          const event = eventStore.getReplaceable(
-            USER_SERVER_LIST_KIND,
-            pubkey,
-            "",
-          );
-          if (event) {
-            setServers(getServersFromEvent(event));
-          }
-          setLoading(false);
-        },
-        error: () => {
-          setLoading(false);
-        },
-      });
-    };
-
-    fetchServers();
-
-    // Timeout fallback
-    const timeout = setTimeout(() => {
-      setLoading(false);
-    }, 5000);
-
-    return () => {
-      subscription?.unsubscribe();
-      clearTimeout(timeout);
-    };
-  }, [pubkey, eventStore]);
+  const { servers, loading } = useBlossomServerList(pubkey);
+  // Status is stored against the server list it checked, so a changed list
+  // (or another account's) is checked afresh instead of keeping old results.
+  const serversKey = servers.join(" ");
+  const [checked, setChecked] = useState<{
+    key: string;
+    status: Record<string, ServerCheckResult>;
+  } | null>(null);
+  const [manualChecking, setManualChecking] = useState(false);
+  const serverStatus = checked?.key === serversKey ? checked.status : NO_STATUS;
+  const checking =
+    manualChecking || (servers.length > 0 && checked?.key !== serversKey);
 
   // Check all servers
   const checkAllServers = useCallback(async () => {
     if (servers.length === 0) return;
-
-    setChecking(true);
-    const results: Record<string, ServerCheckResult> = {};
-
-    await Promise.all(
-      servers.map(async (url) => {
-        const result = await checkServer(url);
-        results[url] = result;
-      }),
-    );
-
-    setServerStatus(results);
-    setChecking(false);
+    setManualChecking(true);
+    const status = await checkServers(servers);
+    setChecked({ key: servers.join(" "), status });
+    setManualChecking(false);
   }, [servers]);
 
   // Auto-check servers when loaded
   useEffect(() => {
-    if (servers.length > 0 && Object.keys(serverStatus).length === 0) {
-      checkAllServers();
-    }
-  }, [servers, serverStatus, checkAllServers]);
+    if (servers.length === 0) return;
+    let cancelled = false;
+    void checkServers(servers).then((status) => {
+      if (!cancelled) setChecked({ key: servers.join(" "), status });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [servers]);
 
   if (!pubkey) {
     return (
@@ -454,11 +453,17 @@ function ServerView({ serverUrl }: { serverUrl: string }) {
  */
 function UploadView() {
   const { state } = useGrimoire();
-  const eventStore = useEventStore();
   const pubkey = state.activeAccount?.pubkey;
-  const [servers, setServers] = useState<string[]>([]);
-  const [selectedServers, setSelectedServers] = useState<Set<string>>(
-    new Set(),
+  const { servers } = useBlossomServerList(pubkey);
+  // null = the default, every server; an explicit selection is intersected
+  // with the current list.
+  const [selection, setSelection] = useState<Set<string> | null>(null);
+  const selectedServers = useMemo(
+    () =>
+      selection
+        ? new Set(servers.filter((server) => selection.has(server)))
+        : new Set(servers),
+    [selection, servers],
   );
   const [uploading, setUploading] = useState(false);
   const [results, setResults] = useState<UploadResult[]>([]);
@@ -466,37 +471,6 @@ function UploadView() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { copy, copied } = useCopy();
-
-  // Fetch servers
-  useEffect(() => {
-    if (!pubkey) return;
-
-    const event = eventStore.getReplaceable(USER_SERVER_LIST_KIND, pubkey, "");
-    if (event) {
-      const s = getServersFromEvent(event);
-      setServers(s);
-      // Select all by default
-      setSelectedServers(new Set(s));
-    }
-
-    const subscription = addressLoader({
-      kind: USER_SERVER_LIST_KIND,
-      pubkey,
-      identifier: "",
-    }).subscribe({
-      next: () => {
-        const e = eventStore.getReplaceable(USER_SERVER_LIST_KIND, pubkey, "");
-        if (e) {
-          const s = getServersFromEvent(e);
-          setServers(s);
-          // Select all by default if not already set
-          setSelectedServers((prev) => (prev.size === 0 ? new Set(s) : prev));
-        }
-      },
-    });
-
-    return () => subscription.unsubscribe();
-  }, [pubkey, eventStore]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -508,19 +482,17 @@ function UploadView() {
   };
 
   const toggleServer = (server: string) => {
-    setSelectedServers((prev) => {
-      const newSet = new Set(prev);
-      if (newSet.has(server)) {
-        newSet.delete(server);
-      } else {
-        newSet.add(server);
-      }
-      return newSet;
-    });
+    const newSet = new Set(selectedServers);
+    if (newSet.has(server)) {
+      newSet.delete(server);
+    } else {
+      newSet.add(server);
+    }
+    setSelection(newSet);
   };
 
-  const selectAll = () => setSelectedServers(new Set(servers));
-  const selectNone = () => setSelectedServers(new Set());
+  const selectAll = () => setSelection(new Set(servers));
+  const selectNone = () => setSelection(new Set());
 
   const handleUpload = async () => {
     if (!selectedFile) {
@@ -774,89 +746,51 @@ function ListBlobsView({
   serverUrl?: string;
 }) {
   const { state } = useGrimoire();
-  const eventStore = useEventStore();
   const accountPubkey = state.activeAccount?.pubkey;
   const targetPubkey = pubkey || accountPubkey;
 
-  const [servers, setServers] = useState<string[]>([]);
-  const [blobs, setBlobs] = useState<BlobDescriptor[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedServer, setSelectedServer] = useState<string | null>(
+  const { servers, loading: serversLoading } =
+    useBlossomServerList(targetPubkey);
+  // The user's pick, or the server named on the command line. Without either,
+  // the first server in the list.
+  const [chosenServer, setSelectedServer] = useState<string | null>(
     serverUrl || null,
   );
+  const selectedServer =
+    chosenServer &&
+    (chosenServer === serverUrl || servers.includes(chosenServer))
+      ? chosenServer
+      : (servers[0] ?? null);
   const [selectedBlob, setSelectedBlob] = useState<BlobDescriptor | null>(null);
 
-  // Fetch servers for the target pubkey
-  useEffect(() => {
-    if (!targetPubkey) {
-      setLoading(false);
-      return;
-    }
-
-    const event = eventStore.getReplaceable(
-      USER_SERVER_LIST_KIND,
-      targetPubkey,
-      "",
-    );
-    if (event) {
-      const s = getServersFromEvent(event);
-      setServers(s);
-      // Only set default server if no serverUrl was provided and no server is selected
-      if (s.length > 0 && !selectedServer && !serverUrl) {
-        setSelectedServer(s[0]);
-      }
-    }
-
-    const subscription = addressLoader({
-      kind: USER_SERVER_LIST_KIND,
-      pubkey: targetPubkey,
-      identifier: "",
-    }).subscribe({
-      next: () => {
-        const e = eventStore.getReplaceable(
-          USER_SERVER_LIST_KIND,
-          targetPubkey,
-          "",
-        );
-        if (e) {
-          const s = getServersFromEvent(e);
-          setServers(s);
-          // Only set default server if no serverUrl was provided and no server is selected
-          if (s.length > 0 && !selectedServer && !serverUrl) {
-            setSelectedServer(s[0]);
-          }
-        }
-        setLoading(false);
-      },
-      error: () => setLoading(false),
-    });
-
-    const timeout = setTimeout(() => setLoading(false), 5000);
-
-    return () => {
-      subscription.unsubscribe();
-      clearTimeout(timeout);
-    };
-  }, [targetPubkey, eventStore, selectedServer]);
+  // Blobs are stored against the server and pubkey they were listed for, so a
+  // slow answer for a previous selection can never be shown for this one.
+  const blobsKey =
+    selectedServer && targetPubkey ? `${selectedServer} ${targetPubkey}` : null;
+  const [listed, setListed] = useState<{
+    key: string;
+    blobs: BlobDescriptor[];
+  } | null>(null);
+  const blobs = blobsKey && listed?.key === blobsKey ? listed.blobs : NO_BLOBS;
+  const blobsLoading = !!blobsKey && listed?.key !== blobsKey;
+  const loading = serversLoading || blobsLoading;
 
   // Fetch blobs when server is selected
   useEffect(() => {
     if (!selectedServer || !targetPubkey) return;
-
-    const fetchBlobs = async () => {
-      setLoading(true);
-      try {
-        const result = await listBlobs(selectedServer, targetPubkey);
-        setBlobs(result);
-      } catch (_error) {
-        toast.error("Failed to list blobs");
-        setBlobs([]);
-      } finally {
-        setLoading(false);
-      }
+    const key = `${selectedServer} ${targetPubkey}`;
+    let cancelled = false;
+    listBlobs(selectedServer, targetPubkey)
+      .catch(() => {
+        if (!cancelled) toast.error("Failed to list blobs");
+        return NO_BLOBS;
+      })
+      .then((result) => {
+        if (!cancelled) setListed({ key, blobs: result });
+      });
+    return () => {
+      cancelled = true;
     };
-
-    fetchBlobs();
   }, [selectedServer, targetPubkey]);
 
   // Show blob detail view if a blob is selected

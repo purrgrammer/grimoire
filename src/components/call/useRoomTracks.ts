@@ -33,6 +33,7 @@ export function useRoomTracks(roomEpoch: number): Map<string, IdentityTracks> {
   useEffect(() => {
     const room = activeRoom();
     if (!room) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- syncing from the LiveKit Room (external, event-only, no snapshot API) on (re)subscribe
       setTracks(EMPTY);
       return;
     }

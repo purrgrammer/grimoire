@@ -38,17 +38,29 @@ export default function CommandLauncher({
         ),
     ) || [];
 
-  // Prefill input when entering edit mode
-  useEffect(() => {
+  // Prefill input when entering edit mode; clear it when the dialog closes.
+  // Local state is adjusted during render on the transition, so the first
+  // open frame already shows the prefilled command.
+  // null until the first render, so a launcher mounted open is prefilled too.
+  const [inputFor, setInputFor] = useState<{
+    open: boolean;
+    editMode: typeof editMode;
+  } | null>(null);
+  if (!inputFor || inputFor.open !== open || inputFor.editMode !== editMode) {
+    setInputFor({ open, editMode });
     if (open && editMode) {
       setInput(editMode.initialCommand);
     } else if (!open) {
-      // Clear input and edit mode when dialog closes
       setInput("");
       setError(null);
-      setEditMode(null);
     }
-  }, [open, editMode, setEditMode]);
+  }
+
+  // Edit mode is a shared atom, not local state: clear it when the dialog
+  // closes so the next plain open does not inherit it.
+  useEffect(() => {
+    if (!open) setEditMode(null);
+  }, [open, setEditMode]);
 
   // Parse input into command and arguments
   const parsed = parseCommandInput(input);

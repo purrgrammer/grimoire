@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
-import type { Subscription } from "rxjs";
+import { BehaviorSubject, type Subscription } from "rxjs";
 import { use$ } from "applesauce-react/hooks";
 import pool from "@/services/relay-pool";
 import { blocked$, filterBlockedRelays } from "@/services/blocked-relays";
@@ -14,6 +14,7 @@ import {
 } from "./useStable";
 import { useRelayState } from "./useRelayState";
 import type { ReqRelayState, ReqOverallState } from "@/types/req-state";
+import type { RelayState } from "@/types/relay-state";
 import { deriveOverallState } from "@/lib/req-state-machine";
 import { LIVE_RECONNECT } from "@/lib/relay-reconnect";
 import { createResumeCursor } from "@/lib/resume-cursor";
@@ -96,7 +97,9 @@ export function useReqTimelineEnhanced(
 
   // Core state (compatible with original useReqTimeline)
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
+  // Nothing in this hook fails as a whole — a relay's failure is recorded on
+  // its own row — so there is no overall error to report.
+  const error: Error | null = null;
   const [eoseReceived, setEoseReceived] = useState(false);
   const [eventsMap, setEventsMap] = useState<Map<string, NostrEvent>>(
     new Map(),
@@ -106,7 +109,17 @@ export function useReqTimelineEnhanced(
   const [relayStates, setRelayStates] = useState<Map<string, ReqRelayState>>(
     new Map(),
   );
-  const [queryStartedAt, setQueryStartedAt] = useState(() => Date.now());
+  // When the current run's REQs were opened. The run is the imperative thing
+  // this hook drives from its subscribe effect — subscriptions live in a ref,
+  // not in state — and its start is a fact about that system, so it is held
+  // as a tiny observable the effect stamps and render reads through `use$`,
+  // like any other external state. Not derived in render: the clock is
+  // impure (`react-hooks/purity`), and not `setState` in the effect
+  // (`react-hooks/set-state-in-effect`).
+  const [queryStartedAt$] = useState(
+    () => new BehaviorSubject<number>(Date.now()),
+  );
+  const queryStartedAt = use$(queryStartedAt$) ?? 0;
   const eoseReceivedRef = useRef<boolean>(false);
 
   // Keep relay filter map in a ref so subscription callbacks always
@@ -130,7 +143,10 @@ export function useReqTimelineEnhanced(
   }, [eoseReceived]);
 
   // Get global relay connection states from RelayStateManager
-  const { relays: globalRelayStates } = useRelayState();
+  // The manager's own map, not useRelayState().relays: that falls back to a
+  // fresh `{}` on every render, and the row sync below runs when this
+  // reference changes.
+  const globalRelayStates = useRelayState().relayState?.relays;
 
   // Sort events by created_at (newest first)
   const events = useMemo(() => {
@@ -201,81 +217,68 @@ export function useReqTimelineEnhanced(
   // all-relays-EOSE check below could never settle and the window sat in
   // LOADING until the deadline — on every relay revision, of which a
   // `$contacts` load has several.
-  useEffect(() => {
+  //
+  // Then sync connection states from RelayStateManager, whenever
+  // globalRelayStates updates.
+  //
+  // Both are adjustments of this hook's own state to its inputs, so they run
+  // during render, once per change of those inputs, rather than in effects
+  // that would commit a frame of rows for the previous relay set first.
+  const [rowsSyncedFor, setRowsSyncedFor] = useState<{
+    relays: string[];
+    global: typeof globalRelayStates;
+  } | null>(null);
+  if (
+    rowsSyncedFor?.relays !== stableActiveRelays ||
+    rowsSyncedFor.global !== globalRelayStates
+  ) {
+    const relaysChanged = rowsSyncedFor?.relays !== stableActiveRelays;
+    setRowsSyncedFor({ relays: stableActiveRelays, global: globalRelayStates });
     setRelayStates((prev) => {
-      const desired = new Set(activeRelays);
-      const next = new Map<string, ReqRelayState>();
-      let changed = prev.size !== desired.size;
-
-      for (const url of activeRelays) {
-        const existing = prev.get(url);
-        if (existing) {
-          next.set(url, existing);
-          continue;
-        }
-        changed = true;
-        next.set(url, {
-          url,
-          connectionState: "pending",
-          subscriptionState: "waiting",
-          eventCount: 0,
-        });
-      }
-
-      return changed ? next : prev;
+      let current = prev;
+      if (relaysChanged) current = syncRelayRows(current, stableActiveRelays);
+      return syncConnectionStates(
+        current,
+        stableActiveRelays,
+        globalRelayStates ?? {},
+      );
     });
-  }, [stableActiveRelays]);
+  }
 
-  // Sync connection states from RelayStateManager
-  // This runs whenever globalRelayStates updates
-  useEffect(() => {
-    if (activeRelays.length === 0) return;
-
-    setRelayStates((prev) => {
-      const next = new Map(prev);
-      let changed = false;
-
-      // Sync state for all relays in our query
-      for (const url of activeRelays) {
-        const globalState = globalRelayStates[url];
-        const currentState = prev.get(url);
-
-        // Initialize if relay not in map yet (shouldn't happen, but defensive)
-        if (!currentState) {
-          next.set(url, {
-            url,
-            connectionState: globalState?.connectionState || "pending",
-            subscriptionState: "waiting",
-            eventCount: 0,
-            connectedAt: globalState?.lastConnected,
-            disconnectedAt: globalState?.lastDisconnected,
-          });
-          changed = true;
-        } else if (
-          globalState &&
-          globalState.connectionState !== currentState.connectionState
-        ) {
-          // Update connection state if changed
-          next.set(url, {
-            ...currentState,
-            connectionState: globalState.connectionState as any,
-            connectedAt: globalState.lastConnected,
-            disconnectedAt: globalState.lastDisconnected,
-          });
-          changed = true;
-        }
-      }
-
-      return changed ? next : prev;
-    });
-  }, [globalRelayStates, activeRelays]);
+  // When the query changes, or a relay joins the set, a REQ is about to be
+  // opened (by the subscribe effect below) and the window is waiting again.
+  // Adjusted during render so the first frame of a new query already shows its
+  // own empty, loading state rather than the previous query's events. A set
+  // that merely SHRANK — which is what blocking a relay does to every mounted
+  // hook — opens no REQ, and a relay that already EOSE'd will never emit EOSE
+  // again: resetting then left every open window reporting PARTIAL until the
+  // 15s deadline, with nothing in flight.
+  const [requestedFor, setRequestedFor] = useState<{
+    queryKey: string;
+    relays: string[];
+  } | null>(null);
+  if (stableActiveRelays.length === 0) {
+    // Nothing to ask; the subscribe effect leaves existing REQs alone.
+    if (loading) setLoading(false);
+  } else if (
+    requestedFor?.queryKey !== queryKey ||
+    requestedFor.relays !== stableActiveRelays
+  ) {
+    const queryChanged = requestedFor?.queryKey !== queryKey;
+    const previous = new Set(queryChanged ? [] : requestedFor.relays);
+    setRequestedFor({ queryKey, relays: stableActiveRelays });
+    // A different query is a different question: the events already collected
+    // answer something else.
+    if (queryChanged) setEventsMap(new Map());
+    if (queryChanged || stableActiveRelays.some((url) => !previous.has(url))) {
+      setEoseReceived(false);
+      setLoading(true);
+    }
+  }
 
   // Subscribe to events
   useEffect(() => {
-    if (activeRelays.length === 0) {
-      setLoading(false);
-      return;
-    }
+    if (activeRelays.length === 0) return;
 
     const queryChanged = queryKeyRef.current !== queryKey;
     queryKeyRef.current = queryKey;
@@ -285,11 +288,9 @@ export function useReqTimelineEnhanced(
     if (queryChanged) {
       for (const sub of subscriptionsRef.current.values()) sub.unsubscribe();
       subscriptionsRef.current.clear();
-      setQueryStartedAt(Date.now());
-      setEventsMap(new Map());
+      queryStartedAt$.next(Date.now());
+      // The events were cleared during render, when the query changed.
     }
-
-    setError(null);
 
     // Normalize filters to array
     const filterArray = Array.isArray(filters) ? filters : [filters];
@@ -491,21 +492,10 @@ export function useReqTimelineEnhanced(
     // whole point: a relay already streaming keeps its in-flight REQ when the
     // relay SET changes, instead of every relay being torn down and re-asked
     // on each revision of relay selection.
-    let opened = 0;
+    // (The matching "waiting again" reset happens during render, above.)
     for (const url of activeRelays) {
       if (subscriptionsRef.current.has(url)) continue;
       subscriptionsRef.current.set(url, openSubscription(url));
-      opened++;
-    }
-
-    // Only claim to be waiting if something is actually outstanding. A relay
-    // set that merely SHRANK — which is what blocking a relay does to every
-    // mounted hook — opens no REQ, and a relay that already EOSE'd will never
-    // emit EOSE again. Resetting unconditionally left every open window
-    // reporting PARTIAL until the 15s deadline, with nothing in flight.
-    if (queryChanged || opened > 0) {
-      setEoseReceived(false);
-      setLoading(true);
     }
 
     // Without a bound, one silent relay pins the timeline in LOADING forever.
@@ -581,4 +571,82 @@ export function useReqTimelineEnhanced(
     relayStates,
     overallState,
   };
+}
+
+/**
+ * Rows for exactly `relays`, keeping the state of relays already present.
+ * Returns `prev` itself when nothing changed.
+ */
+function syncRelayRows(
+  prev: Map<string, ReqRelayState>,
+  relays: string[],
+): Map<string, ReqRelayState> {
+  const desired = new Set(relays);
+  const next = new Map<string, ReqRelayState>();
+  let changed = prev.size !== desired.size;
+
+  for (const url of relays) {
+    const existing = prev.get(url);
+    if (existing) {
+      next.set(url, existing);
+      continue;
+    }
+    changed = true;
+    next.set(url, {
+      url,
+      connectionState: "pending",
+      subscriptionState: "waiting",
+      eventCount: 0,
+    });
+  }
+
+  return changed ? next : prev;
+}
+
+/**
+ * Copy the pool's connection state onto each row. Returns `prev` itself when
+ * nothing changed.
+ */
+function syncConnectionStates(
+  prev: Map<string, ReqRelayState>,
+  relays: string[],
+  globalRelayStates: Record<string, RelayState | undefined>,
+): Map<string, ReqRelayState> {
+  if (relays.length === 0) return prev;
+  const next = new Map(prev);
+  let changed = false;
+
+  // Sync state for all relays in our query
+  for (const url of relays) {
+    const globalState = globalRelayStates[url];
+    const currentState = prev.get(url);
+
+    // Initialize if relay not in map yet (shouldn't happen, but defensive)
+    if (!currentState) {
+      next.set(url, {
+        url,
+        connectionState: globalState?.connectionState || "pending",
+        subscriptionState: "waiting",
+        eventCount: 0,
+        connectedAt: globalState?.lastConnected,
+        disconnectedAt: globalState?.lastDisconnected,
+      });
+      changed = true;
+    } else if (
+      globalState &&
+      globalState.connectionState !== currentState.connectionState
+    ) {
+      // Update connection state if changed
+      next.set(url, {
+        ...currentState,
+        connectionState:
+          globalState.connectionState as ReqRelayState["connectionState"],
+        connectedAt: globalState.lastConnected,
+        disconnectedAt: globalState.lastDisconnected,
+      });
+      changed = true;
+    }
+  }
+
+  return changed ? next : prev;
 }

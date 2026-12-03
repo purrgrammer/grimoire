@@ -58,21 +58,28 @@ export function EmojiPickerDialog({
 
   // Perform search when query changes
   useEffect(() => {
-    const performSearch = async () => {
-      const results = await service.search(searchQuery, { limit: 200 });
+    // A slower, older search must not overwrite a newer one's results.
+    let cancelled = false;
+    void service.search(searchQuery, { limit: 200 }).then((results) => {
+      if (cancelled) return;
       setSearchResults(results);
       setSelectedIndex(0);
+    });
+    return () => {
+      cancelled = true;
     };
-    performSearch();
   }, [searchQuery, service]);
 
-  // Reset state when dialog opens/closes
-  useEffect(() => {
+  // Reset state when the dialog closes (adjusted during render, on the
+  // transition only)
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
     if (!open) {
       setSearchQuery("");
       setSelectedIndex(0);
     }
-  }, [open]);
+  }
 
   // Get frequently used emojis ranked by recency+frequency
   const frequentlyUsed = useMemo(() => {

@@ -89,8 +89,11 @@ export default function LoginDialog({ open, onOpenChange }: LoginDialogProps) {
     };
   }, []);
 
-  // Reset state when dialog closes
-  useEffect(() => {
+  // Reset form state when the dialog closes (adjusted during render, on the
+  // transition only)
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
     if (!open) {
       setLoading(false);
       setError(null);
@@ -101,6 +104,12 @@ export default function LoginDialog({ open, onOpenChange }: LoginDialogProps) {
       setConnectUri(null);
       setWaitingForSigner(false);
       setCopied(false);
+    }
+  }
+
+  // Tear down a pending NIP-46 handshake when the dialog closes
+  useEffect(() => {
+    if (!open) {
       abortControllerRef.current?.abort();
       signerRef.current?.close();
       signerRef.current = null;
