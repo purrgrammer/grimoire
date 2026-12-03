@@ -11,7 +11,9 @@
  * Sorted by last message upstream, in `useNip29Groups`.
  */
 
-import { BellOff, Hash, Pin } from "lucide-react";
+import { BellOff, CornerDownRight, Hash, Pin } from "lucide-react";
+import { useGroupLinks } from "@/hooks/useGroupLinks";
+import { arrangeGroupTree } from "@/lib/nip29/tree";
 import { useGroupMetadata } from "@/hooks/useGroupMetadata";
 import { RowMenu } from "@/components/chat/RowMenu";
 import { UnreadBadge } from "@/components/concord/ConcordChannelList";
@@ -24,6 +26,9 @@ import { partitionPinned } from "@/lib/concord/channels";
 import { cn } from "@/lib/utils";
 import type { GroupEntry } from "@/hooks/useNip29GroupList";
 import { groupKey, type GroupSelection } from "@/lib/nip29/group-selection";
+
+/** Levels of indentation before deeper subgroups stop moving right. */
+const MAX_INDENT = 3;
 
 function relayHost(url: string): string {
   return url.replace(/^wss?:\/\//, "").replace(/\/$/, "");
@@ -61,7 +66,14 @@ export function Nip29GroupList({
   const { pinned, rest } = partitionPinned(listed, (g) =>
     isRowPinned(groupRowRef(g)),
   );
-  const ordered = [...pinned, ...rest];
+  // Subgroups hang under their parent — but only among the rest. A pinned
+  // row was lifted out of the order on purpose, and a tree that pulled it back
+  // under its parent would undo the pin.
+  const links = useGroupLinks(rest);
+  const ordered = [
+    ...pinned.map((group) => ({ group, depth: 0 })),
+    ...arrangeGroupTree(rest, (group) => links.get(groupKey(group))),
+  ];
 
   if (groups.length === 0)
     return (
@@ -74,10 +86,11 @@ export function Nip29GroupList({
 
   return (
     <div className="flex flex-col">
-      {ordered.map((group) => (
+      {ordered.map(({ group, depth }) => (
         <Nip29GroupRow
           key={groupKey(group)}
           group={group}
+          depth={depth}
           selected={!!selected && groupKey(selected) === groupKey(group)}
           onSelect={onSelect}
           inCall={inCall?.get(groupKey(group)) ?? 0}
@@ -109,9 +122,12 @@ function Nip29GroupRow({
   unread,
   onMarkRead,
   inCall = 0,
+  depth = 0,
 }: {
   group: GroupEntry;
   selected: boolean;
+  /** How many listed ancestors this group hangs under (NIP-29 subgroups). */
+  depth?: number;
   /** How many are in this group's AV space right now. */
   inCall?: number;
   onSelect: (selection: GroupSelection) => void;
@@ -162,8 +178,22 @@ function Nip29GroupRow({
         title={
           unmanaged ? group.relayUrl : `${name} — ${relayHost(group.relayUrl)}`
         }
+        // Indented per level, capped: the column is narrow and a name four
+        // levels down still has to be readable.
+        style={
+          depth > 0
+            ? { paddingLeft: `${0.5 + Math.min(depth, MAX_INDENT) * 0.75}rem` }
+            : undefined
+        }
       >
-        <Hash className="size-3 flex-shrink-0 text-muted-foreground" />
+        {depth > 0 ? (
+          <CornerDownRight
+            className="size-3 flex-shrink-0 text-muted-foreground"
+            aria-label="Subgroup"
+          />
+        ) : (
+          <Hash className="size-3 flex-shrink-0 text-muted-foreground" />
+        )}
         <span className="truncate">{name}</span>
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {pinned && <Pin className="size-3 shrink-0 text-muted-foreground" />}

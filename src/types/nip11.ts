@@ -36,6 +36,14 @@ export interface RelayInformation {
 
   /** URL to the relay's icon */
   icon?: string;
+
+  /** NIP-29 relay-group capabilities the relay advertises. */
+  nip29?: RelayNip29Info;
+}
+
+export interface RelayNip29Info {
+  /** Whether groups on this relay can be organized as parent/child. */
+  subgroups?: boolean;
 }
 
 export interface RelayLimitation {
