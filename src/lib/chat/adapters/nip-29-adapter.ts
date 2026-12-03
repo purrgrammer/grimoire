@@ -49,6 +49,7 @@ import {
 import { resolveGroupMetadata } from "@/lib/chat/group-metadata-helpers";
 import { markGroupRead, readGroupLastRead } from "@/services/nip29-reads";
 import { parseGroupSelection } from "@/lib/nip29/group-selection";
+import { GROUP_FLAG_HINTS, isGroupMember } from "@/lib/nip29/flags";
 import {
   isPreviousRejection,
   pickPreviousRefs,
@@ -194,10 +195,22 @@ export class Nip29Adapter extends ChatProtocolAdapter {
     // Independent requests, so run them concurrently: each is bounded
     // separately, and awaiting in sequence doubles the wait on a relay that
     // never answers.
-    const [metadataEvents, participantEvents] = await Promise.all([
-      requestEvents([relayUrl], [metadataFilter]),
-      requestEvents([relayUrl], [adminsFilter, membersFilter]),
-    ]);
+    // The reader's own standing, asked the way the NIP says to: the latest
+    // put-user or remove-user naming them. The member list alone cannot answer
+    // it — `kind:39002` is optional and may be partial.
+    const membershipFilter: Filter = {
+      kinds: [9000, 9001],
+      "#h": [groupId],
+      "#p": [activePubkey],
+      limit: 1,
+    };
+
+    const [metadataEvents, participantEvents, membershipEvents] =
+      await Promise.all([
+        requestEvents([relayUrl], [metadataFilter]),
+        requestEvents([relayUrl], [adminsFilter, membersFilter]),
+        requestEvents([relayUrl], [membershipFilter]),
+      ]);
 
     // Resolve group metadata with profile fallback
     const resolved = await resolveGroupMetadata(
@@ -278,6 +291,13 @@ export class Nip29Adapter extends ChatProtocolAdapter {
         ...(resolved.supportedKinds && !resolved.supportedKinds.includes(9)
           ? { acceptsMessages: false }
           : {}),
+        ...(resolved.flags && { groupFlags: resolved.flags }),
+        viewerIsMember: isGroupMember(
+          activePubkey,
+          participants,
+          // Newest first; a relay ignoring `limit` must not let an old one win.
+          [...membershipEvents].sort((a, b) => b.created_at - a.created_at)[0],
+        ),
       },
       unreadCount: 0,
     };
@@ -665,7 +685,8 @@ export class Nip29Adapter extends ChatProtocolAdapter {
       (p) => p.pubkey === activePubkey,
     );
 
-    const isMember = !!userParticipant;
+    const isMember = conversation.metadata?.viewerIsMember ?? !!userParticipant;
+    const closed = !!conversation.metadata?.groupFlags?.closed;
 
     // Add /join if user is NOT a member
     if (!isMember) {
@@ -673,6 +694,14 @@ export class Nip29Adapter extends ChatProtocolAdapter {
         name: "join",
         description: "Request to join the group",
         handler: async (context) => {
+          // A closed group ignores the request, so sending one would report
+          // "Join request sent" for something that cannot happen.
+          if (closed) {
+            return {
+              success: false,
+              message: `This group is closed. ${GROUP_FLAG_HINTS.closed}.`,
+            };
+          }
           try {
             await this.joinConversation(context.conversation);
             return {

@@ -6,6 +6,11 @@ import { useAddWindow } from "@/core/state";
 import { MessageSquare, Phone } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import { groupSupportedKinds, groupSupportsAv } from "@/lib/nip29/livekit";
+import {
+  activeGroupFlags,
+  groupFlags,
+  GROUP_FLAG_HINTS,
+} from "@/lib/nip29/flags";
 
 interface GroupMetadataRendererProps {
   event: NostrEvent;
@@ -47,6 +52,7 @@ export function GroupMetadataRenderer({ event }: GroupMetadataRendererProps) {
   const hasSpace = groupSupportsAv(event);
   const supportedKinds = groupSupportedKinds(event);
   const avOnly = hasSpace && supportedKinds?.length === 0;
+  const flags = activeGroupFlags(groupFlags(event));
 
   return (
     <BaseEventContainer event={event}>
@@ -59,8 +65,13 @@ export function GroupMetadataRenderer({ event }: GroupMetadataRendererProps) {
           <p className="text-xs text-muted-foreground line-clamp-2">{about}</p>
         )}
 
-        {(hasSpace || supportedKinds) && (
+        {(hasSpace || supportedKinds || flags.length > 0) && (
           <div className="flex flex-wrap items-center gap-1">
+            {flags.map((flag) => (
+              <Label key={flag} title={GROUP_FLAG_HINTS[flag]}>
+                {flag}
+              </Label>
+            ))}
             {hasSpace && (
               <Label className="inline-flex items-center gap-1">
                 <Phone className="size-2.5 shrink-0" />

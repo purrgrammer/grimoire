@@ -1,3 +1,4 @@
+import type { GroupFlags } from "@/lib/nip29/flags";
 import type { RelayLoadState } from "@/lib/relay-subscription";
 import type { NostrEvent } from "./nostr";
 import type { EventPointer, AddressPointer } from "nostr-tools/nip19";
@@ -95,6 +96,17 @@ export interface ConversationMetadata {
    * here, and every group that has not said otherwise.
    */
   acceptsMessages?: boolean;
+  /**
+   * A NIP-29 group's access flags, when its relay published a `kind:39000`.
+   * Each restricts NON-members, so they matter together with
+   * `viewerIsMember`.
+   */
+  groupFlags?: GroupFlags;
+  /**
+   * Whether the reader is a member of this NIP-29 group. Undefined for every
+   * other protocol — "unknown" must not read as "no".
+   */
+  viewerIsMember?: boolean;
 
   // NIP-53 live chat
   activityAddress?: {
