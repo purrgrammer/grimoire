@@ -50,6 +50,7 @@ import { resolveGroupMetadata } from "@/lib/chat/group-metadata-helpers";
 import { markGroupRead, readGroupLastRead } from "@/services/nip29-reads";
 import { parseGroupSelection } from "@/lib/nip29/group-selection";
 import { GROUP_FLAG_HINTS, isGroupMember } from "@/lib/nip29/flags";
+import { splitInvite } from "@/lib/nip29/invite";
 import {
   isPreviousRejection,
   pickPreviousRefs,
@@ -106,8 +107,11 @@ export class Nip29Adapter extends ChatProtocolAdapter {
   parseIdentifier(input: string): GroupIdentifier | null {
     // Try naddr format first (kind 39000 group metadata)
     if (input.startsWith("naddr1")) {
+      // `naddr1…?invite=<code>`: the suffix is not bech32, so it comes off
+      // before decoding and an unknown one is simply ignored.
+      const { identifier: naddr, invite } = splitInvite(input);
       try {
-        const decoded = nip19.decode(input);
+        const decoded = nip19.decode(naddr);
         if (decoded.type === "naddr" && decoded.data.kind === 39000) {
           const { identifier, relays } = decoded.data;
           const relayUrl = relays?.[0];
@@ -129,6 +133,7 @@ export class Nip29Adapter extends ChatProtocolAdapter {
             type: "group",
             value: identifier,
             relays: [normalizedRelay],
+            ...(invite && { invite }),
           };
         }
       } catch {
@@ -292,6 +297,7 @@ export class Nip29Adapter extends ChatProtocolAdapter {
           ? { acceptsMessages: false }
           : {}),
         ...(resolved.flags && { groupFlags: resolved.flags }),
+        ...(identifier.invite && { inviteCode: identifier.invite }),
         viewerIsMember: isGroupMember(
           activePubkey,
           participants,
@@ -686,7 +692,10 @@ export class Nip29Adapter extends ChatProtocolAdapter {
     );
 
     const isMember = conversation.metadata?.viewerIsMember ?? !!userParticipant;
-    const closed = !!conversation.metadata?.groupFlags?.closed;
+    // A closed group honours a join request only when it carries a code.
+    const closed =
+      !!conversation.metadata?.groupFlags?.closed &&
+      !conversation.metadata?.inviteCode;
 
     // Add /join if user is NOT a member
     if (!isMember) {
@@ -964,10 +973,14 @@ export class Nip29Adapter extends ChatProtocolAdapter {
       throw new Error("Group ID and relay URL required");
     }
 
-    // Create join request (kind 9021)
+    // Create join request (kind 9021). The invite code the group was opened
+    // with rides along: "the optional `code` tag may be used by the relay to
+    // preauthorize acceptance".
+    const inviteCode = conversation.metadata?.inviteCode;
     const tags: string[][] = [
       ["h", groupId],
       ["relay", relayUrl],
+      ...(inviteCode ? [["code", inviteCode]] : []),
     ];
 
     await this.publishToGroup(relayUrl, groupId, activePubkey, (previous) =>
