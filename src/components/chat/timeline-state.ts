@@ -21,7 +21,10 @@ export function timelineState({
   painted,
   incomplete = false,
 }: {
-  /** Undefined until the adapter has emitted — adapters do not emit until EOSE. */
+  /**
+   * Undefined until the adapter has emitted. A relay-backed adapter emits as
+   * soon as it has a message, and an EMPTY list only once the relay said so.
+   */
   messages: unknown[] | undefined;
   /** Rows after day markers and the unread divider have been folded in. */
   rows: number;
