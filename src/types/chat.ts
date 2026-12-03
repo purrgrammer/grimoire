@@ -1,3 +1,4 @@
+import type { GroupRole } from "@/lib/nip29/roles";
 import type { GroupFlags } from "@/lib/nip29/flags";
 import type { RelayLoadState } from "@/lib/relay-subscription";
 import type { NostrEvent } from "./nostr";
@@ -46,6 +47,12 @@ export type ParticipantRole = "admin" | "moderator" | "member" | "host" | "op";
 export interface Participant {
   pubkey: string;
   role?: ParticipantRole;
+  /**
+   * The role names the protocol itself gave this person, unflattened — a
+   * NIP-29 relay's `ceo` or `gardener`. `role` stays the coarse rank the UI
+   * sorts and gates on; this is what it shows.
+   */
+  roles?: GroupRole[];
   permissions?: string[];
 }
 
@@ -96,6 +103,8 @@ export interface ConversationMetadata {
    * here, and every group that has not said otherwise.
    */
   acceptsMessages?: boolean;
+  /** The roles a NIP-29 relay says it supports (`kind:39003`), if it says. */
+  groupRoles?: GroupRole[];
   /**
    * A NIP-29 group's access flags, when its relay published a `kind:39000`.
    * Each restricts NON-members, so they matter together with

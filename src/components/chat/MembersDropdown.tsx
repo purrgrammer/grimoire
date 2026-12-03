@@ -131,8 +131,12 @@ function MemberRow({
         className="text-sm truncate flex-1 min-w-0"
       />
       {participant.role && participant.role !== "member" && (
-        <Label size="sm" className="flex-shrink-0">
-          {participant.role}
+        <Label
+          size="sm"
+          className="max-w-[55%] truncate"
+          title={roleTitle(participant)}
+        >
+          {roleLabel(participant)}
         </Label>
       )}
       {onRemove && (
@@ -148,4 +152,22 @@ function MemberRow({
       )}
     </div>
   );
+}
+
+/**
+ * What the role label reads: the protocol's own names when it gave any (a
+ * NIP-29 relay's `ceo, gardener`), the coarse rank otherwise.
+ */
+function roleLabel(participant: Participant): string | undefined {
+  return participant.roles?.length
+    ? participant.roles.map((role) => role.name).join(", ")
+    : participant.role;
+}
+
+/** The relay's description of each role, where it published one. */
+function roleTitle(participant: Participant): string | undefined {
+  const described = (participant.roles ?? []).filter((r) => r.description);
+  return described.length > 0
+    ? described.map((r) => `${r.name}: ${r.description}`).join("\n")
+    : undefined;
 }
