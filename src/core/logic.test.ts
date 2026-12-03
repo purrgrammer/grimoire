@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import type { MosaicNode } from "react-mosaic-component";
+import {
+  readLayout,
+  toWireLayout,
+  type WireLayoutNode,
+} from "@/lib/layout-tree";
 import {
   findLowestAvailableWorkspaceNumber,
   addWindow,
@@ -141,7 +145,7 @@ describe("addWindow", () => {
   // Helper to create minimal test state
   const createTestState = (
     layoutConfig: LayoutConfig,
-    existingLayout: MosaicNode<string> | null = null,
+    existingLayout: WireLayoutNode | null = null,
   ): GrimoireState => ({
     __version: 8,
     windows: {},
@@ -152,7 +156,7 @@ describe("addWindow", () => {
         id: "test-workspace",
         number: 1,
         windowIds: [],
-        layout: existingLayout,
+        layout: readLayout(existingLayout),
       },
     },
   });
@@ -241,7 +245,7 @@ describe("addWindow", () => {
 
       const workspace = result.workspaces["test-workspace"];
       expect(workspace.windowIds).toHaveLength(2);
-      expect(workspace.layout).toMatchObject({
+      expect(toWireLayout(workspace.layout)).toMatchObject({
         direction: "row",
         splitPercentage: 50,
       });
@@ -269,7 +273,7 @@ describe("addWindow", () => {
       });
 
       const workspace = result.workspaces["test-workspace"];
-      expect(workspace.layout).toMatchObject({
+      expect(toWireLayout(workspace.layout)).toMatchObject({
         direction: "row",
         splitPercentage: 70,
       });
@@ -297,7 +301,7 @@ describe("addWindow", () => {
       });
 
       const workspace = result.workspaces["test-workspace"];
-      const layout = workspace.layout as any;
+      const layout = toWireLayout(workspace.layout) as any;
       expect(layout.first).toBe("window-1");
       expect(layout.second).toBe(workspace.windowIds[1]);
     });
@@ -324,7 +328,7 @@ describe("addWindow", () => {
       });
 
       const workspace = result.workspaces["test-workspace"];
-      const layout = workspace.layout as any;
+      const layout = toWireLayout(workspace.layout) as any;
       expect(layout.first).toBe(workspace.windowIds[1]); // New window
       expect(layout.second).toBe("window-1"); // Old window
     });
@@ -354,7 +358,7 @@ describe("addWindow", () => {
 
       const workspace = result.workspaces["test-workspace"];
       expect(workspace.windowIds).toHaveLength(2);
-      expect(workspace.layout).toMatchObject({
+      expect(toWireLayout(workspace.layout)).toMatchObject({
         direction: "column",
         splitPercentage: 50,
       });
@@ -382,7 +386,7 @@ describe("addWindow", () => {
       });
 
       const workspace = result.workspaces["test-workspace"];
-      const layout = workspace.layout as any;
+      const layout = toWireLayout(workspace.layout) as any;
       expect(layout.first).toBe("window-1");
       expect(layout.second).toBe(workspace.windowIds[1]);
     });
@@ -409,7 +413,7 @@ describe("addWindow", () => {
       });
 
       const workspace = result.workspaces["test-workspace"];
-      const layout = workspace.layout as any;
+      const layout = toWireLayout(workspace.layout) as any;
       expect(layout.first).toBe(workspace.windowIds[1]); // New window
       expect(layout.second).toBe("window-1"); // Old window
     });
@@ -447,7 +451,7 @@ describe("addWindow", () => {
   describe("third window with smart config", () => {
     it("should balance by adding vertical split when horizontal exists", () => {
       // Start with horizontal split (window-1 | window-2)
-      const existingLayout: MosaicNode<string> = {
+      const existingLayout: WireLayoutNode = {
         direction: "row",
         first: "window-1",
         second: "window-2",
@@ -481,13 +485,13 @@ describe("addWindow", () => {
         direction: "row",
       });
       // The first child should now be a column split containing the original window and new window
-      const layout = workspace.layout as any;
+      const layout = toWireLayout(workspace.layout) as any;
       expect(layout.first).toHaveProperty("direction", "column");
     });
 
     it("should balance by adding horizontal split when vertical exists", () => {
       // Start with vertical split (window-1 / window-2)
-      const existingLayout: MosaicNode<string> = {
+      const existingLayout: WireLayoutNode = {
         direction: "column",
         first: "window-1",
         second: "window-2",
@@ -521,7 +525,7 @@ describe("addWindow", () => {
         direction: "column",
       });
       // The first child should now be a row split containing the original window and new window
-      const layout = workspace.layout as any;
+      const layout = toWireLayout(workspace.layout) as any;
       expect(layout.first).toHaveProperty("direction", "row");
     });
   });
@@ -763,7 +767,7 @@ describe("adoptWindow / addWindowAlongside (single-window routes, #313)", () => 
 
   // A persisted dashboard with two windows already laid out side by side, and
   // a second workspace holding a third.
-  const existingLayout: MosaicNode<string> = {
+  const existingLayout: WireLayoutNode = {
     direction: "column",
     first: "w-a",
     second: "w-b",
@@ -783,7 +787,7 @@ describe("adoptWindow / addWindowAlongside (single-window routes, #313)", () => 
         id: "ws-1",
         number: 1,
         windowIds: ["w-a", "w-b"],
-        layout: existingLayout,
+        layout: readLayout(existingLayout),
       },
       "ws-2": { id: "ws-2", number: 2, windowIds: ["w-c"], layout: "w-c" },
     },
@@ -809,7 +813,7 @@ describe("adoptWindow / addWindowAlongside (single-window routes, #313)", () => 
 
     expect(ws.windowIds).toEqual(["w-a", "w-b", runWindow.id, "new-window"]);
     // Row insertion wraps the previous tree whole: nothing in it was touched.
-    expect(ws.layout).toEqual({
+    expect(toWireLayout(ws.layout)).toEqual({
       direction: "row",
       first: {
         direction: "row",
@@ -901,7 +905,7 @@ describe("adoptWindow / addWindowAlongside (single-window routes, #313)", () => 
       },
     };
     const next = addWindowAlongside(empty, runWindow, requested);
-    expect(next.workspaces["ws-1"].layout).toEqual({
+    expect(toWireLayout(next.workspaces["ws-1"].layout)).toEqual({
       direction: "row",
       first: runWindow.id,
       second: "new-window",
@@ -923,7 +927,7 @@ describe("addWindowInOwnWorkspace (/run opens in a tab of its own, #371)", () =>
     splitPercentage: 50,
     insertionPosition: "second",
   };
-  const existingLayout: MosaicNode<string> = {
+  const existingLayout: WireLayoutNode = {
     direction: "column",
     first: "w-a",
     second: "w-b",
@@ -944,7 +948,7 @@ describe("addWindowInOwnWorkspace (/run opens in a tab of its own, #371)", () =>
         id: "ws-1",
         number: 1,
         windowIds: ["w-a", "w-b"],
-        layout: existingLayout,
+        layout: readLayout(existingLayout),
       },
       "ws-2": { id: "ws-2", number: 2, windowIds: ["w-c"], layout: "w-c" },
     },
@@ -975,7 +979,7 @@ describe("addWindowInOwnWorkspace (/run opens in a tab of its own, #371)", () =>
     expect(next.activeWorkspaceId).toBe(ws.id);
     expect(ws.number).toBe(3);
     expect(ws.windowIds).toEqual([runWindow.id, "new-window"]);
-    expect(ws.layout).toEqual({
+    expect(toWireLayout(ws.layout)).toEqual({
       direction: "row",
       first: runWindow.id,
       second: "new-window",

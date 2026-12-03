@@ -1,5 +1,6 @@
 import { useGrimoire } from "@/core/state";
-import { Mosaic, MosaicWindow, MosaicBranch } from "react-mosaic-component";
+import { Mosaic, MosaicWindow, type MosaicPath } from "react-mosaic-component";
+import { layoutLeaves } from "@/lib/layout-tree";
 import { WindowToolbar } from "./WindowToolbar";
 import { WindowTile } from "./WindowTitle";
 import { GrimoireWelcome } from "./GrimoireWelcome";
@@ -33,7 +34,7 @@ export function WorkspaceView() {
     );
   };
 
-  const renderTile = (id: string, path: MosaicBranch[]) => {
+  const renderTile = (id: string, path: MosaicPath) => {
     const window = state.windows[id];
 
     if (!window) {
@@ -77,9 +78,12 @@ export function WorkspaceView() {
           renderTile={renderTile}
           value={activeWorkspace.layout}
           onChange={updateLayout}
-          onRelease={(node) => {
-            if (typeof node === "string") {
-              handleRemoveWindow(node);
+          onRelease={(_node, meta) => {
+            // Mosaic took windows out of the layout itself: drop them from
+            // the state too. Grimoire's own close button goes through
+            // removeWindow and never lands here.
+            if (meta?.type === "remove") {
+              layoutLeaves(meta.node).forEach(handleRemoveWindow);
             }
           }}
           className="mosaic-blueprint-theme"
