@@ -6,6 +6,7 @@ import type {
   SpellEvent,
 } from "@/types/spell";
 import type { NostrFilter } from "@/types/nostr";
+import { extractGlobalFlagsFromTokens } from "./global-flags";
 
 /**
  * Simple tokenization that doesn't expand shell variables
@@ -49,6 +50,36 @@ function tokenizeCommand(command: string): string[] {
 }
 
 /**
+ * The filter arguments of a spell command: the `req`/`count` prefix removed,
+ * quotes honoured, and global flags (`--title "…"`) lifted out.
+ *
+ * `parseReqCommand` rejects anything it does not recognise, so every caller
+ * that feeds it a stored command line goes through here — handing it the raw
+ * whitespace split made `--title` an unknown flag and its value a stray word.
+ *
+ * @throws if a global flag is malformed (e.g. `--title` without a value)
+ */
+export function spellCommandArgs(command: string): string[] {
+  const tokens = tokenizeCommand(
+    command.replace(/^\s*(req|count)(\s+|$)/i, "").trim(),
+  );
+  return extractGlobalFlagsFromTokens(tokens).remainingTokens;
+}
+
+/**
+ * Quote one reconstructed argument so it survives re-tokenization.
+ *
+ * A spell is cast by parsing the command this file reconstructs from its tags.
+ * A tag value with a space in it used to come back as two tokens, the second
+ * of which the parser dropped; now that the parser rejects stray words, it has
+ * to be emitted as the single argument it is.
+ */
+function quoteArg(value: string, always = false): string {
+  if (!always && !/[\s"'\\|&;<>()#]/.test(value)) return value;
+  return `"${value.replace(/(["\\])/g, "\\$1")}"`;
+}
+
+/**
  * Detect command type from a command string
  * Returns "REQ" or "COUNT" based on the command prefix
  */
@@ -82,11 +113,7 @@ export function encodeSpell(options: CreateSpellOptions): EncodedSpell {
   const cmdType = detectCommandType(command);
 
   // Parse the command to extract filter components
-  // Remove "req" or "count" prefix if present and tokenize
-  const commandWithoutPrefix = command
-    .replace(/^\s*(req|count)\s+/i, "")
-    .trim();
-  const tokens = tokenizeCommand(commandWithoutPrefix);
+  const tokens = spellCommandArgs(command);
 
   // Validate we have tokens to parse
   if (tokens.length === 0) {
@@ -384,7 +411,7 @@ export function reconstructCommand(
 
   // Authors
   if (filter.authors && filter.authors.length > 0) {
-    parts.push(`-a ${filter.authors.join(",")}`);
+    parts.push(`-a ${quoteArg(filter.authors.join(","))}`);
   }
 
   // Limit
@@ -394,33 +421,33 @@ export function reconstructCommand(
 
   // IDs (use -e flag, though semantics differ slightly)
   if (filter.ids && filter.ids.length > 0) {
-    parts.push(`-e ${filter.ids.join(",")}`);
+    parts.push(`-e ${quoteArg(filter.ids.join(","))}`);
   }
 
   // Tag filters
   if (filter["#e"] && filter["#e"].length > 0) {
-    parts.push(`-e ${filter["#e"].join(",")}`);
+    parts.push(`-e ${quoteArg(filter["#e"].join(","))}`);
   }
 
   if (filter["#p"] && filter["#p"].length > 0) {
-    parts.push(`-p ${filter["#p"].join(",")}`);
+    parts.push(`-p ${quoteArg(filter["#p"].join(","))}`);
   }
 
   if (filter["#P"] && filter["#P"].length > 0) {
-    parts.push(`-P ${filter["#P"].join(",")}`);
+    parts.push(`-P ${quoteArg(filter["#P"].join(","))}`);
   }
 
   if (filter["#t"] && filter["#t"].length > 0) {
-    parts.push(`-t ${filter["#t"].join(",")}`);
+    parts.push(`-t ${quoteArg(filter["#t"].join(","))}`);
   }
 
   if (filter["#d"] && filter["#d"].length > 0) {
-    parts.push(`-d ${filter["#d"].join(",")}`);
+    parts.push(`-d ${quoteArg(filter["#d"].join(","))}`);
   }
 
   if (filter["#a"] && filter["#a"].length > 0) {
     // Note: #a filters came from naddr, but we reconstruct as comma-separated
-    parts.push(`-e ${filter["#a"].join(",")}`);
+    parts.push(`-e ${quoteArg(filter["#a"].join(","))}`);
   }
 
   // Generic single-letter tags
@@ -429,23 +456,23 @@ export function reconstructCommand(
       const letter = key[1];
       // Skip already handled tags
       if (!["e", "p", "P", "t", "d", "a"].includes(letter)) {
-        parts.push(`-T ${letter} ${(value as string[]).join(",")}`);
+        parts.push(`-T ${letter} ${quoteArg((value as string[]).join(","))}`);
       }
     }
   }
 
   // Time bounds (preserve relative format if available)
   if (since) {
-    parts.push(`--since ${since}`);
+    parts.push(`--since ${quoteArg(since)}`);
   }
 
   if (until) {
-    parts.push(`--until ${until}`);
+    parts.push(`--until ${quoteArg(until)}`);
   }
 
   // Search
   if (filter.search) {
-    parts.push(`--search "${filter.search}"`);
+    parts.push(`--search ${quoteArg(filter.search, true)}`);
   }
 
   // Relays

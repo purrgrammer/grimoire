@@ -6,7 +6,7 @@ import { parseOpenCommand } from "@/lib/open-parser";
 import { parseAppCommand } from "@/lib/napplet-parser";
 import { parseProfileCommand } from "@/lib/profile-parser";
 import { parseRelayCommand } from "@/lib/relay-parser";
-import { resolveNip05Batch, resolveDomainDirectoryBatch } from "@/lib/nip05";
+import { resolveFilterIdentities } from "@/lib/resolve-filter-identities";
 import { parseCallCommand, resolveStoredCommunity } from "@/lib/concord-parser";
 import { parseChatCommand } from "@/lib/chat-parser";
 import { parseBlossomCommand } from "@/lib/blossom-parser";
@@ -161,7 +161,7 @@ export const manPages: Record<string, ManPageEntry> = {
     section: "1",
     synopsis: "req [options] [relay...]",
     description:
-      "Query Nostr relays using filters. Constructs and executes Nostr REQ messages to fetch events matching specified criteria. Supports filtering by kind, author, tags, time ranges, and content search. Use $me and $contacts aliases for queries based on your active account.",
+      "Query Nostr relays using filters. Constructs and executes Nostr REQ messages to fetch events matching specified criteria. Supports filtering by kind, author, tags, time ranges, and content search. Use $me and $contacts aliases for queries based on your active account. Arguments are checked strictly: an unknown flag, a missing or malformed value, a stray word, or a NIP-05 identifier that does not resolve is reported as an error and nothing is queried. Closing the window closes its subscriptions; --close-on-eose ends them as soon as stored events have arrived.",
     options: [
       {
         flag: "-k, --kind <number>",
@@ -210,7 +210,7 @@ export const manPages: Record<string, ManPageEntry> = {
       {
         flag: "-T, --tag <letter> <value>",
         description:
-          "Filter by any single-letter tag (#<letter>). Supports comma-separated values: --tag a val1,val2. Works with any tag (a, r, g, L, etc.)",
+          "Filter by any single-letter tag (#<letter>). Supports comma-separated values: --tag a val1,val2. Works with any tag (a, r, g, L, etc.). The name must be one letter: relays only index single-letter tags (NIP-01), so a longer name such as 'client' is an error rather than a filter that matches nothing.",
       },
       {
         flag: "--since <time>",
@@ -293,93 +293,9 @@ export const manPages: Record<string, ManPageEntry> = {
         parsed.filter.limit = 50;
       }
 
-      // Resolve NIP-05 identifiers if present
-      const allNip05 = [
-        ...(parsed.nip05Authors || []),
-        ...(parsed.nip05PTags || []),
-        ...(parsed.nip05PTagsUppercase || []),
-      ];
-
-      if (allNip05.length > 0) {
-        const resolved = await resolveNip05Batch(allNip05);
-
-        // Add resolved authors to filter
-        if (parsed.nip05Authors) {
-          for (const nip05 of parsed.nip05Authors) {
-            const pubkey = resolved.get(nip05);
-            if (pubkey) {
-              if (!parsed.filter.authors) parsed.filter.authors = [];
-              parsed.filter.authors.push(pubkey);
-            }
-          }
-        }
-
-        // Add resolved #p tags to filter
-        if (parsed.nip05PTags) {
-          for (const nip05 of parsed.nip05PTags) {
-            const pubkey = resolved.get(nip05);
-            if (pubkey) {
-              if (!parsed.filter["#p"]) parsed.filter["#p"] = [];
-              parsed.filter["#p"].push(pubkey);
-            }
-          }
-        }
-
-        // Add resolved #P tags to filter
-        if (parsed.nip05PTagsUppercase) {
-          for (const nip05 of parsed.nip05PTagsUppercase) {
-            const pubkey = resolved.get(nip05);
-            if (pubkey) {
-              if (!parsed.filter["#P"]) parsed.filter["#P"] = [];
-              parsed.filter["#P"].push(pubkey);
-            }
-          }
-        }
-      }
-
-      // Resolve domain directories if present
-      const allDomains = [
-        ...(parsed.domainAuthors || []),
-        ...(parsed.domainPTags || []),
-        ...(parsed.domainPTagsUppercase || []),
-      ];
-
-      if (allDomains.length > 0) {
-        const resolved = await resolveDomainDirectoryBatch(allDomains);
-
-        // Add resolved authors to filter
-        if (parsed.domainAuthors) {
-          for (const domain of parsed.domainAuthors) {
-            const pubkeys = resolved.get(domain);
-            if (pubkeys) {
-              if (!parsed.filter.authors) parsed.filter.authors = [];
-              parsed.filter.authors.push(...pubkeys);
-            }
-          }
-        }
-
-        // Add resolved #p tags to filter
-        if (parsed.domainPTags) {
-          for (const domain of parsed.domainPTags) {
-            const pubkeys = resolved.get(domain);
-            if (pubkeys) {
-              if (!parsed.filter["#p"]) parsed.filter["#p"] = [];
-              parsed.filter["#p"].push(...pubkeys);
-            }
-          }
-        }
-
-        // Add resolved #P tags to filter
-        if (parsed.domainPTagsUppercase) {
-          for (const domain of parsed.domainPTagsUppercase) {
-            const pubkeys = resolved.get(domain);
-            if (pubkeys) {
-              if (!parsed.filter["#P"]) parsed.filter["#P"] = [];
-              parsed.filter["#P"].push(...pubkeys);
-            }
-          }
-        }
-      }
+      // NIP-05 and @domain identifiers resolve over the network. One that
+      // fails throws here rather than leaving its constraint out of the filter.
+      await resolveFilterIdentities(parsed);
 
       return parsed;
     },
@@ -465,87 +381,7 @@ export const manPages: Record<string, ManPageEntry> = {
     argParser: async (args: string[]) => {
       const parsed = parseCountCommand(args);
 
-      // Resolve NIP-05 identifiers if present
-      const allNip05 = [
-        ...(parsed.nip05Authors || []),
-        ...(parsed.nip05PTags || []),
-        ...(parsed.nip05PTagsUppercase || []),
-      ];
-
-      if (allNip05.length > 0) {
-        const resolved = await resolveNip05Batch(allNip05);
-
-        if (parsed.nip05Authors) {
-          for (const nip05 of parsed.nip05Authors) {
-            const pubkey = resolved.get(nip05);
-            if (pubkey) {
-              if (!parsed.filter.authors) parsed.filter.authors = [];
-              parsed.filter.authors.push(pubkey);
-            }
-          }
-        }
-
-        if (parsed.nip05PTags) {
-          for (const nip05 of parsed.nip05PTags) {
-            const pubkey = resolved.get(nip05);
-            if (pubkey) {
-              if (!parsed.filter["#p"]) parsed.filter["#p"] = [];
-              parsed.filter["#p"].push(pubkey);
-            }
-          }
-        }
-
-        if (parsed.nip05PTagsUppercase) {
-          for (const nip05 of parsed.nip05PTagsUppercase) {
-            const pubkey = resolved.get(nip05);
-            if (pubkey) {
-              if (!parsed.filter["#P"]) parsed.filter["#P"] = [];
-              parsed.filter["#P"].push(pubkey);
-            }
-          }
-        }
-      }
-
-      // Resolve domain directories if present
-      const allDomains = [
-        ...(parsed.domainAuthors || []),
-        ...(parsed.domainPTags || []),
-        ...(parsed.domainPTagsUppercase || []),
-      ];
-
-      if (allDomains.length > 0) {
-        const resolved = await resolveDomainDirectoryBatch(allDomains);
-
-        if (parsed.domainAuthors) {
-          for (const domain of parsed.domainAuthors) {
-            const pubkeys = resolved.get(domain);
-            if (pubkeys) {
-              if (!parsed.filter.authors) parsed.filter.authors = [];
-              parsed.filter.authors.push(...pubkeys);
-            }
-          }
-        }
-
-        if (parsed.domainPTags) {
-          for (const domain of parsed.domainPTags) {
-            const pubkeys = resolved.get(domain);
-            if (pubkeys) {
-              if (!parsed.filter["#p"]) parsed.filter["#p"] = [];
-              parsed.filter["#p"].push(...pubkeys);
-            }
-          }
-        }
-
-        if (parsed.domainPTagsUppercase) {
-          for (const domain of parsed.domainPTagsUppercase) {
-            const pubkeys = resolved.get(domain);
-            if (pubkeys) {
-              if (!parsed.filter["#P"]) parsed.filter["#P"] = [];
-              parsed.filter["#P"].push(...pubkeys);
-            }
-          }
-        }
-      }
+      await resolveFilterIdentities(parsed);
 
       return parsed;
     },
