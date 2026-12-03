@@ -15,6 +15,8 @@ import {
 import { useRelayState } from "./useRelayState";
 import type { ReqRelayState, ReqOverallState } from "@/types/req-state";
 import { deriveOverallState } from "@/lib/req-state-machine";
+import { LIVE_RECONNECT } from "@/lib/relay-reconnect";
+import { createResumeCursor } from "@/lib/resume-cursor";
 
 /** Maximum events kept in memory during streaming before eviction */
 const MAX_STREAMING_EVENTS = 2000;
@@ -326,9 +328,16 @@ export function useReqTimelineEnhanced(
         ? relayFilters.map((f) => ({ ...f, limit: limit || f.limit }))
         : filtersWithLimit;
 
+      // A REQ re-issued after a reconnect asks this relay only for what came
+      // after the events it already delivered, instead of replaying `limit`
+      // stored events into a window that has them.
+      const cursor = createResumeCursor(filtersForRelay);
+
       return relay
-        .subscription(filtersForRelay, {
-          reconnect: 5,
+        .subscription(cursor.filters, {
+          // Not a number: `reconnect: 5` gave up for good after ~13s offline
+          // and left the window claiming LIVE with a dead subscription.
+          reconnect: LIVE_RECONNECT,
           // Not `true`: applesauce turns that into repeat({ delay: of(null) }),
           // which hammers a relay that closes the subscription after EOSE.
           resubscribe: { delay: RESUBSCRIBE_DELAY_MS },
@@ -337,6 +346,7 @@ export function useReqTimelineEnhanced(
           (response) => {
             // Response can be an event or 'EOSE' string
             if (typeof response === "string" && response === "EOSE") {
+              cursor.eose();
               // Mark THIS specific relay as having received EOSE
               setRelayStates((prev) => {
                 const state = prev.get(url);
@@ -371,6 +381,7 @@ export function useReqTimelineEnhanced(
             } else if (isNostrEvent(response)) {
               // Event received - store and track per relay
               const event = response as NostrEvent & { _relay?: string };
+              cursor.seen(event);
 
               // This hook renders the relay's own copy, not what the store
               // retained, so the store refusing a forged event (add() returns

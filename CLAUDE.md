@@ -207,6 +207,24 @@ before it.
 Never hand-roll "collect events until EOSE, with a timeout" again — that's what
 `requestEvents()` is for.
 
+**A connected relay is not a live relay.** After sleep or a network change the
+peer is gone but no close frame arrives: the socket reports OPEN, the REQ window
+says LIVE, and nothing arrives again (#28). `src/services/relay-resume.ts` sits
+under the singleton pool's `Relay`s: it probes quiet connections, aborts
+half-open ones, reports a relay-initiated clean close as a drop (rxjs otherwise
+*completes* every REQ on it, for good), and redials on wake signals
+(`src/lib/wake-signal.ts` — `online`, visibility, page resume, clock jump, the
+Capacitor `resume` event). Don't add a second reconnect mechanism on top.
+
+- A live REQ passes `reconnect: LIVE_RECONNECT` (`src/lib/relay-reconnect.ts`),
+  never a number: `reconnect: 5` is `retry({ count: 5 })` with no delay or
+  reset, spent for good after ~13s offline.
+- A re-issued REQ should resume, not replay: `createResumeCursor()`
+  (`src/lib/resume-cursor.ts`) moves `since` to what that relay delivered.
+  `streamWithEose` and `useReqTimelineEnhanced` do this already.
+- Never derive a `since` cursor for gift wraps (1059/21059): NIP-59 backdates
+  `created_at`.
+
 **A silent relay is not a finished relay.** One that answers `auth-required`
 without sending a NIP-42 `AUTH` frame emits no EVENT, EOSE, CLOSED or ERROR at
 all — it blocks. Don't treat absence of messages as completion.
