@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { Loader2, BookHeart, Link as LinkIcon, X, Check } from "lucide-react";
 import { Button } from "../ui/button";
 import { WorkspaceView } from "../WorkspaceView";
+import { formatPublishedAt } from "@/lib/published-at";
 
 export default function SpellbookPage() {
   const {
@@ -198,25 +199,6 @@ export default function SpellbookPage() {
     toast.success("Link copied to clipboard");
   };
 
-  const formatTimestamp = (timestamp: number) => {
-    const date = new Date(timestamp * 1000);
-    const now = Date.now();
-    const diff = now - date.getTime();
-    if (diff < 24 * 60 * 60 * 1000) {
-      const hours = Math.floor(diff / (60 * 60 * 1000));
-      if (hours === 0) {
-        const minutes = Math.floor(diff / (60 * 1000));
-        return minutes === 0 ? "just now" : `${minutes}m ago`;
-      }
-      return `${hours}h ago`;
-    }
-    return date.toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    });
-  };
-
   return (
     <div className="flex flex-col h-full relative">
       {/* Banner Layer */}
@@ -233,7 +215,7 @@ export default function SpellbookPage() {
                 <span className="text-xs text-accent-foreground/70 flex items-center gap-2">
                   {authorProfile?.name || resolvedPubkey?.slice(0, 8)}
                   <span className="text-accent-foreground/50">•</span>
-                  {formatTimestamp(spellbookEvent.created_at)}
+                  {formatPublishedAt(spellbookEvent.created_at)}
                 </span>
               )}
             </div>

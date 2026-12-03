@@ -257,8 +257,8 @@ export default tseslint.config(
       "react-hooks/refs": "error",
       "react-hooks/static-components": "error",
       "react-hooks/use-memo": "error",
-      "react-hooks/purity": "warn",
-      "react-hooks/immutability": "warn",
+      "react-hooks/purity": "error",
+      "react-hooks/immutability": "error",
     },
   },
   {
