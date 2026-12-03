@@ -8,8 +8,9 @@
 import { saveBlob } from "./native/files";
 import { GrimoireState } from "@/types/app";
 import { toast } from "sonner";
+import { readLayoutOrRebuild } from "./layout-tree";
 
-export const CURRENT_VERSION = 10;
+export const CURRENT_VERSION = 11;
 
 /**
  * Migration function type
@@ -113,6 +114,30 @@ const migrations: Record<number, MigrationFn> = {
     return {
       ...rest,
       __version: 10,
+    };
+  },
+  // Migration from v10 to v11 - workspace layouts move from react-mosaic v6's
+  // binary tree to v7's n-ary one (issue #274). Lossless: each binary split
+  // becomes a two-child split with the same percentage, so serializing it
+  // back for a spellbook (toWireLayout) gives the original tree. A layout
+  // that cannot be read is rebuilt from the workspace's windows rather than
+  // failing the migration, which would reset the whole state.
+  10: (state: any) => {
+    const workspaces: Record<string, any> = {};
+    for (const [id, workspace] of Object.entries(state.workspaces || {})) {
+      const ws = workspace as any;
+      workspaces[id] = {
+        ...ws,
+        layout: readLayoutOrRebuild(
+          ws?.layout,
+          Array.isArray(ws?.windowIds) ? ws.windowIds : [],
+        ),
+      };
+    }
+    return {
+      ...state,
+      __version: 11,
+      workspaces,
     };
   },
 };

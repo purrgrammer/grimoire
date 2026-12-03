@@ -1,5 +1,5 @@
-import type { MosaicNode } from "react-mosaic-component";
 import type { LayoutConfig } from "@/types/app";
+import { makeBinarySplit, type LayoutNode } from "./layout-tree";
 
 /**
  * Statistics about the layout tree structure
@@ -31,9 +31,7 @@ export interface LeafInfo {
  * Analyzes the layout tree and returns statistics
  * Used by smart direction algorithm to balance splits
  */
-export function analyzeLayoutStats(
-  node: MosaicNode<string> | null,
-): LayoutStats {
+export function analyzeLayoutStats(node: LayoutNode | null): LayoutStats {
   if (node === null) {
     return { rowSplits: 0, columnSplits: 0, depth: 0, windowCount: 0 };
   }
@@ -43,21 +41,29 @@ export function analyzeLayoutStats(
     return { rowSplits: 0, columnSplits: 0, depth: 0, windowCount: 1 };
   }
 
-  // Branch node - recursively analyze children
-  const firstStats = analyzeLayoutStats(node.first);
-  const secondStats = analyzeLayoutStats(node.second);
+  // Tab group - its tabs share one pane
+  if (node.type === "tabs") {
+    return {
+      rowSplits: 0,
+      columnSplits: 0,
+      depth: 0,
+      windowCount: node.tabs.length,
+    };
+  }
+
+  // Split - recursively analyze children. An n-way split counts as n-1
+  // splits, the number of binary splits it stands for.
+  const childStats = node.children.map(analyzeLayoutStats);
+  const sum = (key: "rowSplits" | "columnSplits" | "windowCount") =>
+    childStats.reduce((acc, s) => acc + s[key], 0);
+  const ownSplits = Math.max(node.children.length - 1, 0);
 
   return {
-    rowSplits:
-      firstStats.rowSplits +
-      secondStats.rowSplits +
-      (node.direction === "row" ? 1 : 0),
+    rowSplits: sum("rowSplits") + (node.direction === "row" ? ownSplits : 0),
     columnSplits:
-      firstStats.columnSplits +
-      secondStats.columnSplits +
-      (node.direction === "column" ? 1 : 0),
-    depth: Math.max(firstStats.depth, secondStats.depth) + 1,
-    windowCount: firstStats.windowCount + secondStats.windowCount,
+      sum("columnSplits") + (node.direction === "column" ? ownSplits : 0),
+    depth: Math.max(0, ...childStats.map((s) => s.depth)) + 1,
+    windowCount: sum("windowCount"),
   };
 }
 
@@ -65,7 +71,7 @@ export function analyzeLayoutStats(
  * Finds all leaf nodes in the tree with their depth and parent direction
  */
 export function findAllLeaves(
-  node: MosaicNode<string> | null,
+  node: LayoutNode | null,
   depth: number = 0,
   parentDirection: "row" | "column" | null = null,
 ): LeafInfo[] {
@@ -78,11 +84,15 @@ export function findAllLeaves(
     return [{ leafId: node, depth, parentDirection }];
   }
 
-  // Branch node - recursively find leaves in children
-  const leftLeaves = findAllLeaves(node.first, depth + 1, node.direction);
-  const rightLeaves = findAllLeaves(node.second, depth + 1, node.direction);
+  // Tab group - every tab sits in the same pane
+  if (node.type === "tabs") {
+    return node.tabs.map((leafId) => ({ leafId, depth, parentDirection }));
+  }
 
-  return [...leftLeaves, ...rightLeaves];
+  // Split - recursively find leaves in children
+  return node.children.flatMap((child) =>
+    findAllLeaves(child, depth + 1, node.direction),
+  );
 }
 
 /**
@@ -90,9 +100,7 @@ export function findAllLeaves(
  * Accurate for balanced splits (default 50%), may be suboptimal for very unbalanced splits
  * If multiple leaves at same depth, returns first one encountered (deterministic)
  */
-export function findShallowstLeaf(
-  node: MosaicNode<string> | null,
-): LeafInfo | null {
+export function findShallowstLeaf(node: LayoutNode | null): LeafInfo | null {
   const leaves = findAllLeaves(node);
 
   if (leaves.length === 0) return null;
@@ -116,13 +124,13 @@ export function findShallowstLeaf(
  * @returns New tree with split at target leaf, or original tree if leaf not found
  */
 export function replaceLeafWithSplit(
-  node: MosaicNode<string> | null,
+  node: LayoutNode | null,
   targetLeafId: string,
   newWindowId: string,
   direction: "row" | "column",
   splitPercentage: number,
   position: "first" | "second" = "second",
-): MosaicNode<string> | null {
+): LayoutNode | null {
   if (node === null) return null;
 
   // Leaf node - check if this is our target
@@ -134,42 +142,30 @@ export function replaceLeafWithSplit(
           ? [newWindowId, targetLeafId] // New window first
           : [targetLeafId, newWindowId]; // New window second (default)
 
-      return {
-        direction,
-        first,
-        second,
-        splitPercentage,
-      };
+      return makeBinarySplit(direction, first, second, splitPercentage);
     }
+
     // Not our target, return unchanged
     return node;
   }
 
-  // Branch node - recursively check children
-  const newFirst = replaceLeafWithSplit(
-    node.first,
-    targetLeafId,
-    newWindowId,
-    direction,
-    splitPercentage,
-    position,
-  );
-  const newSecond = replaceLeafWithSplit(
-    node.second,
-    targetLeafId,
-    newWindowId,
-    direction,
-    splitPercentage,
-    position,
-  );
+  // A tab group is one pane; the window is not split out of it
+  if (node.type === "tabs") return node;
 
-  // Return new branch with potentially updated children
-  return {
-    direction: node.direction,
-    first: newFirst!,
-    second: newSecond!,
-    splitPercentage: node.splitPercentage,
-  };
+  // Split - recursively check children
+  const children = node.children.map((child) =>
+    replaceLeafWithSplit(
+      child,
+      targetLeafId,
+      newWindowId,
+      direction,
+      splitPercentage,
+      position,
+    )!,
+  );
+  return children.every((c, i) => c === node.children[i])
+    ? node
+    : { ...node, children };
 }
 
 /**
@@ -206,10 +202,10 @@ export function calculateBalancedDirection(
  * @returns The new layout tree with the window inserted
  */
 export function insertWindow(
-  currentLayout: MosaicNode<string> | null,
+  currentLayout: LayoutNode | null,
   newWindowId: string,
   config: LayoutConfig,
-): MosaicNode<string> {
+): LayoutNode {
   // First window - just return the window ID as leaf node
   if (currentLayout === null) {
     return newWindowId;
@@ -223,12 +219,12 @@ export function insertWindow(
     if (!leafInfo) {
       // Shouldn't happen, but fallback to simple root insertion
       console.warn("[Layout] No leaf found, falling back to root insertion");
-      return {
-        direction: "row",
-        first: currentLayout,
-        second: newWindowId,
-        splitPercentage: config.splitPercentage,
-      };
+      return makeBinarySplit(
+        "row",
+        currentLayout,
+        newWindowId,
+        config.splitPercentage,
+      );
     }
 
     // Determine split direction by rotating parent's direction
@@ -244,7 +240,17 @@ export function insertWindow(
       config.insertionPosition,
     );
 
-    return newLayout || newWindowId; // Fallback if replacement failed
+    // Unchanged means the leaf sits in a tab group, which is never split:
+    // wrap the root instead so the window is not lost.
+    if (newLayout === currentLayout || newLayout === null) {
+      return makeBinarySplit(
+        direction,
+        currentLayout,
+        newWindowId,
+        config.splitPercentage,
+      );
+    }
+    return newLayout;
   }
 
   // Row/Column modes: Simple root-level wrapping (old behavior)
@@ -262,10 +268,10 @@ export function insertWindow(
       : [currentLayout, newWindowId]; // New window on right/bottom (default)
 
   // Create split node with new window
-  return {
+  return makeBinarySplit(
     direction,
-    first: firstNode,
-    second: secondNode,
-    splitPercentage: config.splitPercentage,
-  };
+    firstNode,
+    secondNode,
+    config.splitPercentage,
+  );
 }

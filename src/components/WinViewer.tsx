@@ -1,8 +1,8 @@
 import { useGrimoire } from "@/core/state";
-import { MosaicNode } from "react-mosaic-component";
+import { splitShares, type LayoutNode } from "@/lib/layout-tree";
 
 function renderTree(
-  node: MosaicNode<string> | null,
+  node: LayoutNode | null,
   windows: Record<string, any>,
   prefix: string = "",
   isLast: boolean = true,
@@ -24,22 +24,39 @@ function renderTree(
   const connector = isLast ? "└─" : "├─";
   const continuer = isLast ? "  " : "│ ";
 
+  if (node.type === "tabs") {
+    lines.push(`${prefix}${connector} ▤ tabs (active ${node.activeTabIndex})`);
+    node.tabs.forEach((tab, i) => {
+      lines.push(
+        ...renderTree(
+          tab,
+          windows,
+          prefix + continuer,
+          i === node.tabs.length - 1,
+        ),
+      );
+    });
+    return lines;
+  }
+
+  const shares = splitShares(node)
+    .map((p) => `${Math.round(p * 10) / 10}%`)
+    .join(" / ");
   lines.push(
-    `${prefix}${connector} ${node.direction === "row" ? "⇆ row" : "⇅ column"} (${node.splitPercentage || 50}%)`,
+    `${prefix}${connector} ${node.direction === "row" ? "⇆ row" : "⇅ column"} (${shares})`,
   );
 
-  // Render first child
-  const firstLines = renderTree(node.first, windows, prefix + continuer, false);
-  lines.push(...firstLines);
-
-  // Render second child
-  const secondLines = renderTree(
-    node.second,
-    windows,
-    prefix + continuer,
-    true,
-  );
-  lines.push(...secondLines);
+  // Render children
+  node.children.forEach((child, i) => {
+    lines.push(
+      ...renderTree(
+        child,
+        windows,
+        prefix + continuer,
+        i === node.children.length - 1,
+      ),
+    );
+  });
 
   return lines;
 }

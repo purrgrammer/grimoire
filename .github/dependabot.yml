@@ -50,9 +50,10 @@ updates:
           - "@types/*"
         update-types: ["minor", "patch"]
     ignore:
-      # Blocked or deliberately deferred. Reasons and blockers: #274, #275, #276.
-      - dependency-name: react-mosaic-component
-        update-types: ["version-update:semver-major"]
+      # Blocked or deliberately deferred. Reasons and blockers: #275, #276.
+      # react-mosaic-component is no longer ignored (moved to 7.x in #274), but
+      # its layout tree is a wire format inside published spellbooks: review
+      # any future major against src/lib/layout-tree.ts before merging.
       - dependency-name: blossom-client-sdk
         update-types: ["version-update:semver-major"]
       - dependency-name: typescript

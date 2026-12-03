@@ -7,7 +7,11 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createStore } from "jotai";
-import type { MosaicNode } from "react-mosaic-component";
+import {
+  makeBinarySplit,
+  type LayoutNode,
+  type LayoutSplit,
+} from "@/lib/layout-tree";
 import {
   grimoireStateAtom,
   openPersistedWindow,
@@ -18,12 +22,7 @@ import * as Logic from "./logic";
 import { CURRENT_VERSION } from "@/lib/migrations";
 import type { GrimoireState, WindowInstance } from "@/types/app";
 
-const LAYOUT: MosaicNode<string> = {
-  direction: "column",
-  first: "w-a",
-  second: "w-b",
-  splitPercentage: 30,
-};
+const LAYOUT: LayoutNode = makeBinarySplit("column", "w-a", "w-b", 30);
 
 const seeded = (): GrimoireState => ({
   __version: CURRENT_VERSION,
@@ -121,13 +120,8 @@ describe("openWindowAtom from a preview route (active-workspace placement)", () 
     expect(state.windows["w-a"]).toEqual(seeded().windows["w-a"]);
     expect(state.windows["w-b"]).toEqual(seeded().windows["w-b"]);
     // Row insertion keeps the old tree as an untouched subtree.
-    const layout = workspace().layout as Exclude<
-      MosaicNode<string>,
-      string | null
-    >;
-    expect((layout.first as Exclude<MosaicNode<string>, string>).first).toEqual(
-      LAYOUT,
-    );
+    const layout = workspace().layout as LayoutSplit;
+    expect((layout.children[0] as LayoutSplit).children[0]).toEqual(LAYOUT);
   });
 
   it("writes through to localStorage, where the dashboard reads it", () => {
