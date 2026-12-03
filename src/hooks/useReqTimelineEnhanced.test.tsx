@@ -151,6 +151,37 @@ describe("useReqTimelineEnhanced relay-set changes", () => {
 
     await waitFor(() => expect(a.reqCount()).toBe(2));
   });
+
+  it("restarts overallState.queryStartedAt when the query changes", async () => {
+    // It used to be read from a ref inside a memo that did not list it, and
+    // stayed fresh only because a re-issued REQ also changes relay state and
+    // so recomputes the memo. It is state now; this pins the outcome.
+    const a = await relay({ kind: "normal" });
+    const eventStore = new EventStore();
+
+    const { result, rerender } = renderHook(
+      ({ kinds }: { kinds: number[] }) =>
+        useReqTimelineEnhanced("test-req-started", { kinds }, [a.url], {
+          stream: true,
+        }),
+      { initialProps: { kinds: [1] }, wrapper: wrapper(eventStore) },
+    );
+
+    await waitFor(() => expect(result.current.eoseReceived).toBe(true));
+    const firstStart = result.current.overallState.queryStartedAt;
+
+    await new Promise((res) => setTimeout(res, 20));
+    await act(async () => {
+      rerender({ kinds: [7] });
+      await new Promise((res) => setTimeout(res, 300));
+    });
+
+    await waitFor(() => expect(a.reqCount()).toBe(2));
+    expect(result.current.overallState.queryStartedAt).toBeGreaterThan(
+      firstStart,
+    );
+  });
+
   it("stays EOSE'd when the relay set only SHRINKS", async () => {
     // The regression this guards, and the feature itself triggers it: blocking
     // a relay shrinks `activeRelays` in every mounted hook. The effect re-runs,
