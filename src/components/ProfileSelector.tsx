@@ -50,7 +50,9 @@ export function ProfileSelector({
 }: ProfileSelectorProps) {
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState("");
-  const [results, setResults] = React.useState<Profile[]>([]);
+  const [found, setFound] = React.useState<Profile[]>([]);
+  // An empty search shows nothing, whatever the last query found.
+  const results = search ? found : [];
   const { state } = useGrimoire();
 
   const accountPubkey = state.activeAccount?.pubkey;
@@ -72,10 +74,9 @@ export function ProfileSelector({
 
   // Search profiles when search changes
   React.useEffect(() => {
-    if (!search || search.length < 1) {
-      setResults([]);
-      return;
-    }
+    if (!search) return;
+    // A slower, older query must not overwrite a newer one's results.
+    let cancelled = false;
 
     const lowerSearch = search.toLowerCase();
 
@@ -134,8 +135,11 @@ export function ProfileSelector({
 
           return 0;
         });
-        setResults(sorted);
+        if (!cancelled) setFound(sorted);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [search, contacts]);
 
   const handleSelect = (value: string) => {

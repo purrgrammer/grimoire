@@ -58,7 +58,15 @@ export function useProfile(
   pubkey?: string,
   relayHints?: string[],
 ): ProfileWithEmojis | undefined {
-  const [profile, setProfile] = useState<ProfileWithEmojis | undefined>();
+  // Stored against the pubkey it describes: a component reused for another
+  // pubkey must not show the previous person's profile while the new one
+  // loads. `fromNetwork` keeps a slow IndexedDB read from overwriting a
+  // fresher relay answer that landed first.
+  const [loaded, setLoaded] = useState<{
+    pubkey: string;
+    profile: ProfileWithEmojis;
+    fromNetwork: boolean;
+  } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   // Stabilize relayHints so callers can pass [p.relay] without causing
@@ -66,10 +74,7 @@ export function useProfile(
   const stableRelayHints = useStableValue(relayHints);
 
   useEffect(() => {
-    if (!pubkey) {
-      setProfile(undefined);
-      return;
-    }
+    if (!pubkey) return;
 
     // Abort any in-flight requests from previous effect runs
     abortControllerRef.current?.abort();
@@ -80,7 +85,12 @@ export function useProfile(
     db.profiles.get(pubkey).then((cachedProfile) => {
       if (controller.signal.aborted) return;
       if (cachedProfile) {
-        setProfile(sanitizeCachedProfile(cachedProfile));
+        const profile = sanitizeCachedProfile(cachedProfile);
+        setLoaded((prev) =>
+          prev?.pubkey === pubkey && prev.fromNetwork
+            ? prev
+            : { pubkey, profile, fromNetwork: false },
+        );
       }
     });
 
@@ -110,7 +120,7 @@ export function useProfile(
           getEmojiTags(fetchedEvent),
         );
 
-        setProfile(withEmojis);
+        setLoaded({ pubkey, profile: withEmojis, fromNetwork: true });
 
         // Save to IndexedDB after state update to avoid blocking UI
         try {
@@ -136,5 +146,5 @@ export function useProfile(
     };
   }, [pubkey, stableRelayHints]);
 
-  return profile;
+  return pubkey && loaded?.pubkey === pubkey ? loaded.profile : undefined;
 }

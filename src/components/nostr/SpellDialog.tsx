@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -85,8 +85,22 @@ export function SpellDialog({
     useState<PublishingState>("idle");
   const [errorMessage, setErrorMessage] = useState<string>("");
 
-  // Initialize form from existing spell in edit mode
-  useEffect(() => {
+  // Initialize form from existing spell in edit mode, or reset it in create
+  // mode, whenever the dialog opens or is pointed elsewhere. Adjusted during
+  // render so the first open frame already shows the right values.
+  // null until the first render, so the form is initialized on mount too.
+  const [formFor, setFormFor] = useState<{
+    mode: typeof mode;
+    existingSpell: typeof existingSpell;
+    open: boolean;
+  } | null>(null);
+  if (
+    !formFor ||
+    formFor.mode !== mode ||
+    formFor.existingSpell !== existingSpell ||
+    formFor.open !== open
+  ) {
+    setFormFor({ mode, existingSpell, open });
     if (mode === "edit" && existingSpell) {
       setAlias("alias" in existingSpell ? existingSpell.alias || "" : "");
       setName(existingSpell.name || "");
@@ -97,7 +111,7 @@ export function SpellDialog({
       setName("");
       setDescription("");
     }
-  }, [mode, existingSpell, open]);
+  }
 
   // Form is always valid (all fields optional)
   const isFormValid = true;

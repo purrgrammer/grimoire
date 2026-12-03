@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useAsyncResult } from "./useAsyncResult";
 import type { NostrEvent } from "@/types/nostr";
 import {
   getNsiteTitle,
@@ -131,43 +131,21 @@ export function useNsiteMetadata(event: NostrEvent): {
   const tagDescription = getNsiteDescription(event);
   const gatewayUrl = getNsiteGatewayUrl(event);
 
-  const [fetched, setFetched] = useState<NsiteMetadata | null>(() => {
-    // Sync init from memory cache
-    const indexHash = getNsiteIndexHash(event);
-    return indexHash ? (memoryCache.get(indexHash) ?? null) : null;
-  });
-  const [loading, setLoading] = useState(false);
-
   const indexHash = getNsiteIndexHash(event);
-  const needsFetch = !!indexHash;
 
-  useEffect(() => {
-    if (!needsFetch || !indexHash) return;
-
-    // Already have it in memory
-    const mem = memoryCache.get(indexHash);
-    if (mem) {
-      setFetched(mem);
-      return;
-    }
-
-    const controller = new AbortController();
-    let cancelled = false;
-    setLoading(true);
-
-    (async () => {
+  // Already in memory: no fetch, no loading frame. Otherwise load it, keyed on
+  // the index hash — a component reused for another site never shows the
+  // previous site's metadata while the new one loads.
+  const mem = indexHash ? memoryCache.get(indexHash) : undefined;
+  const { value: loaded, loading } = useAsyncResult(
+    indexHash && !mem ? indexHash : null,
+    async (signal) => {
       // Check Dexie
-      const cached = await getCachedMetadata(indexHash);
-      if (cached) {
-        if (!cancelled) {
-          setFetched(cached);
-          setLoading(false);
-        }
-        return;
-      }
+      const cached = await getCachedMetadata(indexHash!);
+      if (cached) return cached;
 
       // Deduplicate in-flight fetches
-      let fetchPromise = pendingFetches.get(indexHash);
+      let fetchPromise = pendingFetches.get(indexHash!);
       if (!fetchPromise) {
         fetchPromise = (async () => {
           const eventServers = getNsiteServers(event);
@@ -178,35 +156,29 @@ export function useNsiteMetadata(event: NostrEvent): {
           if (allServers.length === 0) return null;
 
           return fetchAndParseIndexHtml(
-            indexHash,
+            indexHash!,
             allServers,
             gatewayUrl,
-            controller.signal,
+            signal,
           );
         })();
-        pendingFetches.set(indexHash, fetchPromise);
+        pendingFetches.set(indexHash!, fetchPromise);
       }
 
       try {
         const result = await fetchPromise;
-        pendingFetches.delete(indexHash);
-        if (cancelled) return;
-        if (result) {
-          await persistMetadata(indexHash, result);
-          setFetched(result);
+        pendingFetches.delete(indexHash!);
+        if (result && !signal.aborted) {
+          await persistMetadata(indexHash!, result);
         }
+        return result;
       } catch {
-        pendingFetches.delete(indexHash);
-      } finally {
-        if (!cancelled) setLoading(false);
+        pendingFetches.delete(indexHash!);
+        return null;
       }
-    })();
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [needsFetch, indexHash, event, gatewayUrl]);
+    },
+  );
+  const fetched = mem ?? loaded ?? null;
 
   if (tagTitle) {
     return {

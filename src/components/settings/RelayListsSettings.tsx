@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { use$, useEventStore } from "applesauce-react/hooks";
 import { toast } from "sonner";
 import { X, Plus, Loader2, Save, Undo2, CircleDot } from "lucide-react";
@@ -400,8 +400,10 @@ export function RelayListsSettings() {
     Record<number, string | undefined>
   >({});
 
-  // Sync drafts from EventStore events when they change
-  useEffect(() => {
+  // Sync drafts from EventStore events when they change. Adjusted during
+  // render (guarded by the synced ids, so it settles in one pass) rather than
+  // in an effect, so a new event never renders against the old draft.
+  {
     let changed = false;
     const newDrafts = { ...drafts };
     const newSyncedIds = { ...syncedEventIds };
@@ -421,7 +423,7 @@ export function RelayListsSettings() {
       setDrafts(newDrafts);
       setSyncedEventIds(newSyncedIds);
     }
-  }, [eventsMap]); // eslint-disable-line react-hooks/exhaustive-deps
+  }
 
   // Per-kind dirty check
   const dirtyKinds = useMemo(() => {

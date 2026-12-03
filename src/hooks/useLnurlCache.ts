@@ -1,7 +1,7 @@
 import db from "@/services/db";
 import { resolveLightningAddress, type LnUrlPayResponse } from "@/lib/lnurl";
 import { useLiveQuery } from "dexie-react-hooks";
-import { useEffect, useState } from "react";
+import { useAsyncResult } from "./useAsyncResult";
 
 // Cache TTL: 24 hours (LNURL configs rarely change)
 const CACHE_TTL = 24 * 60 * 60 * 1000;
@@ -17,33 +17,28 @@ const CACHE_TTL = 24 * 60 * 60 * 1000;
  * - Better UX for frequently zapped users
  */
 export function useLnurlCache(address: string | undefined) {
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
+  // Cached data from Dexie, with its freshness judged inside the query (not
+  // during render). `undefined` while the read is pending, `null` when the
+  // cache has no entry — so a fresh cache entry is never refetched just
+  // because the first read had not landed yet.
+  const lookup = useLiveQuery(async () => {
+    if (!address) return undefined;
+    const entry = await db.lnurlCache.get(address);
+    if (!entry) return null;
+    return { entry, fresh: Date.now() - entry.fetchedAt < CACHE_TTL };
+  }, [address]);
+  const cached = lookup?.entry;
 
-  // Get cached data from Dexie
-  const cached = useLiveQuery(
-    () => (address ? db.lnurlCache.get(address) : undefined),
-    [address],
-  );
-
-  useEffect(() => {
-    if (!address) return;
-
-    // Check if cache is fresh (within TTL)
-    const isFresh = cached && Date.now() - cached.fetchedAt < CACHE_TTL;
-    if (isFresh) {
-      setError(null);
-      return;
-    }
-
-    // Fetch and cache LNURL data
-    setIsLoading(true);
-    setError(null);
-
-    resolveLightningAddress(address)
-      .then((data: LnUrlPayResponse) => {
-        db.lnurlCache.put({
-          address,
+  // Fetch and cache LNURL data when the cache is known to be missing or
+  // stale. Writing the entry refreshes `lookup`, which turns the fetch off.
+  const needsFetch = lookup === null || (!!lookup && !lookup.fresh);
+  const { loading: isLoading, error } = useAsyncResult(
+    address && needsFetch ? address : null,
+    async () => {
+      try {
+        const data: LnUrlPayResponse = await resolveLightningAddress(address!);
+        await db.lnurlCache.put({
+          address: address!,
           callback: data.callback,
           minSendable: data.minSendable,
           maxSendable: data.maxSendable,
@@ -54,14 +49,12 @@ export function useLnurlCache(address: string | undefined) {
           commentAllowed: data.commentAllowed,
           fetchedAt: Date.now(),
         });
-        setIsLoading(false);
-      })
-      .catch((err) => {
+      } catch (err) {
         console.error("Failed to resolve Lightning address:", err);
-        setError(err instanceof Error ? err : new Error(String(err)));
-        setIsLoading(false);
-      });
-  }, [address, cached]);
+        throw err;
+      }
+    },
+  );
 
   return {
     data: cached,

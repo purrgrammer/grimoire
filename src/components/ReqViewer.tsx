@@ -1,4 +1,4 @@
-import { useState, memo, useCallback, useMemo, useEffect } from "react";
+import { useState, memo, useCallback, useMemo } from "react";
 import { saveBlob } from "@/lib/native/files";
 import {
   ChevronDown,
@@ -1071,23 +1071,22 @@ export default function ReqViewer({
   const [isFrozen, setIsFrozen] = useState(false);
   const { ref: virtuosoRef, onKeyDown: handleFeedKeyDown } = useFeedHomeEnd();
 
-  // Freeze timeline after EOSE in streaming mode (skip if follow mode enabled)
-  useEffect(() => {
-    // Don't freeze in follow mode - show events as they arrive
-    if (follow) return;
-
-    // Freeze after EOSE in streaming mode
+  // Freeze timeline after EOSE in streaming mode (skip if follow mode enabled).
+  // Adjusted during render rather than in an effect, so the frame that
+  // receives EOSE already renders frozen instead of committing the unfrozen
+  // list first. Both branches are guarded, so this settles in one pass.
+  if (!follow) {
     if (eoseReceived && stream && !isFrozen && events.length > 0) {
       setFreezePoint(events[0].id);
       setIsFrozen(true);
     }
 
     // Reset freeze on query change (events cleared)
-    if (events.length === 0) {
+    if (events.length === 0 && (isFrozen || freezePoint !== null)) {
       setFreezePoint(null);
       setIsFrozen(false);
     }
-  }, [follow, eoseReceived, stream, isFrozen, events]);
+  }
 
   // Follow mode shows new events without a click, so a busy filter would
   // re-render the feed for every event. Pace it: the list is refreshed at most

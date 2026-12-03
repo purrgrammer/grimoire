@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import Zoom from "react-medium-image-zoom";
 import "react-medium-image-zoom/dist/styles.css";
 import { Mic, AlertCircle, Play, RotateCw } from "lucide-react";
@@ -181,12 +181,15 @@ export function MediaEmbed({
 
   const aspectClass = getAspectRatioClass(effectiveAspectRatio);
 
-  // Reset states when URL changes
-  useEffect(() => {
+  // Reset states when URL changes (adjusted during render, so the new URL
+  // never renders with the previous one's loaded/error state)
+  const [stateUrl, setStateUrl] = useState(url);
+  if (stateUrl !== url) {
+    setStateUrl(url);
     setIsLoading(true);
     setIsLoaded(false);
     setError(false);
-  }, [url]);
+  }
 
   const handleError = () => {
     // Before giving up, see whether another Blossom server has the blob. For

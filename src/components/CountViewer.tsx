@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import {
   Loader2,
   AlertCircle,
@@ -152,52 +152,51 @@ async function countFromRelay(
 
 /**
  * Hook to perform COUNT requests to multiple relays
+ *
+ * Each run (a filter, a relay set, a refresh) is an object identity; results
+ * are stored against the run that produced them, so a late answer from a
+ * superseded run can never land in the current one.
  */
 function useCount(filter: NostrFilter, relays: string[]) {
-  const [results, setResults] = useState<Map<string, RelayCountResult>>(
-    new Map(),
+  const [nonce, setNonce] = useState(0);
+  const run = useMemo(
+    () => ({ filter, relays, nonce }),
+    [filter, relays, nonce],
   );
-  const [loading, setLoading] = useState(false);
-  const abortRef = useRef(false);
-
-  const executeCount = useCallback(async () => {
-    abortRef.current = false;
-    setLoading(true);
-
-    // Initialize all relays as loading
-    const initialResults = new Map<string, RelayCountResult>();
-    for (const url of relays) {
-      initialResults.set(url, { url, status: "loading" });
-    }
-    setResults(initialResults);
-
-    // Execute count requests in parallel
-    const promises = relays.map(async (url) => {
-      const result = await countFromRelay(url, filter);
-      if (!abortRef.current) {
-        setResults((prev) => {
-          const next = new Map(prev);
-          next.set(url, result);
-          return next;
-        });
-      }
-      return result;
-    });
-
-    await Promise.all(promises);
-    if (!abortRef.current) {
-      setLoading(false);
-    }
-  }, [filter, relays]);
+  const [settled, setSettled] = useState<{
+    run: typeof run | null;
+    results: Map<string, RelayCountResult>;
+  }>({ run: null, results: new Map() });
 
   useEffect(() => {
-    executeCount();
+    let cancelled = false;
+    for (const url of run.relays) {
+      void countFromRelay(url, run.filter).then((result) => {
+        if (cancelled) return;
+        setSettled((prev) => {
+          const next = new Map(prev.run === run ? prev.results : undefined);
+          next.set(url, result);
+          return { run, results: next };
+        });
+      });
+    }
     return () => {
-      abortRef.current = true;
+      cancelled = true;
     };
-  }, [executeCount]);
+  }, [run]);
 
-  return { results, loading, refresh: executeCount };
+  const current = settled.run === run ? settled.results : null;
+  const results = useMemo(() => {
+    const map = new Map<string, RelayCountResult>();
+    for (const url of relays) {
+      map.set(url, current?.get(url) ?? { url, status: "loading" });
+    }
+    return map;
+  }, [relays, current]);
+  const loading = (current?.size ?? 0) < new Set(relays).size;
+  const refresh = useCallback(() => setNonce((n) => n + 1), []);
+
+  return { results, loading, refresh };
 }
 
 function RelayResultRow({ result }: { result: RelayCountResult }) {

@@ -22,7 +22,12 @@ export function useIsSupporter(pubkey: string | undefined): {
     [],
   );
 
-  const [isPremium, setIsPremium] = useState(false);
+  // Stored against the pubkey it was checked for, so a slow answer for a
+  // previous pubkey can never badge this one.
+  const [premium, setPremium] = useState<{
+    pubkey: string;
+    isPremium: boolean;
+  } | null>(null);
 
   // Convert to Set for efficient lookup
   const supporters = supporterPubkeys
@@ -31,20 +36,25 @@ export function useIsSupporter(pubkey: string | undefined): {
 
   // Check premium status async
   useEffect(() => {
-    if (!pubkey || !supporters.has(pubkey)) {
-      setIsPremium(false);
-      return;
-    }
+    if (!pubkey || !supporters.has(pubkey)) return;
 
-    supportersService.isPremiumSupporter(pubkey).then(setIsPremium);
+    let cancelled = false;
+    supportersService.isPremiumSupporter(pubkey).then((isPremium) => {
+      if (!cancelled) setPremium({ pubkey, isPremium });
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [pubkey, supporters.size]); // Use supporters.size to avoid Set equality issues
 
   if (!pubkey) {
     return { isSupporter: false, isPremiumSupporter: false };
   }
 
+  const isSupporter = supporters.has(pubkey);
   return {
-    isSupporter: supporters.has(pubkey),
-    isPremiumSupporter: isPremium,
+    isSupporter,
+    isPremiumSupporter:
+      isSupporter && premium?.pubkey === pubkey && premium.isPremium,
   };
 }

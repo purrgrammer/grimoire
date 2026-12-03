@@ -13,29 +13,38 @@ import type { Channel } from "@/lib/concord/types";
 import { EMPTY_VOICE_FOLD, type VoicePresenceFold } from "@/lib/concord/voice";
 import { watchChannelVoice } from "@/services/concord-presence";
 
+const NO_COUNTS: Map<string, number> = new Map();
+
 /** Who is in this channel's call, updating as heartbeats arrive and go stale. */
 export function useChannelVoice(
   relays: readonly string[],
   channel: Channel | undefined,
 ): VoicePresenceFold {
-  const [fold, setFold] = useState<VoicePresenceFold>(EMPTY_VOICE_FOLD);
   // The relay list is rebuilt on every fold of the community; keying the effect
   // on the array identity would tear the subscription down and up again for a
   // set that never changed.
   const relayKey = relays.join(",");
+  // The fold is stored against the watch that produced it, so switching
+  // channel never renders the previous channel's call for a frame.
+  const watchKey = channel
+    ? `${relayKey}|${channel.idHex}|${channel.current.group.pk}`
+    : null;
+  const [watched, setWatched] = useState<{
+    key: string;
+    fold: VoicePresenceFold;
+  } | null>(null);
 
   useEffect(() => {
-    if (!channel) {
-      setFold(EMPTY_VOICE_FOLD);
-      return;
-    }
+    if (!channel || !watchKey) return;
     return watchChannelVoice(relayKey ? relayKey.split(",") : [], channel, {
-      onFold: setFold,
+      onFold: (fold) => setWatched({ key: watchKey, fold }),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [relayKey, channel?.idHex, channel?.current.group.pk]);
+  }, [watchKey]);
 
-  return fold;
+  return watchKey && watched?.key === watchKey
+    ? watched.fold
+    : EMPTY_VOICE_FOLD;
 }
 
 /**
@@ -49,7 +58,7 @@ export function useCommunityVoiceCounts(
   relays: readonly string[],
   channels: readonly Channel[],
 ): Map<string, number> {
-  const [counts, setCounts] = useState<Map<string, number>>(new Map());
+  const [counts, setCounts] = useState<Map<string, number>>(NO_COUNTS);
   const relayKey = relays.join(",");
   // Identity of the watched set: channel ids paired with the epoch address the
   // presence rides, so a rekey re-subscribes and a reorder does not.
@@ -58,10 +67,7 @@ export function useCommunityVoiceCounts(
     .join(",");
 
   useEffect(() => {
-    if (channels.length === 0) {
-      setCounts(new Map());
-      return;
-    }
+    if (channels.length === 0) return;
     const urls = relayKey ? relayKey.split(",") : [];
     const stops = channels.map((channel) =>
       watchChannelVoice(urls, channel, {
@@ -82,7 +88,8 @@ export function useCommunityVoiceCounts(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [relayKey, channelKey]);
 
-  return counts;
+  // No channels watched means no calls, whatever an earlier set reported.
+  return channels.length === 0 ? NO_COUNTS : counts;
 }
 
 /** The authors in a fold, for a roster that renders members rather than tiles. */

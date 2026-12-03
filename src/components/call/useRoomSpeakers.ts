@@ -32,6 +32,7 @@ export function useRoomSpeakers(roomEpoch: number): RoomVoiceState {
   useEffect(() => {
     const room = activeRoom();
     if (!room) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- syncing from the LiveKit Room (external, event-only, no snapshot API) on (re)subscribe
       setState(EMPTY);
       return;
     }

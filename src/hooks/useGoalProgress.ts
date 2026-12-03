@@ -41,6 +41,8 @@ export interface GoalProgressResult {
   zaps: NostrEvent[];
 }
 
+const NO_RELAYS: string[] = [];
+
 /**
  * Hook for fetching and calculating NIP-75 Zap Goal progress
  *
@@ -63,17 +65,24 @@ export function useGoalProgress(event: NostrEvent): GoalProgressResult {
   const goalRelays = getGoalRelays(event);
 
   // Get user's inbox relays as fallback
-  const [userInboxRelays, setUserInboxRelays] = useState<string[]>([]);
+  // Stored against the account it was read for, so switching account never
+  // queries the previous account's inbox (nor lets its late answer land).
+  const [inbox, setInbox] = useState<{
+    pubkey: string;
+    relays: string[];
+  } | null>(null);
+  const userInboxRelays =
+    userPubkey && inbox?.pubkey === userPubkey ? inbox.relays : NO_RELAYS;
 
   useEffect(() => {
-    if (!userPubkey) {
-      setUserInboxRelays([]);
-      return;
-    }
-
+    if (!userPubkey) return;
+    let cancelled = false;
     relayListCache.getInboxRelays(userPubkey).then((relays) => {
-      setUserInboxRelays(relays || []);
+      if (!cancelled) setInbox({ pubkey: userPubkey, relays: relays || [] });
     });
+    return () => {
+      cancelled = true;
+    };
   }, [userPubkey]);
 
   // Determine which relays to use: goal relays → user inbox → fallback relays
