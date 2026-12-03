@@ -4,6 +4,9 @@ import { KindBadge } from "./KindBadge";
 import { getKindsForNip } from "@/lib/nip-kinds";
 import { CenteredContent } from "./ui/CenteredContent";
 import { cn } from "@/lib/utils";
+import { useCopy } from "@/hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import { toast } from "sonner";
 
 interface NipRendererProps {
   nipId: string;
@@ -13,6 +16,18 @@ interface NipRendererProps {
 export function NipRenderer({ nipId, className = "" }: NipRendererProps) {
   const { content, loading, error } = useNip(nipId);
   const kinds = getKindsForNip(nipId);
+
+  // Per-window key (issue #21): c copies the markdown, as the toolbar's "Copy
+  // NIP markdown" button does. There is no r: a NIP is fetched once and read
+  // from the Dexie cache afterwards; nothing here can ask for it again.
+  const { copy } = useCopy();
+  useWindowKeyActions({
+    copy: () => {
+      if (!content) return false;
+      copy(content);
+      toast.success("NIP markdown copied to clipboard");
+    },
+  });
 
   if (loading) {
     return (

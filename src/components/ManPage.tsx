@@ -6,7 +6,13 @@ import { useAddWindow } from "@/core/state";
 import { CenteredContent } from "./ui/CenteredContent";
 import { cn } from "@/lib/utils";
 import { Button } from "./ui/button";
-import { Fragment, useMemo } from "react";
+import { useMemo } from "react";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
 
 interface ManPageProps {
   cmd: string;
@@ -79,6 +85,17 @@ function CommandIndex() {
   // Order categories consistently
   const categoryOrder = ["Documentation", "Nostr", "System"] as const;
 
+  // Per-window keys (issue #21): ↑/↓ walk the commands in the order they are
+  // shown, Enter presses the selected command's own link (`man <name>`).
+  const selection = useKeyboardSelection({
+    items: categoryOrder.flatMap((category) => grouped[category] ?? []),
+    getId: (command) => command.name,
+    onOpen: () =>
+      selection.getSelectedElement()?.querySelector("button")?.click(),
+    label: "Command",
+  });
+  useWindowKeyActions(selection.actions);
+
   return (
     <CenteredContent maxWidth="4xl" spacing="4" className="font-mono text-sm">
       {/* Header */}
@@ -106,7 +123,7 @@ function CommandIndex() {
       {/* COMMANDS */}
       <section>
         <h2 className="font-bold mb-2">COMMANDS</h2>
-        <div className="ml-4 space-y-4">
+        <div className="ml-4 space-y-4" {...selection.listProps}>
           {categoryOrder.map((category) => {
             const commands = grouped[category];
             if (!commands) return null;
@@ -117,7 +134,16 @@ function CommandIndex() {
                 </div>
                 <div className="ml-6 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 items-baseline">
                   {commands.map(({ name, entry }) => (
-                    <Fragment key={name}>
+                    // A row of its own (on the parent's columns) so the
+                    // selection has one element to mark.
+                    <div
+                      key={name}
+                      {...selectedItemProps(selection.isSelected(name))}
+                      className={cn(
+                        "col-span-2 grid grid-cols-subgrid items-baseline -ml-2 pl-2",
+                        selectedItemProps(selection.isSelected(name)).className,
+                      )}
+                    >
                       <ExecutableCommand
                         commandLine={`man ${name}`}
                         className="p-0 h-auto justify-start"
@@ -127,7 +153,7 @@ function CommandIndex() {
                       <span className="text-muted-foreground">
                         {entry.description.split(".")[0]}
                       </span>
-                    </Fragment>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -135,6 +161,7 @@ function CommandIndex() {
           })}
         </div>
       </section>
+      <KeyboardSelectionStatus status={selection.status} />
     </CenteredContent>
   );
 }

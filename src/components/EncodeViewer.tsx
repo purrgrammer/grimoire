@@ -6,6 +6,8 @@ import {
   type ParsedEncodeCommand,
 } from "@/lib/encode-parser";
 import { useCopy } from "../hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import { toast } from "sonner";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { parseRelayInput } from "@/lib/relay-input";
@@ -61,6 +63,15 @@ export default function EncodeViewer({ args }: EncodeViewerProps) {
       copy(encoded);
     }
   };
+
+  // Per-window key (issue #21): c copies the result, like the button.
+  useWindowKeyActions({
+    copy: () => {
+      if (!encoded) return false;
+      copyToClipboard();
+      toast.success("Encoded identifier copied");
+    },
+  });
 
   const addRelay = () => {
     const result = parseRelayInput(newRelay);
