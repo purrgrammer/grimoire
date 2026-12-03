@@ -1,9 +1,10 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef } from "react";
 import { profileLoader } from "@/services/loaders";
 import { ProfileContent, getProfileContent } from "applesauce-core/helpers";
 import { kinds } from "nostr-tools";
 import db from "@/services/db";
 import { getEmojiTags, type EmojiTag } from "@/lib/emoji-helpers";
+import { useStableValue } from "@/hooks/useStable";
 
 /** Profile metadata plus the kind 0 emoji tags its name may reference */
 export type ProfileWithEmojis = ProfileContent & { emojis?: EmojiTag[] };
@@ -62,11 +63,7 @@ export function useProfile(
 
   // Stabilize relayHints so callers can pass [p.relay] without causing
   // the effect to re-run (and abort in-flight fetches) every render.
-  const stableRelayHints = useMemo(
-    () => relayHints,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [JSON.stringify(relayHints)],
-  );
+  const stableRelayHints = useStableValue(relayHints);
 
   useEffect(() => {
     if (!pubkey) {

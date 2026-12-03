@@ -85,10 +85,8 @@ export function useOutboxRelays(
     () => JSON.stringify(filter.authors || []),
     [filter.authors],
   );
-  const pTagsKey = useMemo(
-    () => JSON.stringify(filter["#p"] || []),
-    [filter["#p"]],
-  );
+  const pTags = filter["#p"];
+  const pTagsKey = useMemo(() => JSON.stringify(pTags || []), [pTags]);
 
   // Stable reference for fallbackRelays array
   const fallbackRelaysKey = useMemo(

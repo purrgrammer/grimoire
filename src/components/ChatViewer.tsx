@@ -6,6 +6,7 @@ import {
   useCallback,
   useRef,
   useEffect,
+  useLayoutEffect,
 } from "react";
 import { use$ } from "applesauce-react/hooks";
 import {
@@ -1374,8 +1375,13 @@ export function ChatViewer({
 
   // Track reply context (which message is being replied to)
   const [replyTo, setReplyTo] = useState<string | undefined>();
+  // Mirrors the committed `replyTo` for handleSend, which compares against it
+  // after awaits. Synced in a layout effect, not during render: a render React
+  // discards must not move it.
   const replyToRef = useRef<string | undefined>(undefined);
-  replyToRef.current = replyTo;
+  useLayoutEffect(() => {
+    replyToRef.current = replyTo;
+  }, [replyTo]);
 
   /**
    * Which thread the pane is showing, by root id.

@@ -2,6 +2,7 @@ import {
   useState,
   useCallback,
   useRef,
+  useLayoutEffect,
   type ReactElement,
   type ComponentType,
   type RefObject,
@@ -59,7 +60,9 @@ export function useSuggestionRenderer<T>(
   const [state, setState] = useState<SuggestionState<T> | null>(null);
   const componentRef = useRef<SuggestionListHandle>(null);
   const onModEnterRef = useRef(options?.onModEnter);
-  onModEnterRef.current = options?.onModEnter;
+  useLayoutEffect(() => {
+    onModEnterRef.current = options?.onModEnter;
+  }, [options?.onModEnter]);
 
   // Track whether a suggestion session is currently active.
   // Guards against stale onUpdate calls that arrive after onExit fires

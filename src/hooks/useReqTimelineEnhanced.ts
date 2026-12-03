@@ -106,7 +106,7 @@ export function useReqTimelineEnhanced(
   const [relayStates, setRelayStates] = useState<Map<string, ReqRelayState>>(
     new Map(),
   );
-  const queryStartedAt = useRef<number>(Date.now());
+  const [queryStartedAt, setQueryStartedAt] = useState(() => Date.now());
   const eoseReceivedRef = useRef<boolean>(false);
 
   // Keep relay filter map in a ref so subscription callbacks always
@@ -285,7 +285,7 @@ export function useReqTimelineEnhanced(
     if (queryChanged) {
       for (const sub of subscriptionsRef.current.values()) sub.unsubscribe();
       subscriptionsRef.current.clear();
-      queryStartedAt.current = Date.now();
+      setQueryStartedAt(Date.now());
       setEventsMap(new Map());
     }
 
@@ -569,9 +569,9 @@ export function useReqTimelineEnhanced(
       relayStates,
       eoseReceived,
       stream,
-      queryStartedAt.current,
+      queryStartedAt,
     );
-  }, [relayStates, eoseReceived, stream]);
+  }, [relayStates, eoseReceived, stream, queryStartedAt]);
 
   return {
     events: events || [],

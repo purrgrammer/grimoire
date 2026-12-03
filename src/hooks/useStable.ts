@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useState } from "react";
 import { isFilterEqual } from "applesauce-core/helpers/filter";
 import type { Filter } from "nostr-tools";
 
@@ -41,8 +41,68 @@ export function useStableValue<T>(value: T, serialize?: (v: T) => string): T {
  * ```
  */
 export function useStableArray<T extends string>(arr: T[]): T[] {
+  const serialized = JSON.stringify(arr);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => arr, [JSON.stringify(arr)]);
+  return useMemo(() => arr, [serialized]);
+}
+
+/**
+ * Return the previous value while `isEqual(previous, next)` holds, otherwise
+ * adopt `next`.
+ *
+ * The previous value lives in state, not a ref: writing a ref during render
+ * is unsafe under concurrent rendering — a render React throws away still
+ * moves the ref, and the committed tree can then hold a value no render of it
+ * ever returned. Adopting a changed value is the "store information from
+ * previous renders" pattern: the conditional setState makes React re-run this
+ * component before committing, and this render already returns `next`.
+ */
+function useStableBy<T>(value: T, isEqual: (prev: T, next: T) => boolean): T {
+  const [stable, setStable] = useState(value);
+  if (stable !== value && !isEqual(stable, value)) {
+    setStable(() => value);
+    return value;
+  }
+  return stable;
+}
+
+function isRelayFilterMapEqual(
+  prev: Record<string, Filter[]> | undefined,
+  next: Record<string, Filter[]> | undefined,
+): boolean {
+  if (prev === undefined || next === undefined) return prev === next;
+
+  const prevKeys = Object.keys(prev).sort();
+  const nextKeys = Object.keys(next).sort();
+  if (
+    prevKeys.length !== nextKeys.length ||
+    prevKeys.some((k, i) => k !== nextKeys[i])
+  ) {
+    return false;
+  }
+
+  for (const key of prevKeys) {
+    const prevFilters = prev[key];
+    const nextFilters = next[key];
+    if (prevFilters.length !== nextFilters.length) return false;
+    for (let i = 0; i < prevFilters.length; i++) {
+      if (!isFilterEqual(prevFilters[i], nextFilters[i])) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Stabilize a relay filter map using structural comparison.
+ *
+ * Compares relay keys (sorted), then filter content per relay using
+ * isFilterEqual. Avoids JSON.stringify overhead for large filter maps
+ * with many relays and pubkeys.
+ */
+export function useStableRelayFilterMap(
+  map: Record<string, Filter[]> | undefined,
+): Record<string, Filter[]> | undefined {
+  return useStableBy(map, isRelayFilterMapEqual);
 }
 
 /**
@@ -55,66 +115,8 @@ export function useStableArray<T extends string>(arr: T[]): T[] {
  * @param filters - Single filter or array of filters
  * @returns The memoized filter(s)
  */
-/**
- * Stabilize a relay filter map using structural comparison.
- *
- * Compares relay keys (sorted), then filter content per relay using
- * isFilterEqual. Avoids JSON.stringify overhead for large filter maps
- * with many relays and pubkeys.
- */
-export function useStableRelayFilterMap(
-  map: Record<string, Filter[]> | undefined,
-): Record<string, Filter[]> | undefined {
-  const prevRef = useRef<Record<string, Filter[]> | undefined>(undefined);
-
-  if (map === undefined && prevRef.current === undefined) return undefined;
-  if (map === undefined || prevRef.current === undefined) {
-    prevRef.current = map;
-    return map;
-  }
-
-  const prevKeys = Object.keys(prevRef.current).sort();
-  const nextKeys = Object.keys(map).sort();
-
-  if (
-    prevKeys.length !== nextKeys.length ||
-    prevKeys.some((k, i) => k !== nextKeys[i])
-  ) {
-    prevRef.current = map;
-    return map;
-  }
-
-  for (const key of prevKeys) {
-    const prevFilters = prevRef.current[key];
-    const nextFilters = map[key];
-    if (prevFilters.length !== nextFilters.length) {
-      prevRef.current = map;
-      return map;
-    }
-    for (let i = 0; i < prevFilters.length; i++) {
-      if (!isFilterEqual(prevFilters[i], nextFilters[i])) {
-        prevRef.current = map;
-        return map;
-      }
-    }
-  }
-
-  return prevRef.current;
-}
-
 export function useStableFilters<T extends Filter | Filter[]>(filters: T): T {
-  const prevFiltersRef = useRef<T | undefined>(undefined);
-
-  // Only update if filters actually changed (per isFilterEqual)
-  if (
-    !prevFiltersRef.current ||
-    !isFilterEqual(
-      prevFiltersRef.current as Filter | Filter[],
-      filters as Filter | Filter[],
-    )
-  ) {
-    prevFiltersRef.current = filters;
-  }
-
-  return prevFiltersRef.current!;
+  return useStableBy(filters, (prev, next) =>
+    isFilterEqual(prev as Filter | Filter[], next as Filter | Filter[]),
+  );
 }

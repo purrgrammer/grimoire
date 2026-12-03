@@ -49,6 +49,10 @@ export function SuggestionPopover({
     ],
   });
 
+  // floating-ui's callback ref, pulled out of `refs` so the compiler does not
+  // mistake attaching it for reading a ref during render.
+  const { setFloating } = refs;
+
   // Set up virtual reference and auto-update when clientRect changes
   useEffect(() => {
     // Clean up previous auto-update
@@ -82,7 +86,7 @@ export function SuggestionPopover({
 
   return createPortal(
     <div
-      ref={refs.setFloating}
+      ref={setFloating}
       // Picking a suggestion must not take focus out of the editor. A press
       // that moves focus blurs it first — on a phone that drops the keyboard
       // and commits whatever the IME was still composing, then the command
