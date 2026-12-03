@@ -1,0 +1,75 @@
+name: nsite
+
+# Publishes the built app as grimoire's nsite after QA passes on a commit to main, with nsyte and the bunker
+# .nsite/config.json names. NSITE_NBUNKSEC is that bunker session as `nsyte bunker export <bunkerPubkey>` prints it:
+# the client key the bunker already trusts, so CI needs no new connection; the bunker still decides what it signs.
+
+on:
+  workflow_run:
+    workflows: [QA]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# deploy one commit at a time; a newer commit's deploy waits for the one before
+concurrency:
+  group: nsite
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NSYTE_VERSION: 0.27.2
+      NSYTE_SHA256: 1c6fdf99a6e931e8c160a7093f5f679f83ec3021a1c01bcc6f3ead519b5397ed
+    steps:
+      - name: Skip without a signer
+        id: signer
+        env:
+          NSITE_NBUNKSEC: ${{ secrets.NSITE_NBUNKSEC }}
+        run: |
+          if [ -z "$NSITE_NBUNKSEC" ]; then
+            echo "::notice::NSITE_NBUNKSEC is not set; the nsite is not deployed."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.signer.outputs.skip != 'true'
+        with:
+          # the commit QA passed on, not whatever main is now
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        if: steps.signer.outputs.skip != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Build
+        if: steps.signer.outputs.skip != 'true'
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install nsyte
+        if: steps.signer.outputs.skip != 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/nsyte" \
+            "https://github.com/sandwichfarm/nsyte/releases/download/v$NSYTE_VERSION/nsyte-linux-$NSYTE_VERSION"
+          echo "$NSYTE_SHA256  $RUNNER_TEMP/nsyte" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/nsyte"
+
+      - name: Deploy the nsite
+        if: steps.signer.outputs.skip != 'true'
+        env:
+          NSITE_NBUNKSEC: ${{ secrets.NSITE_NBUNKSEC }}
+        run: '"$RUNNER_TEMP/nsyte" deploy dist --sec "$NSITE_NBUNKSEC" --non-interactive'
