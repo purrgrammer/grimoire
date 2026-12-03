@@ -23,7 +23,7 @@ describe("parseRelayInput", () => {
   });
 
   it("rejects an unparseable URL", () => {
-    expect(parseRelayInput("not a relay")).toEqual({
+    expect(parseRelayInput("relay.example.com:notaport")).toEqual({
       ok: false,
       error: "Invalid relay URL",
     });
