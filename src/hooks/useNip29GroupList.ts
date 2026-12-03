@@ -5,7 +5,12 @@ import eventStore from "@/services/event-store";
 import pool from "@/services/relay-pool";
 import accountManager from "@/services/accounts";
 import { groupReadKey, readAllGroupLastReads } from "@/services/nip29-reads";
-import { mergeGroupWindow } from "@/lib/nip29/message-window";
+import {
+  GROUP_WINDOW_KIND,
+  groupWindowTarget,
+  lastGroupMessage,
+  mergeGroupWindow,
+} from "@/lib/nip29/message-window";
 import { NIP29_UNREAD_CAP } from "@/lib/nip29/unread";
 import { useStableArray } from "@/hooks/useStable";
 import type { NostrEvent } from "@/types/nostr";
@@ -173,7 +178,7 @@ export function useGroupMessageWindows(
       const filters = groupIds.map((gid) => {
         const stamp = resolved.get(`${relayUrl}'${gid}`);
         return {
-          kinds: [9],
+          kinds: [GROUP_WINDOW_KIND],
           "#h": [gid],
           limit: WINDOW,
           // `since` is INCLUSIVE in NIP-01, so the message dated exactly at the
@@ -188,8 +193,8 @@ export function useGroupMessageWindows(
         .subscribe((response) => {
           if (!isNostrEvent(response)) return;
 
-          const groupId = response.tags.find((t) => t[0] === "h")?.[1];
-          if (!groupId || !groupIds.includes(groupId)) return;
+          const groupId = groupWindowTarget(response, groupIds);
+          if (!groupId) return;
 
           const key = `${relayUrl}'${groupId}`;
           const list = pending.get(key) || [];
@@ -217,7 +222,10 @@ export function useGroupLastMessages(
   const windows = useGroupMessageWindows(entries);
   return useMemo(() => {
     const out = new Map<string, NostrEvent>();
-    for (const [key, events] of windows) if (events[0]) out.set(key, events[0]);
+    for (const [key, events] of windows) {
+      const last = lastGroupMessage(events);
+      if (last) out.set(key, last);
+    }
     return out;
   }, [windows]);
 }

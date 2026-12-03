@@ -27,6 +27,7 @@ import { NostrEventPreviewInlineNode } from "./extensions/nostr-event-preview-in
 import { SubmitShortcut } from "./extensions/submit-shortcut";
 import { serializeInlineContent } from "./utils/serialize";
 import { useSuggestionRenderer } from "./hooks/useSuggestionRenderer";
+import { suggestionTokenRange } from "./utils/suggestion-range";
 import type { EmojiTag, BlobAttachment, SerializedContent } from "./types";
 
 // Re-export types for backward compatibility
@@ -230,13 +231,16 @@ export const MentionEditor = forwardRef<
               editor
                 .chain()
                 .focus()
-                .insertContentAt(range, [
-                  {
-                    type: "mention",
-                    attrs: { id: props.pubkey, label: props.displayName },
-                  },
-                  { type: "text", text: " " },
-                ])
+                .insertContentAt(
+                  suggestionTokenRange(editor.state, range, "@"),
+                  [
+                    {
+                      type: "mention",
+                      attrs: { id: props.pubkey, label: props.displayName },
+                    },
+                    { type: "text", text: " " },
+                  ],
+                )
                 .run();
             },
           },
@@ -263,19 +267,22 @@ export const MentionEditor = forwardRef<
                 editor
                   .chain()
                   .focus()
-                  .insertContentAt(range, [
-                    {
-                      type: "emoji",
-                      attrs: {
-                        id: props.shortcode,
-                        label: props.shortcode,
-                        url: props.url,
-                        source: props.source,
-                        mentionSuggestionChar: ":",
+                  .insertContentAt(
+                    suggestionTokenRange(editor.state, range, ":"),
+                    [
+                      {
+                        type: "emoji",
+                        attrs: {
+                          id: props.shortcode,
+                          label: props.shortcode,
+                          url: props.url,
+                          source: props.source,
+                          mentionSuggestionChar: ":",
+                        },
                       },
-                    },
-                    { type: "text", text: " " },
-                  ])
+                      { type: "text", text: " " },
+                    ],
+                  )
                   .run();
               },
             },

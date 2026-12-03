@@ -38,6 +38,7 @@ import {
   lastError$,
   transactionsState$,
   loadTransactions as loadTransactionsService,
+  syncTransactionsAfterPayment,
   loadMoreTransactions as loadMoreTransactionsService,
   retryLoadTransactions as retryLoadTransactionsService,
 } from "@/services/nwc";
@@ -93,6 +94,8 @@ export function useWallet() {
   async function payInvoice(invoice: string, amount?: number) {
     if (!wallet) throw new Error("No wallet connected");
     const result = await wallet.payInvoice(invoice, amount);
+    // Not awaited: it may retry for a few seconds, and never rejects
+    void syncTransactionsAfterPayment(result.preimage);
     await refreshBalanceService();
     return result;
   }
@@ -145,6 +148,7 @@ export function useWallet() {
   async function payKeysend(pubkey: string, amount: number, preimage?: string) {
     if (!wallet) throw new Error("No wallet connected");
     const result = await wallet.payKeysend(pubkey, amount, preimage);
+    void syncTransactionsAfterPayment(result.preimage);
     await refreshBalanceService();
     return result;
   }

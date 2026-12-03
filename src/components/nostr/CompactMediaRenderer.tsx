@@ -19,7 +19,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { MediaEmbed } from "@/components/nostr/MediaEmbed";
-import type { MediaRendererProps } from "@/components/nostr/RichText";
+import {
+  useRichTextEvent,
+  type MediaRendererProps,
+} from "@/components/nostr/RichText";
 
 /**
  * Extract file extension from URL
@@ -118,6 +121,7 @@ export function CompactMediaRenderer({
   imeta,
 }: MediaRendererProps) {
   const addWindow = useAddWindow();
+  const event = useRichTextEvent();
   const [expanded, setExpanded] = useState(false);
 
   const truncatedHash = getTruncatedHash(url);
@@ -155,6 +159,7 @@ export function CompactMediaRenderer({
       <span className="block max-w-sm my-1">
         <MediaEmbed
           url={src ?? url}
+          author={event?.pubkey}
           type={type}
           alt={imeta?.alt}
           preset="inline"

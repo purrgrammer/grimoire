@@ -59,6 +59,16 @@ export type MockRelayBehaviour =
        * `setTimeout(0)` fires, and a race test silently stops testing the race.
        */
       delayMs?: number;
+      /**
+       * Send the page one event at a time, this far apart, instead of in one
+       * burst — what a group relay looks like from a slow link, where the first
+       * event lands in under a second and EOSE several seconds later (#277).
+       */
+      trickleMs?: number;
+      /** Hold EOSE this long after the last event. */
+      eoseDelayMs?: number;
+      /** Deliver the page oldest-first. Relays are not obliged to sort. */
+      oldestFirst?: boolean;
     }
   /**
    * A NIP-29 group relay that checks timeline references the way relay29 and
@@ -123,6 +133,22 @@ export interface MockRelay {
    * because tests use one socket and asserting on it is simpler.
    */
   authedPubkeys: () => string[];
+  /**
+   * Make every socket open right now half-open: the relay stops reading from
+   * and writing to it but sends no close frame, so the client still sees an
+   * OPEN WebSocket. This is what a machine waking from sleep is left holding —
+   * the peer is gone and nothing will ever say so. Connections made afterwards
+   * work normally.
+   */
+  blackhole: () => void;
+  /** Kill every open socket without a close frame (code 1006 at the client). */
+  drop: () => void;
+  /** Close every open socket WITH a close frame — a relay restarting politely. */
+  closeCleanly: (code?: number) => void;
+  /** Refuse (or accept again) new connections, as a relay that is down does. */
+  setRefusing: (refusing: boolean) => void;
+  /** Sockets accepted so far, for asserting a client isn't redialling in a loop. */
+  connectionCount: () => number;
   close: () => Promise<void>;
 }
 
@@ -130,7 +156,14 @@ export interface MockRelay {
 export async function startMockRelay(
   behaviour: MockRelayBehaviour,
 ): Promise<MockRelay> {
-  const server = new WebSocketServer({ port: 0 });
+  let refusing = false;
+  let connections = 0;
+  const server = new WebSocketServer({
+    port: 0,
+    verifyClient: () => !refusing,
+  });
+  /** Sockets `blackhole()` has cut off: still open, never served again. */
+  const dead = new WeakSet<object>();
   let reqs = 0;
   const stored: NostrEvent[] = [];
   const seenFilters: Array<Record<string, unknown>> = [];
@@ -156,6 +189,7 @@ export async function startMockRelay(
       : [];
 
   server.on("connection", (socket) => {
+    connections++;
     // Per-connection auth state. The challenge is minted once and stays valid
     // for the socket's lifetime, so a key registered after the first REQ can
     // still authenticate without a reconnect.
@@ -170,6 +204,7 @@ export async function startMockRelay(
     });
 
     socket.on("message", (raw) => {
+      if (dead.has(socket)) return;
       let message: unknown;
       try {
         message = JSON.parse(raw.toString());
@@ -344,11 +379,24 @@ export async function startMockRelay(
             matched.set(event.id, event);
           }
         }
+        const page = [...matched.values()];
+        if (behaviour.oldestFirst) page.reverse();
+        const open = () => socket.readyState === socket.OPEN;
+        const eose = () => {
+          if (open()) socket.send(JSON.stringify(["EOSE", subId]));
+        };
         const answer = () => {
-          for (const event of matched.values()) {
-            socket.send(JSON.stringify(["EVENT", subId, event]));
-          }
-          socket.send(JSON.stringify(["EOSE", subId]));
+          const gap = behaviour.trickleMs ?? 0;
+          page.forEach((event, i) => {
+            const send = () => {
+              if (open()) socket.send(JSON.stringify(["EVENT", subId, event]));
+            };
+            if (gap) setTimeout(send, gap * i);
+            else send();
+          });
+          const after = gap * page.length + (behaviour.eoseDelayMs ?? 0);
+          if (after) setTimeout(eose, after);
+          else eose();
         };
         if (behaviour.delayMs) setTimeout(answer, behaviour.delayMs);
         else answer();
@@ -395,6 +443,25 @@ export async function startMockRelay(
     reqCount: () => reqs,
     reqFilters: () => [...seenFilters],
     authedPubkeys: () => [...allAuthed],
+    blackhole: () => {
+      for (const client of server.clients) {
+        dead.add(client);
+        // Stop answering protocol pings too, or `ws` would keep the peer
+        // looking alive at a layer the browser API cannot see anyway.
+        client.pause();
+      }
+      for (const entry of live) if (dead.has(entry.socket)) live.delete(entry);
+    },
+    drop: () => {
+      for (const client of server.clients) client.terminate();
+    },
+    closeCleanly: (code = 1001) => {
+      for (const client of server.clients) client.close(code);
+    },
+    setRefusing: (value: boolean) => {
+      refusing = value;
+    },
+    connectionCount: () => connections,
     close: () =>
       new Promise<void>((resolve) => {
         for (const client of server.clients) client.terminate();

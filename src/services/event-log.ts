@@ -7,6 +7,7 @@
  * - ERROR events for connection failures
  * - AUTH events
  * - NOTICE events
+ * - REQ/CLOSE events: every subscription opened on a relay and how it ended
  *
  * Uses RxJS for reactive updates and maintains a circular buffer
  * of recent events (configurable max size).
@@ -14,7 +15,7 @@
 
 import { BehaviorSubject, Subject, Subscription } from "rxjs";
 import { startWith, pairwise, filter } from "rxjs/operators";
-import type { NostrEvent } from "nostr-tools";
+import type { Filter, NostrEvent } from "nostr-tools";
 import publishService, {
   type PublishEvent,
   type RelayStatusUpdate,
@@ -29,7 +30,14 @@ import type { Relay } from "applesauce-relay";
 
 /** Types of events tracked in the log */
 export type EventLogType =
-  "PUBLISH" | "CONNECT" | "DISCONNECT" | "ERROR" | "AUTH" | "NOTICE";
+  | "PUBLISH"
+  | "CONNECT"
+  | "DISCONNECT"
+  | "ERROR"
+  | "AUTH"
+  | "NOTICE"
+  | "REQ"
+  | "CLOSE";
 
 /** Per-relay status with timing */
 export interface RelayStatusEntry {
@@ -98,13 +106,45 @@ export interface NoticeLogEntry extends BaseLogEntry {
   message: string;
 }
 
+/** A REQ sent to a relay */
+export interface ReqLogEntry extends BaseLogEntry {
+  type: "REQ";
+  relay: string;
+  /** Subscription id the REQ was sent under */
+  subId: string;
+  filters: Filter[];
+}
+
+/**
+ * How a subscription ended:
+ * - `client`: we sent CLOSE (unsubscribed, or a one-shot request finished)
+ * - `relay`: the relay sent CLOSED
+ * - `disconnect`: the socket went away with the subscription still open
+ */
+export type ReqCloseCause = "client" | "relay" | "disconnect";
+
+/** The end of a subscription */
+export interface CloseLogEntry extends BaseLogEntry {
+  type: "CLOSE";
+  relay: string;
+  subId: string;
+  filters: Filter[];
+  by: ReqCloseCause;
+  /** The relay's CLOSED message, e.g. `auth-required: …` */
+  reason?: string;
+  /** When the REQ this closes was sent, if the log saw it */
+  openedAt?: number;
+}
+
 /** Union type for all log entries */
 export type LogEntry =
   | PublishLogEntry
   | ConnectLogEntry
   | ErrorLogEntry
   | AuthLogEntry
-  | NoticeLogEntry;
+  | NoticeLogEntry
+  | ReqLogEntry
+  | CloseLogEntry;
 
 /** Helper type for creating new entries (id/timestamp auto-generated) */
 type NewEntry<T extends LogEntry> = Omit<T, "id" | "timestamp"> & {
@@ -117,7 +157,9 @@ type AddEntryInput =
   | NewEntry<ConnectLogEntry>
   | NewEntry<ErrorLogEntry>
   | NewEntry<AuthLogEntry>
-  | NewEntry<NoticeLogEntry>;
+  | NewEntry<NoticeLogEntry>
+  | NewEntry<ReqLogEntry>
+  | NewEntry<CloseLogEntry>;
 
 // ============================================================================
 // EventLogService Class
@@ -125,6 +167,18 @@ type AddEntryInput =
 
 /** Interval for polling new relays (ms) */
 const RELAY_POLL_INTERVAL = 5000;
+
+/**
+ * REQ/CLOSE entries get their own, smaller budget inside the log. They are by
+ * far the most frequent thing a relay connection does — one feed opens dozens
+ * — and sharing the whole buffer would push every publish, auth and error
+ * entry out within seconds of opening a window.
+ */
+const MAX_REQ_ENTRIES = 300;
+
+function isReqEntry(entry: LogEntry): entry is ReqLogEntry | CloseLogEntry {
+  return entry.type === "REQ" || entry.type === "CLOSE";
+}
 
 class EventLogService {
   /** Maximum number of entries to keep in the log */
@@ -153,6 +207,26 @@ class EventLogService {
 
   /** Track last seen notice per relay to prevent duplicates */
   private lastNoticePerRelay = new Map<string, string>();
+
+  /**
+   * `relay|subId` → the subscriptions still open. `live` is whether the socket
+   * has been up at any point since the REQ was issued: applesauce queues a REQ
+   * for a relay that is still connecting, and abandoning one of those is not
+   * a connection being lost.
+   */
+  private openReqs = new Map<
+    string,
+    { relay: string; openedAt: number; live: boolean }
+  >();
+
+  /** `relay|subId` → CLOSED reason that arrived before the close was logged */
+  private closedReasons = new Map<string, string>();
+
+  /** `relay|subId` → id of the CLOSE entry, to attach a late CLOSED reason */
+  private closeEntryIds = new Map<string, string>();
+
+  /** How many REQ/CLOSE entries are in `entries` right now */
+  private reqEntryCount = 0;
 
   /** Polling interval for new relays */
   private pollingIntervalId?: NodeJS.Timeout;
@@ -196,6 +270,13 @@ class EventLogService {
 
     // Monitor existing relays
     pool.relays.forEach((relay) => this.monitorRelay(relay));
+
+    // ...and each new one the moment it is created. The poll below is too
+    // slow for REQs: a relay's first subscription is opened in the same tick
+    // the relay is, and would be logged up to five seconds late.
+    this.subscriptions.push(
+      pool.add$.subscribe((relay) => this.monitorRelay(relay)),
+    );
 
     // Poll for new relays (infrequent — new relays don't appear often)
     this.pollingIntervalId = setInterval(() => {
@@ -278,6 +359,11 @@ class EventLogService {
           filter(([prev, curr]) => prev !== curr),
         )
         .subscribe(([, connected]) => {
+          if (connected) {
+            for (const open of this.openReqs.values()) {
+              if (open.relay === url) open.live = true;
+            }
+          }
           this.addEntry({
             type: connected ? "CONNECT" : "DISCONNECT",
             relay: url,
@@ -316,7 +402,115 @@ class EventLogService {
       }),
     );
 
+    // Track subscriptions. applesauce keeps `reqs$` as {subId: filters} for
+    // every REQ currently open on the relay, updated as the REQ frame is sent
+    // and again when the subscription ends — so the difference between two
+    // values is exactly the REQs opened and closed in between. Its own
+    // keep-alive ping REQ is not in there, which keeps it out of the log.
+    subscription.add(
+      relay.reqs$
+        .pipe(startWith({} as Record<string, Filter[]>), pairwise())
+        .subscribe(([prev, curr]) => {
+          for (const [subId, filters] of Object.entries(curr)) {
+            // A new array under a known id is the same subscription being
+            // re-sent (changed filters, or a resubscribe) — a REQ frame too.
+            if (prev[subId] === filters) continue;
+            const openedAt = Date.now();
+            this.openReqs.set(`${url}|${subId}`, {
+              relay: url,
+              openedAt,
+              live: relay.connected,
+            });
+            this.addEntry({
+              type: "REQ",
+              relay: url,
+              subId,
+              filters,
+              timestamp: openedAt,
+            });
+          }
+
+          for (const [subId, filters] of Object.entries(prev)) {
+            if (subId in curr) continue;
+            this.logClose(relay, subId, filters);
+          }
+        }),
+    );
+
+    // The relay's side of a close. `reqs$` says a subscription ended, not
+    // why; a CLOSED frame carries the reason (`auth-required: …`).
+    subscription.add(
+      relay.message$.subscribe((message) => {
+        if (!Array.isArray(message) || message[0] !== "CLOSED") return;
+        const subId = message[1];
+        if (typeof subId !== "string") return;
+        this.handleClosed(
+          url,
+          subId,
+          typeof message[2] === "string" ? message[2] : "",
+        );
+      }),
+    );
+
     this.relaySubscriptions.set(url, subscription);
+  }
+
+  /** Log the end of a subscription that just left `relay.reqs$`. */
+  private logClose(relay: Relay, subId: string, filters: Filter[]): void {
+    const key = `${relay.url}|${subId}`;
+    const reason = this.closedReasons.get(key);
+    this.closedReasons.delete(key);
+
+    const open = this.openReqs.get(key);
+    this.openReqs.delete(key);
+
+    const by: ReqCloseCause =
+      reason !== undefined
+        ? "relay"
+        : open?.live && !relay.connected
+          ? "disconnect"
+          : "client";
+
+    const id = this.generateId();
+    this.closeEntryIds.set(key, id);
+    this.addEntry({
+      id,
+      type: "CLOSE",
+      relay: relay.url,
+      subId,
+      filters,
+      by,
+      reason: reason || undefined,
+      openedAt: open?.openedAt,
+    });
+  }
+
+  /**
+   * A CLOSED frame arrived. It and the `reqs$` update it causes come through
+   * two independent listeners on the socket, so either can be first: if the
+   * close is already logged, correct that entry; otherwise leave the reason
+   * for `logClose` to pick up.
+   */
+  private handleClosed(url: string, subId: string, reason: string): void {
+    const key = `${url}|${subId}`;
+
+    if (this.openReqs.has(key)) {
+      this.closedReasons.set(key, reason);
+      return;
+    }
+
+    const entryId = this.closeEntryIds.get(key);
+    const index = entryId
+      ? this.entries.findIndex((e) => e.id === entryId && e.type === "CLOSE")
+      : -1;
+    if (index === -1) return;
+
+    this.entries[index] = {
+      ...(this.entries[index] as CloseLogEntry),
+      by: "relay",
+      reason: reason || undefined,
+    };
+    this.entriesSubject.next([...this.entries]);
   }
 
   // --------------------------------------------------------------------------
@@ -467,20 +661,42 @@ class EventLogService {
     // Add to front (most recent first)
     this.entries.unshift(fullEntry);
 
+    // REQ/CLOSE entries displace only each other — see MAX_REQ_ENTRIES.
+    if (isReqEntry(fullEntry)) {
+      this.reqEntryCount++;
+      if (this.reqEntryCount > MAX_REQ_ENTRIES) {
+        // Newest first, so the oldest is the last one from the end.
+        let oldest = this.entries.length - 1;
+        while (oldest > 0 && !isReqEntry(this.entries[oldest])) oldest--;
+        this.forget(this.entries.splice(oldest, 1));
+      }
+    }
+
     // Trim to max size
     if (this.entries.length > this.maxEntries) {
-      const removed = this.entries.splice(this.maxEntries);
-      // Clean up publish ID mappings for removed entries
-      removed.forEach((e) => {
-        if (e.type === "PUBLISH") {
-          this.publishIdToEntryId.delete((e as PublishLogEntry).publishId);
-        }
-      });
+      this.forget(this.entries.splice(this.maxEntries));
     }
 
     // Notify subscribers
     this.entriesSubject.next([...this.entries]);
     this.newEntrySubject.next(fullEntry);
+  }
+
+  /** Drop the bookkeeping that pointed at entries leaving the log. */
+  private forget(removed: LogEntry[]): void {
+    for (const e of removed) {
+      if (e.type === "PUBLISH") {
+        this.publishIdToEntryId.delete(e.publishId);
+      } else if (isReqEntry(e)) {
+        this.reqEntryCount--;
+        if (e.type === "CLOSE") {
+          const key = `${e.relay}|${e.subId}`;
+          if (this.closeEntryIds.get(key) === e.id) {
+            this.closeEntryIds.delete(key);
+          }
+        }
+      }
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -501,6 +717,11 @@ class EventLogService {
     this.entries = [];
     this.publishIdToEntryId.clear();
     this.lastNoticePerRelay.clear();
+    this.reqEntryCount = 0;
+    this.closeEntryIds.clear();
+    this.closedReasons.clear();
+    // `openReqs` is kept: those subscriptions are still open, and their
+    // eventual CLOSE should still know how long they ran.
     this.entriesSubject.next([]);
   }
 

@@ -4,11 +4,12 @@ import {
   Observable,
   firstValueFrom,
 } from "rxjs";
-import { map, first, filter as filterOp } from "rxjs/operators";
+import { map, first } from "rxjs/operators";
 import type { Filter } from "nostr-tools";
 import { nip19 } from "nostr-tools";
 import type { EventPointer, AddressPointer } from "nostr-tools/nip19";
 import { ChatProtocolAdapter, type SendMessageOptions } from "./base-adapter";
+import { STREAM_FLUSH_MS, whileLoading } from "./stream-gate";
 import type {
   Conversation,
   Message,
@@ -318,8 +319,8 @@ export class Nip29Adapter extends ChatProtocolAdapter {
     const conversationId = `nip-29:${relayUrl}'${groupId}`;
     this.cleanup(conversationId);
 
-    // Chat needs a stable bottom anchor, so hold rendering until the initial
-    // batch has landed. Streaming instead needs a stable list anchor: #277.
+    // Marks the end of the stored batch. Messages are shown as they arrive
+    // (#277); this only separates "nothing yet" from "nothing at all".
     const eoseReceived$ = new BehaviorSubject<boolean>(false);
 
     const subscription = streamWithEose([relayUrl], [filter], {
@@ -331,7 +332,7 @@ export class Nip29Adapter extends ChatProtocolAdapter {
     this.subscriptions.set(conversationId, subscription);
 
     return combineLatest([eventStore.timeline(filter), eoseReceived$]).pipe(
-      filterOp(([, eose]) => eose),
+      whileLoading(STREAM_FLUSH_MS),
       map(([events]) => {
         const messages = events.map((event) => {
           // Convert nutzaps (kind 9321) using nutzapToMessage

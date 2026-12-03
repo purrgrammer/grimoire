@@ -8,6 +8,7 @@ import {
   isAudioURL,
 } from "applesauce-core/helpers/url";
 import { cn } from "@/lib/utils";
+import { useBlobFallback } from "@/hooks/useBlobFallback";
 
 interface MediaEmbedProps {
   url: string;
@@ -15,6 +16,11 @@ interface MediaEmbedProps {
   alt?: string;
   preset?: "inline" | "thumbnail" | "grid" | "preview" | "banner";
   className?: string;
+  /**
+   * Pubkey of the event this media came from. When a Blossom URL fails to
+   * load, the blob is looked for on this author's kind 10063 servers (BUD-03).
+   */
+  author?: string;
 
   // Image-specific
   enableZoom?: boolean; // default: true for images
@@ -137,6 +143,7 @@ export function MediaEmbed({
   alt,
   preset = "inline",
   className = "",
+  author,
   enableZoom = true,
   showControls = true,
   onAudioClick,
@@ -150,6 +157,9 @@ export function MediaEmbed({
   const [isLoading, setIsLoading] = useState(true);
   const [isLoaded, setIsLoaded] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
+  // `url` is what the event said; `src` is where the element loads it from,
+  // which differs only after a Blossom fallback found the blob elsewhere.
+  const { src, recover, reset } = useBlobFallback(url, author);
 
   // Auto-detect media type if not specified
   const mediaType =
@@ -179,12 +189,17 @@ export function MediaEmbed({
   }, [url]);
 
   const handleError = () => {
-    setIsLoading(false);
-    setError(true);
-    if (onErrorCallback) {
-      const error = new Error("Failed to load media");
-      onErrorCallback(error);
-    }
+    // Before giving up, see whether another Blossom server has the blob. For
+    // anything that is not a blob URL this settles "failed" without a request.
+    void recover().then((outcome) => {
+      if (outcome !== "failed") return;
+      setIsLoading(false);
+      setError(true);
+      if (onErrorCallback) {
+        const error = new Error("Failed to load media");
+        onErrorCallback(error);
+      }
+    });
   };
 
   const handleLoad = () => {
@@ -194,6 +209,7 @@ export function MediaEmbed({
   };
 
   const handleRetry = () => {
+    reset();
     setError(false);
     setIsLoading(true);
     setRetryCount((prev) => prev + 1);
@@ -258,7 +274,7 @@ export function MediaEmbed({
           {/* Image with fade-in */}
           <img
             key={retryCount} // Force remount on retry
-            src={url}
+            src={src}
             alt={alt || "Image"}
             loading="lazy"
             className={cn(
@@ -294,7 +310,7 @@ export function MediaEmbed({
         {/* Image with fade-in */}
         <img
           key={retryCount} // Force remount on retry
-          src={url}
+          src={src}
           alt={alt || "Image"}
           loading="lazy"
           className={cn(
@@ -340,7 +356,7 @@ export function MediaEmbed({
           {/* Video with fade-in */}
           <video
             key={retryCount} // Force remount on retry
-            src={url}
+            src={src}
             className={cn(
               "w-full h-full",
               presetStyles.roundedClass,
@@ -379,7 +395,7 @@ export function MediaEmbed({
         <Mic className="w-4 h-4 text-muted-foreground flex-shrink-0" />
         {!onAudioClick ? (
           <audio
-            src={url}
+            src={src}
             controls={showControls}
             className="flex-1 h-8"
             controlsList="nodownload"

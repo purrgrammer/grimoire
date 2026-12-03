@@ -6,13 +6,40 @@ import {
   getTrackImage,
   getTrackMetadata,
   getTrackHashtags,
+  getTrackLyrics,
 } from "@/lib/music-helpers";
+import { useSettings } from "@/hooks/useSettings";
 import { BaseEventContainer, ClickableEventTitle } from "./BaseEventRenderer";
 import type { BaseEventProps } from "./BaseEventRenderer";
 import { MediaEmbed } from "../MediaEmbed";
 import { Label } from "@/components/ui/label";
 import { UserName } from "../UserName";
 import { Music, Bot } from "lucide-react";
+
+/**
+ * Album art for the feed card. Only rendered while the "load media" setting is
+ * on: with it off the card stays text-only, so scrolling a feed makes no
+ * request to the artwork host.
+ */
+export function TrackCoverArt({ event }: { event: NostrEvent }) {
+  const { settings } = useSettings();
+  const loadMedia = settings?.appearance?.loadMedia ?? true;
+  const image = getTrackImage(event);
+  if (!loadMedia || !image) return null;
+
+  return (
+    <div className="size-16 shrink-0 overflow-hidden rounded-md">
+      <MediaEmbed
+        url={image}
+        type="image"
+        alt={getTrackTitle(event) || "Album art"}
+        preset="grid"
+        enableZoom
+        className="size-full"
+      />
+    </div>
+  );
+}
 
 export function MusicTrackRenderer({ event }: BaseEventProps) {
   const title = getTrackTitle(event);
@@ -23,39 +50,42 @@ export function MusicTrackRenderer({ event }: BaseEventProps) {
 
   return (
     <BaseEventContainer event={event}>
-      <div className="flex flex-col gap-1">
-        {/* Title */}
-        <ClickableEventTitle
-          event={event}
-          className="text-base font-semibold flex items-center gap-1.5"
-        >
-          <Music className="size-4 text-muted-foreground flex-shrink-0" />
-          {title || "Untitled Track"}
-        </ClickableEventTitle>
+      <div className="flex min-w-0 items-start gap-3">
+        <TrackCoverArt event={event} />
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          {/* Title */}
+          <ClickableEventTitle
+            event={event}
+            className="text-base font-semibold flex items-center gap-1.5"
+          >
+            <Music className="size-4 text-muted-foreground flex-shrink-0" />
+            {title || "Untitled Track"}
+          </ClickableEventTitle>
 
-        {/* Artist */}
-        {artist && (
-          <div className="text-sm text-muted-foreground">{artist}</div>
-        )}
+          {/* Artist */}
+          {artist && (
+            <div className="text-sm text-muted-foreground">{artist}</div>
+          )}
 
-        {/* Tags */}
-        {(hashtags.length > 0 || metadata.aiGenerated) && (
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {hashtags.map((tag) => (
-              <Label key={tag} size="sm">
-                {tag}
-              </Label>
-            ))}
-            {metadata.aiGenerated && (
-              <Label size="sm">
-                <span className="inline-flex items-center gap-1">
-                  <Bot className="size-3" />
-                  ai
-                </span>
-              </Label>
-            )}
-          </div>
-        )}
+          {/* Tags */}
+          {(hashtags.length > 0 || metadata.aiGenerated) && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {hashtags.map((tag) => (
+                <Label key={tag} size="sm">
+                  {tag}
+                </Label>
+              ))}
+              {metadata.aiGenerated && (
+                <Label size="sm">
+                  <span className="inline-flex items-center gap-1">
+                    <Bot className="size-3" />
+                    ai
+                  </span>
+                </Label>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Audio player */}
@@ -75,7 +105,7 @@ export function MusicTrackDetailRenderer({ event }: { event: NostrEvent }) {
   const image = getTrackImage(event);
   const metadata = getTrackMetadata(event);
 
-  const hasLyrics = event.content && event.content.trim().length > 0;
+  const lyrics = getTrackLyrics(event);
 
   return (
     <div className="flex flex-col h-full bg-background overflow-y-auto">
@@ -121,13 +151,13 @@ export function MusicTrackDetailRenderer({ event }: { event: NostrEvent }) {
         </div>
 
         {/* Lyrics / Content */}
-        {hasLyrics && (
+        {lyrics && (
           <div className="space-y-2">
             <h2 className="text-sm font-semibold text-muted-foreground">
               Lyrics
             </h2>
             <pre className="text-sm whitespace-pre-wrap break-words">
-              {event.content}
+              {lyrics}
             </pre>
           </div>
         )}

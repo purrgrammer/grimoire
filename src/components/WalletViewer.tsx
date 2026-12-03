@@ -58,7 +58,7 @@ import ConnectWalletDialog from "./ConnectWalletDialog";
 import { RelayLink } from "@/components/nostr/RelayLink";
 import {
   parseZapRequest,
-  getInvoiceDescription,
+  getTransactionDescription,
   type ZapRequestInfo,
 } from "@/lib/wallet-utils";
 import { getMempoolUrl } from "@/lib/mempool";
@@ -363,8 +363,7 @@ function TransactionLabel({ transaction }: { transaction: Transaction }) {
   // Not a zap - use original description, invoice description, or default label
   if (!zapInfo) {
     const description =
-      transaction.description ||
-      getInvoiceDescription(transaction) ||
+      getTransactionDescription(transaction).text ||
       (transaction.type === "incoming" ? "Received" : "Payment");
 
     return <span className="text-sm truncate">{description}</span>;
@@ -708,7 +707,7 @@ export default function WalletViewer() {
       toast.success("Payment sent successfully");
       resetSendDialog();
       setSendDialogOpen(false);
-      // Notifications will automatically refresh transactions
+      // payInvoice resyncs the transaction list (see useWallet)
     } catch (error) {
       console.error("Payment failed:", error);
       toast.error(error instanceof Error ? error.message : "Payment failed");
@@ -1264,21 +1263,31 @@ export default function WalletViewer() {
 
                 <div className="space-y-2">
                   {(() => {
-                    const description =
-                      selectedTransaction.description ||
-                      getInvoiceDescription(selectedTransaction);
-                    const isZap = parseZapRequest(selectedTransaction);
+                    if (parseZapRequest(selectedTransaction)) return null;
+                    const { text, identifier } =
+                      getTransactionDescription(selectedTransaction);
 
                     return (
-                      description &&
-                      !isZap && (
-                        <div>
-                          <Label className="text-xs text-muted-foreground">
-                            Description
-                          </Label>
-                          <p className="text-sm">{description}</p>
-                        </div>
-                      )
+                      <>
+                        {text && (
+                          <div>
+                            <Label className="text-xs text-muted-foreground">
+                              Description
+                            </Label>
+                            <p className="text-sm">{text}</p>
+                          </div>
+                        )}
+                        {identifier && identifier !== text && (
+                          <div>
+                            <Label className="text-xs text-muted-foreground">
+                              Lightning Address
+                            </Label>
+                            <p className="text-sm font-mono break-all">
+                              {identifier}
+                            </p>
+                          </div>
+                        )}
+                      </>
                     );
                   })()}
 

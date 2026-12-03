@@ -13,7 +13,48 @@
  * opened; the store does not.
  */
 
+import { NIP29_READ_MAX_FUTURE_SECS } from "@/lib/nip29/unread";
 import type { NostrEvent } from "@/types/nostr";
+
+/** The only kind the window holds: what the row previews and the badge counts. */
+export const GROUP_WINDOW_KIND = 9;
+
+/**
+ * Which of `groupIds` an event the relay delivered belongs in, if any.
+ *
+ * The REQ asks for `kinds:[9]`, and a relay is not obliged to honour it — the
+ * client is the only thing that checks. An `h`-tagged event of another kind
+ * that slips through is typically a `kind:9000`/`9001` signed by an admin or by
+ * the relay itself, and as the newest event in the window it became the row's
+ * "last message": the admin's name beside whatever that event's content was
+ * (#292), and one more unread in the badge.
+ */
+export function groupWindowTarget(
+  event: NostrEvent,
+  groupIds: readonly string[],
+): string | undefined {
+  if (event.kind !== GROUP_WINDOW_KIND) return undefined;
+  const groupId = event.tags.find((t) => t[0] === "h")?.[1];
+  return groupId && groupIds.includes(groupId) ? groupId : undefined;
+}
+
+/**
+ * The message a group's row shows: the newest one that has happened.
+ *
+ * `created_at` is author-chosen, so "first in a newest-first window" is whoever
+ * dated their message furthest ahead — and it stays first, under every real
+ * message that follows, until the clock catches up. The bound is the unread
+ * count's own, so the row and the badge agree on what exists. A window holding
+ * nothing but future-dated messages has no last message, which sorts the group
+ * with the silent ones instead of pinning it to the top.
+ */
+export function lastGroupMessage(
+  window: readonly NostrEvent[] | undefined,
+  nowSecs = Math.floor(Date.now() / 1000),
+): NostrEvent | undefined {
+  const upper = nowSecs + NIP29_READ_MAX_FUTURE_SECS;
+  return window?.find((event) => event.created_at <= upper);
+}
 
 /**
  * Fold new events into one group's window.
