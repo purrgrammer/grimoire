@@ -32,8 +32,17 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 import { isAuthPreference } from "@/lib/type-guards";
+import { cn } from "@/lib/utils";
 import liveness from "@/services/relay-liveness";
 import { blocked$ } from "@/services/blocked-relays";
+import { useAddWindow } from "@/core/state";
+import { useCopy } from "@/hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
 
 /** Stable empty set so `use$` returning undefined does not remount the list. */
 const EMPTY_BLOCKED: ReadonlySet<string> = new Set();
@@ -64,10 +73,36 @@ function ConnViewer() {
   // enforced block from a relay that simply never appeared.
   const blockedRelays = [...blocked].sort();
 
+  // Per-window keys (issue #21): ↑/↓ walk the relays in the order shown
+  // (connected, disconnected, blocked), Enter opens one as clicking its name
+  // does, c copies its URL. The liveness rows repeat the same relays and are
+  // not walked.
+  const addWindow = useAddWindow();
+  const { copy: copyText } = useCopy();
+  const selection = useKeyboardSelection({
+    items: [
+      ...connectedRelays.map((r) => r.url),
+      ...disconnectedRelays.map((r) => r.url),
+      ...blockedRelays,
+    ],
+    getId: (url) => url,
+    label: "Relay",
+    onOpen: (url) => addWindow("relay", { url }),
+  });
+  useWindowKeyActions({
+    ...selection.actions,
+    copy: () => {
+      if (!selection.selectedItem) return false;
+      void copyText(selection.selectedItem);
+      toast.success("Relay URL copied");
+    },
+  });
+
   return (
     <div className="h-full w-full flex flex-col bg-background text-foreground">
       {/* Relay List */}
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto" {...selection.listProps}>
+        <KeyboardSelectionStatus status={selection.status} />
         {relayList.length === 0 && (
           <div className="text-center text-muted-foreground font-mono text-sm p-4">
             No relays in pool
@@ -81,7 +116,12 @@ function ConnViewer() {
               Connected ({connectedRelays.length})
             </div>
             {connectedRelays.map((relay) => (
-              <RelayCard key={relay.url} relay={relay} />
+              <div
+                key={relay.url}
+                {...selectedItemProps(selection.isSelected(relay.url))}
+              >
+                <RelayCard relay={relay} />
+              </div>
             ))}
           </>
         )}
@@ -93,7 +133,12 @@ function ConnViewer() {
               Disconnected ({disconnectedRelays.length})
             </div>
             {disconnectedRelays.map((relay) => (
-              <RelayCard key={relay.url} relay={relay} />
+              <div
+                key={relay.url}
+                {...selectedItemProps(selection.isSelected(relay.url))}
+              >
+                <RelayCard relay={relay} />
+              </div>
             ))}
           </>
         )}
@@ -107,7 +152,11 @@ function ConnViewer() {
             {blockedRelays.map((url) => (
               <div
                 key={url}
-                className="px-4 py-2 flex items-center gap-2 border-b border-border/50"
+                {...selectedItemProps(selection.isSelected(url))}
+                className={cn(
+                  "px-4 py-2 flex items-center gap-2 border-b border-border/50",
+                  selectedItemProps(selection.isSelected(url)).className,
+                )}
               >
                 <RelayLink url={url} />
                 <Label size="sm">kind 10006</Label>

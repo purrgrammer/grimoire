@@ -27,7 +27,14 @@ import {
 } from "lucide-react";
 import { Virtuoso } from "react-virtuoso";
 import { useWallet } from "@/hooks/useWallet";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
 import { useCopy } from "@/hooks/useCopy";
+import { cn } from "@/lib/utils";
 import { useFeedHomeEnd } from "@/hooks/useFeedHomeEnd";
 import { useGrimoire } from "@/core/state";
 import { decode as decodeBolt11 } from "light-bolt11-decoder";
@@ -851,6 +858,56 @@ export default function WalletViewer() {
     return items;
   }, [transactions]);
 
+  // Per-window keys (issue #21): ↑/↓ walk the transactions, Enter opens the
+  // selected one's details (as clicking it does) and i opens them with the raw
+  // data shown; c copies its payment hash, else its invoice; r refreshes the
+  // balance and reloads the list.
+  const { copy: copyTxId } = useCopy();
+  const txId = (tx: Transaction) =>
+    tx.payment_hash || tx.invoice || `tx-${transactions.indexOf(tx)}`;
+  const selection = useKeyboardSelection({
+    items: isConnected ? transactions : [],
+    getId: txId,
+    label: "Transaction",
+    onOpen: handleTransactionClick,
+    // The virtualized list also holds the day markers.
+    scrollToIndex: (index) =>
+      virtuosoRef.current?.scrollIntoView({
+        index: transactionsWithMarkers.findIndex(
+          (item) =>
+            item.type === "transaction" && item.data === transactions[index],
+        ),
+        behavior: "auto",
+      }),
+  });
+  const selectedTxId = selection.selectedItem
+    ? txId(selection.selectedItem)
+    : null;
+  useWindowKeyActions({
+    ...selection.actions,
+    info: () => {
+      if (!selection.selectedItem) return false;
+      handleTransactionClick(selection.selectedItem);
+      setShowRawTransaction(true);
+    },
+    copy: () => {
+      const tx = selection.selectedItem;
+      const id = tx?.payment_hash || tx?.invoice;
+      if (!id) return false;
+      void copyTxId(id);
+      toast.success(
+        tx?.payment_hash ? "Payment hash copied" : "Invoice copied",
+      );
+    },
+    refresh: () => {
+      if (!isConnected) return false;
+      void handleRefreshBalance();
+      if (walletMethods.includes("list_transactions") && !txLoading) {
+        void retryLoadTransactions();
+      }
+    },
+  });
+
   if (!isConnected) {
     return (
       <div className="flex h-full items-center justify-center p-8">
@@ -1102,7 +1159,9 @@ export default function WalletViewer() {
       <div
         className="flex-1 overflow-hidden flex justify-center"
         onKeyDown={handleFeedKeyDown}
+        {...selection.listProps}
       >
+        <KeyboardSelectionStatus status={selection.status} />
         <div className="w-full max-w-md">
           {walletMethods.includes("list_transactions") ? (
             txLoading ? (
@@ -1153,7 +1212,11 @@ export default function WalletViewer() {
                   return (
                     <div
                       key={tx.payment_hash || index}
-                      className="flex items-center justify-between border-b border-border px-4 py-2.5 hover:bg-muted/50 transition-colors flex-shrink-0 cursor-pointer"
+                      {...selectedItemProps(txId(tx) === selectedTxId)}
+                      className={cn(
+                        "flex items-center justify-between border-b border-border px-4 py-2.5 hover:bg-muted/50 transition-colors flex-shrink-0 cursor-pointer",
+                        selectedItemProps(txId(tx) === selectedTxId).className,
+                      )}
                       onClick={() => handleTransactionClick(tx)}
                     >
                       <div className="flex items-center gap-3 min-w-0 flex-1">
