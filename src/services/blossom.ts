@@ -13,9 +13,14 @@
  */
 
 import {
-  BlossomClient,
+  Actions,
+  createDeleteAuth,
+  createListAuth,
+  createMirrorAuth,
+  createUploadAuth,
   type BlobDescriptor,
   type SignedEvent,
+  type Signer,
   getServersFromServerListEvent,
 } from "blossom-client-sdk";
 import type { EventTemplate } from "nostr-tools/core";
@@ -61,8 +66,7 @@ export interface ServerCheckResult {
  * Get signer function for the active account
  * Compatible with blossom-client-sdk's signer interface
  */
-function getActiveSigner():
-  ((event: EventTemplate) => Promise<SignedEvent>) | null {
+function getActiveSigner(): Signer | null {
   const account = accountManager.active;
   if (!account?.signer) return null;
 
@@ -75,6 +79,29 @@ function getActiveSigner():
     return signed as SignedEvent;
   };
 }
+
+/**
+ * Per-call auth handlers, built from a signer.
+ *
+ * blossom-client-sdk 5 replaced the `BlossomClient` class with plain functions
+ * that take an `onAuth` callback per call. These carry over what the class did:
+ * an auth event is signed only when the server challenges for one (401), and
+ * an upload's auth names the type the server asked for (`upload` or `media`).
+ * No `onPayment` handler is passed anywhere, as before — a server asking for
+ * payment fails the call.
+ */
+const uploadAuth =
+  (signer: Signer) =>
+  (_server: unknown, sha256: string, type: "upload" | "media") =>
+    createUploadAuth(signer, sha256, { type });
+const listAuth = (signer: Signer) => () => createListAuth(signer);
+const deleteAuth = (signer: Signer) => (_server: unknown, sha256: string) =>
+  createDeleteAuth(signer, sha256);
+const mirrorAuth = (signer: Signer) => (_server: unknown, sha256: string) =>
+  createMirrorAuth(signer, sha256);
+
+/** Server root, as `BlossomClient` normalized it. */
+const serverRoot = (serverUrl: string) => new URL("/", serverUrl);
 
 /**
  * Get user's Blossom servers from their kind 10063 event
@@ -201,8 +228,9 @@ export async function uploadBlob(
     throw new Error("No active account or signer available");
   }
 
-  const client = new BlossomClient(serverUrl, signer);
-  const blob = await client.uploadBlob(file);
+  const blob = await Actions.uploadBlob(serverRoot(serverUrl), file, {
+    onAuth: uploadAuth(signer),
+  });
 
   return {
     blob,
@@ -232,8 +260,9 @@ export async function uploadBlobToServers(
   // Upload to servers in parallel
   const uploads = servers.map(async (server) => {
     try {
-      const client = new BlossomClient(server, signer);
-      const blob = await client.uploadBlob(file);
+      const blob = await Actions.uploadBlob(serverRoot(server), file, {
+        onAuth: uploadAuth(signer),
+      });
       results.push({ blob, server });
     } catch (error) {
       errors.push({
@@ -258,11 +287,12 @@ export async function listBlobs(
 ): Promise<BlobDescriptor[]> {
   const signer = getActiveSigner();
 
-  // BlossomClient can work without signer for listing public blobs
-  const client = new BlossomClient(serverUrl, signer || undefined);
-
-  const blobs = await client.listBlobs(pubkey, options);
-  return blobs;
+  // Listing works without a signer for public blobs; one is only asked for if
+  // the server challenges.
+  return Actions.listBlobs(serverRoot(serverUrl), pubkey, {
+    ...options,
+    ...(signer ? { onAuth: listAuth(signer) } : {}),
+  });
 }
 
 /**
@@ -278,8 +308,9 @@ export async function deleteBlob(
     throw new Error("No active account or signer available");
   }
 
-  const client = new BlossomClient(serverUrl, signer);
-  await client.deleteBlob(sha256);
+  await Actions.deleteBlob(serverRoot(serverUrl), sha256, {
+    onAuth: deleteAuth(signer),
+  });
 }
 
 /**
@@ -309,9 +340,9 @@ export async function mirrorBlob(
     uploaded: 0, // Unknown
   };
 
-  const client = new BlossomClient(targetServer, signer);
-  const result = await client.mirrorBlob(blobDescriptor);
-  return result;
+  return Actions.mirrorBlob(serverRoot(targetServer), blobDescriptor, {
+    onAuth: mirrorAuth(signer),
+  });
 }
 
 /**

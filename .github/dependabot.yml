@@ -50,10 +50,8 @@ updates:
           - "@types/*"
         update-types: ["minor", "patch"]
     ignore:
-      # Blocked or deliberately deferred. Reasons and blockers: #274, #275, #276.
+      # Blocked or deliberately deferred. Reasons and blockers: #274, #276.
       - dependency-name: react-mosaic-component
-        update-types: ["version-update:semver-major"]
-      - dependency-name: blossom-client-sdk
         update-types: ["version-update:semver-major"]
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
