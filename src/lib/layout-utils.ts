@@ -1,5 +1,11 @@
 import type { LayoutConfig } from "@/types/app";
-import { makeBinarySplit, type LayoutNode } from "./layout-tree";
+import {
+  layoutLeaves,
+  makeBinarySplit,
+  mapLayoutIds,
+  splitShares,
+  type LayoutNode,
+} from "./layout-tree";
 
 /**
  * Statistics about the layout tree structure
@@ -274,4 +280,133 @@ export function insertWindow(
     secondNode,
     config.splitPercentage,
   );
+}
+
+/**
+ * Swaps the positions of two windows in the layout tree.
+ *
+ * Only the two leaves change places: every split, direction and share stays
+ * as it was, so the result is the same shape of tree the layout already is
+ * (and already is on the wire, in a spellbook). Returns the input untouched
+ * when either window is missing or both are the same.
+ */
+export function swapLeaves(
+  layout: LayoutNode | null,
+  a: string,
+  b: string,
+): LayoutNode | null {
+  if (layout === null || a === b) return layout;
+  const leaves = layoutLeaves(layout);
+  if (!leaves.includes(a) || !leaves.includes(b)) return layout;
+  return mapLayoutIds(layout, (id) => (id === a ? b : id === b ? a : id));
+}
+
+/** How far one resize step moves a divider, in percentage points. */
+export const RESIZE_STEP = 5;
+/** A resize never leaves a pane smaller than this share of its split. */
+export const MIN_SPLIT_PERCENTAGE = 10;
+
+/**
+ * Moves the divider nearest to a window, along one axis.
+ *
+ * `direction` is where the divider goes. The divider belongs to the closest
+ * enclosing split on the matching axis — a row split for left/right, a column
+ * split for up/down — which is the one a user would drag. Inside that split
+ * (which may have more than two panes) it is the divider on the window's
+ * `direction` side, or the one on its other side when the window is the last
+ * pane that way; so "right" from the leftmost pane pushes its right edge out,
+ * and "right" from the rightmost pane pulls its left edge in, as a two-pane
+ * split always behaved. Only the two panes either side of the divider change
+ * share, and neither goes below `MIN_SPLIT_PERCENTAGE`.
+ *
+ * Returns the input untouched when the window is not in the tree, has no
+ * enclosing split on that axis, or the divider is already at its limit.
+ */
+export function resizeLeaf(
+  layout: LayoutNode | null,
+  windowId: string,
+  direction: "left" | "right" | "up" | "down",
+  step: number = RESIZE_STEP,
+): LayoutNode | null {
+  if (layout === null) return layout;
+  const axis = direction === "left" || direction === "right" ? "row" : "column";
+  const forward = direction === "right" || direction === "down";
+
+  let changed = false;
+
+  // Returns the rewritten subtree, whether the window is inside it, and
+  // whether a divider below this point has already been moved.
+  const visit = (
+    node: LayoutNode,
+  ): { node: LayoutNode; found: boolean; done: boolean } => {
+    if (typeof node === "string") {
+      return { node, found: node === windowId, done: false };
+    }
+    if (node.type === "tabs") {
+      return { node, found: node.tabs.includes(windowId), done: false };
+    }
+    let index = -1;
+    let child: { node: LayoutNode; found: boolean; done: boolean } | null =
+      null;
+    for (let i = 0; i < node.children.length && child === null; i++) {
+      const result = visit(node.children[i]);
+      if (result.found) {
+        index = i;
+        child = result;
+      }
+    }
+    if (child === null) return { node, found: false, done: false };
+
+    const children = node.children.map((c, i) =>
+      i === index ? child!.node : c,
+    );
+    if (child.done || node.direction !== axis) {
+      return {
+        node: child.done ? { ...node, children } : node,
+        found: true,
+        done: child.done,
+      };
+    }
+
+    // The divider on the window's `direction` side, else the one behind it.
+    // Dividers sit between panes j and j+1.
+    const last = children.length - 1;
+    const divider = forward
+      ? index < last
+        ? index
+        : index - 1
+      : index > 0
+        ? index - 1
+        : index;
+    if (divider < 0 || divider >= last) {
+      // A single pane: nothing to move here; keep looking upward.
+      return { node, found: true, done: false };
+    }
+    const shares = splitShares(node);
+    const before = shares[divider];
+    const after = shares[divider + 1];
+    const delta = forward ? step : -step;
+    // Clamp so neither pane beside the divider drops below the minimum.
+    const moved = Math.min(
+      before + after - MIN_SPLIT_PERCENTAGE,
+      Math.max(MIN_SPLIT_PERCENTAGE, before + delta),
+    );
+    if (moved === before) {
+      return { node, found: true, done: true };
+    }
+    changed = true;
+    const splitPercentages = shares.map((p, i) =>
+      i === divider ? moved : i === divider + 1 ? before + after - moved : p,
+    );
+    return {
+      node: { ...node, children, splitPercentages },
+      found: true,
+      done: true,
+    };
+  };
+
+  const result = visit(layout);
+  // Unchanged (no such divider, or at its limit): hand back the same object,
+  // so nothing re-renders or is persisted.
+  return changed ? result.node : layout;
 }

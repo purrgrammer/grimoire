@@ -67,15 +67,38 @@ describe("matchShortcut", () => {
     ).toBe("focus-down");
   });
 
-  it("leaves bare arrows (scrolling) and Alt/Shift combinations alone", () => {
-    expect(matchShortcut(key("ArrowDown"))).toBeNull();
+  it("moves the window on Alt + Cmd/Ctrl + arrow", () => {
     expect(
       matchShortcut(key("ArrowLeft", { metaKey: true, altKey: true })),
+    ).toBe("move-left");
+    expect(
+      matchShortcut(key("ArrowDown", { ctrlKey: true, altKey: true })),
+    ).toBe("move-down");
+  });
+
+  it("resizes on Shift + Alt + Cmd/Ctrl + arrow, and repeats while held", () => {
+    const mods = { metaKey: true, altKey: true, shiftKey: true };
+    expect(matchShortcut(key("ArrowRight", mods))).toBe("resize-right");
+    expect(matchShortcut(key("ArrowUp", { ...mods, repeat: true }))).toBe(
+      "resize-up",
+    );
+    expect(
+      matchShortcut(
+        key("ArrowLeft", { ctrlKey: true, altKey: true, shiftKey: true }),
+      ),
+    ).toBe("resize-left");
+  });
+
+  it("leaves bare arrows, Alt+arrows and Shift+Cmd+arrows alone", () => {
+    // Scrolling, word movement, and select-to-line-end respectively.
+    expect(matchShortcut(key("ArrowDown"))).toBeNull();
+    expect(matchShortcut(key("ArrowLeft", { altKey: true }))).toBeNull();
+    expect(
+      matchShortcut(key("ArrowLeft", { altKey: true, shiftKey: true })),
     ).toBeNull();
     expect(
       matchShortcut(key("ArrowLeft", { metaKey: true, shiftKey: true })),
     ).toBeNull();
-    expect(matchShortcut(key("ArrowLeft", { altKey: true }))).toBeNull();
   });
 
   it("ignores everything else", () => {
@@ -274,6 +297,15 @@ describe("cheat sheet", () => {
     );
     expect(documented).toEqual(
       expect.arrayContaining(["?", "N", "E", "D", "K", "mod+←↑↓→"]),
+    );
+  });
+
+  it("documents moving and resizing", () => {
+    const documented = SHORTCUT_GROUPS.flatMap((g) =>
+      g.shortcuts.map((s) => s.keys.join("+")),
+    );
+    expect(documented).toEqual(
+      expect.arrayContaining(["alt+mod+←↑↓→", "shift+alt+mod+←↑↓→"]),
     );
   });
 

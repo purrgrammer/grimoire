@@ -8,6 +8,7 @@ import {
 } from "@/core/window-focus";
 import { commandLauncherEditModeAtom } from "@/core/command-launcher-state";
 import { reconstructCommand } from "@/lib/command-reconstructor";
+import { resizeLeaf, swapLeaves } from "@/lib/layout-utils";
 import {
   isLeaveFieldKey,
   matchShortcut,
@@ -58,10 +59,11 @@ export function useKeyboardShortcuts({
   openCommandLauncher,
   openHelp,
 }: KeyboardShortcutHandlers) {
-  const { state } = useGrimoire();
+  const { state, updateLayout } = useGrimoire();
   const [focusedWindowId, setFocusedWindowId] = useAtom(focusedWindowIdAtom);
   const setEditMode = useSetAtom(commandLauncherEditModeAtom);
   const windows = state.windows;
+  const layout = state.workspaces[state.activeWorkspaceId]?.layout ?? null;
 
   useEffect(() => {
     const track = (event: Event) => {
@@ -171,6 +173,28 @@ export function useKeyboardShortcuts({
         case "focus-down":
           if (!moveFocus("down")) return;
           break;
+        default: {
+          // move-* and resize-*: rearrange the layout around the focused
+          // window. Both hand a new tree to `updateLayout`, the same path a
+          // drag takes; neither changes the tree's shape.
+          if (!focused) return;
+          const [verb, direction] = action.split("-") as [string, Direction];
+          if (verb === "move") {
+            const neighbour = pickWindowInDirection(
+              visibleWindows(),
+              focused.id,
+              direction,
+            );
+            const next = neighbour
+              ? swapLeaves(layout, focused.id, neighbour)
+              : layout;
+            if (next !== layout) updateLayout(next);
+          } else {
+            const next = resizeLeaf(layout, focused.id, direction);
+            if (next !== layout) updateLayout(next);
+          }
+          break;
+        }
       }
       // Ours: keep "n"/"e" out of the launcher input that is about to take
       // focus, and Cmd+Left/Right off the browser's history.
@@ -182,6 +206,8 @@ export function useKeyboardShortcuts({
   }, [
     focusedWindowId,
     windows,
+    layout,
+    updateLayout,
     setFocusedWindowId,
     setEditMode,
     openCommandLauncher,
