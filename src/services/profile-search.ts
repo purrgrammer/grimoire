@@ -14,7 +14,7 @@ import db from "./db";
  * Searchable text for a profile. Names carrying NIP-30 shortcodes are indexed
  * both raw and flattened, so ":H::e::n::k::y:" matches a query for "henky".
  */
-function buildSearchText(
+function buildNameText(
   profile: ProfileSearchResult,
   emojis: EmojiTag[],
 ): string {
@@ -25,10 +25,18 @@ function buildSearchText(
     ? names.map((name) => emojiShortcodesToPlainText(name, emojis))
     : [];
 
-  return [...names, ...flattened, profile.nip05, profile.pubkey]
+  return [...names, ...flattened, profile.nip05]
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
+}
+
+/**
+ * What the index holds for a profile: its names, and its pubkey so a pasted
+ * hex prefix still resolves.
+ */
+function buildSearchText(nameText: string, pubkey: string): string {
+  return `${nameText} ${pubkey}`;
 }
 
 export interface ProfileSearchResult {
@@ -49,10 +57,23 @@ export interface ProfileSearchResult {
 class ProfileSearchService {
   private index: Index;
   private profiles: Map<string, ProfileSearchResult>;
+  /**
+   * Lowercased names and NIP-05 per pubkey, for matching INSIDE a name.
+   *
+   * The index tokenizes "forward": it knows every prefix of every word and
+   * nothing else, so "kamoto" never finds "Satoshi Nakamoto" and "pamplona"
+   * never finds "vitorpamplona". Indexing every substring instead ("full")
+   * would also do it for each 64-character pubkey — two thousand entries per
+   * profile — so the index keeps answering prefixes, which rank first, and a
+   * linear pass over these strings supplies the rest. No pubkey in here: a
+   * two-letter query would match the hex of nearly everyone.
+   */
+  private nameTexts: Map<string, string>;
   private initialized = false;
 
   constructor() {
     this.profiles = new Map();
+    this.nameTexts = new Map();
     this.index = new Index({
       tokenize: "forward",
       cache: true,
@@ -79,8 +100,10 @@ class ProfileSearchService {
           nip05: metadata?.nip05,
           picture: metadata?.picture,
         };
+        const nameText = buildNameText(result, profile.emojis ?? []);
         this.profiles.set(pubkey, result);
-        this.index.add(pubkey, buildSearchText(result, profile.emojis ?? []));
+        this.nameTexts.set(pubkey, nameText);
+        this.index.add(pubkey, buildSearchText(nameText, pubkey));
       }
       console.debug(
         `[ProfileSearch] Loaded ${cachedProfiles.length} profiles from IndexedDB`,
@@ -120,12 +143,11 @@ class ProfileSearchService {
       event,
     };
 
+    const nameText = buildNameText(profile, getEmojiTags(event));
     this.profiles.set(pubkey, profile);
+    this.nameTexts.set(pubkey, nameText);
 
-    await this.index.addAsync(
-      pubkey,
-      buildSearchText(profile, getEmojiTags(event)),
-    );
+    await this.index.addAsync(pubkey, buildSearchText(nameText, pubkey));
   }
 
   /**
@@ -142,6 +164,7 @@ class ProfileSearchService {
    */
   async removeProfile(pubkey: string): Promise<void> {
     this.profiles.delete(pubkey);
+    this.nameTexts.delete(pubkey);
     await this.index.removeAsync(pubkey);
   }
 
@@ -163,10 +186,24 @@ class ProfileSearchService {
       return items;
     }
 
-    // Search index (lowercase for case-insensitive search)
-    const ids = (await this.index.searchAsync(query.toLowerCase(), {
-      limit: limit + offset,
+    const needle = query.trim().toLowerCase();
+    const wanted = limit + offset;
+
+    // Prefix matches first, in the index's own order.
+    const ids = (await this.index.searchAsync(needle, {
+      limit: wanted,
     })) as string[];
+
+    // Then names that merely CONTAIN the query, until the page is full. One
+    // pass over a Map of short strings; it stops as soon as it has enough.
+    if (ids.length < wanted) {
+      const seen = new Set(ids);
+      for (const [pubkey, nameText] of this.nameTexts) {
+        if (seen.has(pubkey) || !nameText.includes(needle)) continue;
+        ids.push(pubkey);
+        if (ids.length >= wanted) break;
+      }
+    }
 
     // Map IDs to profiles
     const items = ids
