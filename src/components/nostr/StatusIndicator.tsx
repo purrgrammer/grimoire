@@ -1,3 +1,4 @@
+import { createElement } from "react";
 import { CircleDot, CheckCircle2, XCircle, FileEdit } from "lucide-react";
 import { getStatusType } from "@/lib/nip34-helpers";
 
@@ -87,7 +88,7 @@ export function StatusIndicator({
       ? "merged"
       : getStatusType(effectiveKind) || "open";
 
-  const StatusIcon = getStatusIcon(effectiveKind);
+  const statusIcon = getStatusIcon(effectiveKind);
 
   if (variant === "badge") {
     const badgeClasses = getStatusBadgeClasses(effectiveKind);
@@ -95,7 +96,7 @@ export function StatusIndicator({
       <span
         className={`inline-flex w-fit items-center gap-1.5 px-2 py-1 text-xs font-medium border rounded-sm ${badgeClasses} ${className}`}
       >
-        <StatusIcon className="size-3.5" />
+        {createElement(statusIcon, { className: "size-3.5" })}
         <span className="capitalize">{statusText}</span>
       </span>
     );
@@ -105,7 +106,7 @@ export function StatusIndicator({
   const colorClass = getStatusColorClass(effectiveKind);
   return (
     <span className={`inline-flex items-center gap-1 text-xs ${className}`}>
-      <StatusIcon className={`size-3 ${colorClass}`} />
+      {createElement(statusIcon, { className: `size-3 ${colorClass}` })}
       <span className={colorClass}>{statusText}</span>
     </span>
   );

@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { createElement, useState, useMemo } from "react";
 import {
   ChevronRight,
   ChevronDown,
@@ -164,7 +164,7 @@ function TreeNode({
     }
   };
 
-  const Icon = isDirectory ? (isOpen ? FolderOpen : Folder) : getFileIcon(name);
+  const icon = isDirectory ? (isOpen ? FolderOpen : Folder) : getFileIcon(name);
 
   return (
     <div>
@@ -186,12 +186,12 @@ function TreeNode({
         ) : (
           <span className="size-3 flex-shrink-0" />
         )}
-        <Icon
-          className={cn(
+        {createElement(icon, {
+          className: cn(
             "size-4 flex-shrink-0",
             isDirectory ? "text-yellow-500" : "text-muted-foreground",
-          )}
-        />
+          ),
+        })}
         <span className="truncate">{name}</span>
       </button>
 
