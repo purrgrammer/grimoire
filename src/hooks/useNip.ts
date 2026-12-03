@@ -10,23 +10,27 @@ interface UseNipResult {
 }
 
 export function useNip(nipId: string): UseNipResult {
-  const [error, setError] = useState<Error | null>(null);
-  const [isFetching, setIsFetching] = useState(false);
-
-  // Live query that reactively updates when the NIP is cached
-  const cached = useLiveQuery(() => db.nips.get(nipId), [nipId]);
+  // Live query that reactively updates when the NIP is cached. `undefined`
+  // while the cache is being read, `null` once it is known not to hold it — so
+  // a NIP that is already cached is never fetched just because the first read
+  // had not landed yet.
+  const cached = useLiveQuery(
+    () => db.nips.get(nipId).then((nip) => nip ?? null),
+    [nipId],
+  );
+  // A failed fetch, stored against the NIP it was for.
+  const [failed, setFailed] = useState<{ nipId: string; error: Error } | null>(
+    null,
+  );
 
   useEffect(() => {
-    // If we already have it cached or are currently fetching, don't fetch again
-    if (cached || isFetching) return;
+    // Still reading the cache, or already cached: nothing to fetch.
+    if (cached !== null) return;
 
-    let isMounted = true;
-    setIsFetching(true);
+    let cancelled = false;
 
     async function fetchNip() {
       try {
-        setError(null);
-
         // Fetch from GitHub
         const url = getNipUrl(nipId);
         const response = await fetch(url);
@@ -45,14 +49,12 @@ export function useNip(nipId: string): UseNipResult {
           content: markdown,
           fetchedAt: Date.now(),
         });
-
-        if (isMounted) {
-          setIsFetching(false);
-        }
       } catch (err) {
-        if (isMounted) {
-          setError(err instanceof Error ? err : new Error("Unknown error"));
-          setIsFetching(false);
+        if (!cancelled) {
+          setFailed({
+            nipId,
+            error: err instanceof Error ? err : new Error("Unknown error"),
+          });
         }
       }
     }
@@ -60,13 +62,14 @@ export function useNip(nipId: string): UseNipResult {
     fetchNip();
 
     return () => {
-      isMounted = false;
+      cancelled = true;
     };
-  }, [nipId, cached, isFetching]);
+  }, [nipId, cached]);
 
+  const error = failed?.nipId === nipId ? failed.error : null;
   return {
     content: cached?.content ?? null,
-    loading: !cached && isFetching,
+    loading: !cached && !error,
     error,
   };
 }

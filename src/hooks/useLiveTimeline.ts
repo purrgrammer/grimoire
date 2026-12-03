@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { streamWithEose } from "@/lib/relay-subscription";
 import type { NostrEvent, Filter } from "nostr-tools";
 import { useEventStore, use$ } from "applesauce-react/hooks";
@@ -34,40 +34,65 @@ export function useLiveTimeline(
 ): UseLiveTimelineReturn {
   const eventStore = useEventStore();
   const { limit, stream = false } = options;
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
-  const [eoseReceived, setEoseReceived] = useState(false);
 
   // Stabilize filters and relays to prevent unnecessary re-renders
   const stableFilters = useStableValue(filters);
   const stableRelays = useStableArray(relays);
 
+  // One subscription per (id, filters, relays, limit, stream). Its status is
+  // stored against the run, so a new query starts loading, error-free and
+  // pre-EOSE instead of inheriting the previous query's state for a frame.
+  const run = useMemo(
+    () => ({
+      id,
+      filters: stableFilters,
+      relays: stableRelays,
+      limit,
+      stream,
+    }),
+    [id, stableFilters, stableRelays, limit, stream],
+  );
+  type RunStatus = { loading: boolean; error: Error | null; eose: boolean };
+  const [status, setStatus] = useState<{
+    run: typeof run;
+    status: RunStatus;
+  } | null>(null);
+  const current: RunStatus =
+    status?.run === run
+      ? status.status
+      : { loading: run.relays.length > 0, error: null, eose: false };
+  const { loading, error, eose: eoseReceived } = current;
+
   // 1. Subscription Effect - Fetch data and feed EventStore
   useEffect(() => {
-    if (relays.length === 0) {
-      setLoading(false);
-      return;
-    }
+    if (run.relays.length === 0) return;
 
-    setLoading(true);
-    setError(null);
-    setEoseReceived(false);
+    const update = (patch: Partial<RunStatus>) =>
+      setStatus((prev) => ({
+        run,
+        status: {
+          ...(prev?.run === run
+            ? prev.status
+            : { loading: true, error: null, eose: false }),
+          ...patch,
+        },
+      }));
 
     // Normalize filters to array
-    const filterArray = Array.isArray(filters) ? filters : [filters];
+    const filterArray = Array.isArray(run.filters)
+      ? run.filters
+      : [run.filters];
 
     // Add limit to filters if specified
     const filtersWithLimit = filterArray.map((f) => ({
       ...f,
-      limit: limit || f.limit,
+      limit: run.limit || f.limit,
     }));
 
-    const observable = streamWithEose(relays, filtersWithLimit, {
+    const observable = streamWithEose(run.relays, filtersWithLimit, {
       onEose: () => {
-        setEoseReceived(true);
-        if (!stream) {
-          setLoading(false);
-        }
+        // Only stop loading at EOSE if not streaming
+        update(run.stream ? { eose: true } : { eose: true, loading: false });
       },
     });
 
@@ -77,21 +102,18 @@ export function useLiveTimeline(
       () => {},
       (err: Error) => {
         console.error("LiveTimeline: Error", err);
-        setError(err);
-        setLoading(false);
+        update({ error: err, loading: false });
       },
       () => {
         // Only set loading to false if not streaming
-        if (!stream) {
-          setLoading(false);
-        }
+        if (!run.stream) update({ loading: false });
       },
     );
 
     return () => {
       subscription.unsubscribe();
     };
-  }, [id, stableFilters, stableRelays, limit, stream, eventStore]);
+  }, [run, eventStore]);
 
   // 2. Observable Effect - Read from EventStore
   const timelineEvents = use$(() => {
