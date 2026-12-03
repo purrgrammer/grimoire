@@ -4,6 +4,7 @@ import { profileLoader } from "@/services/loaders";
 import { getProfileContent } from "applesauce-core/helpers";
 import type { NostrEvent } from "@/types/nostr";
 import { groupSupportedKinds, groupSupportsAv } from "@/lib/nip29/livekit";
+import { groupFlags, type GroupFlags } from "@/lib/nip29/flags";
 
 /**
  * Check if a string is a valid nostr pubkey (64 character hex string)
@@ -27,6 +28,8 @@ export interface ResolvedGroupMetadata {
    * EMPTY means none — an AV-only space, which should be offered no composer.
    */
   supportedKinds?: number[];
+  /** `private` / `restricted` / `closed` / `hidden`, when the group has a 39000. */
+  flags?: GroupFlags;
 }
 
 /**
@@ -61,6 +64,7 @@ export async function resolveGroupMetadata(
       icon,
       source: "nip29",
       av: groupSupportsAv(metadataEvent),
+      flags: groupFlags(metadataEvent),
       ...(supportedKinds !== undefined ? { supportedKinds } : {}),
     };
   }

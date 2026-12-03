@@ -93,6 +93,7 @@ import { useJumpToMessage } from "@/hooks/useJumpToMessage";
 import { useAccount } from "@/hooks/useAccount";
 import { useLocale } from "@/hooks/useLocale";
 import { Label } from "./ui/label";
+import { GroupFlagLabels } from "./chat/GroupFlagLabels";
 import { KindRenderer } from "./nostr/kinds";
 import {
   getExternalIdentifierIcon,
@@ -1072,6 +1073,13 @@ export function ChatViewer({
    */
   const acceptsMessages = conversation?.metadata?.acceptsMessages;
 
+  // NIP-29 access flags. Each restricts NON-members, so nothing changes for a
+  // member — and `viewerIsMember` is undefined off NIP-29, which is not "no".
+  const groupFlagSet = conversation?.metadata?.groupFlags;
+  const outsider = conversation?.metadata?.viewerIsMember === false;
+  const cannotWrite = outsider && !!groupFlagSet?.restricted;
+  const cannotRead = outsider && !!groupFlagSet?.private;
+
   // Relays for this conversation (used for reactions on root post, etc.)
   const conversationRelays = useMemo(
     () => (conversation ? getConversationRelays(conversation) : []),
@@ -1908,6 +1916,20 @@ export function ChatViewer({
     [adapter, conversation, nip29PinnedIds],
   );
 
+  const [joinRequested, setJoinRequested] = useState<string>();
+  const requestJoin = useCallback(async () => {
+    if (!conversation || !adapter.joinConversation) return;
+    try {
+      await adapter.joinConversation(conversation);
+      setJoinRequested(conversation.id);
+      toast.success("Join request sent");
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not request to join",
+      );
+    }
+  }, [adapter, conversation]);
+
   /**
    * The other person in a 1:1 DM, when there is exactly one.
    *
@@ -2164,6 +2186,7 @@ export function ChatViewer({
               {/* Says the counterpart is automation, from their kind 0. A DM
                 heading is where someone decides how much to trust an answer. */}
               <BotMarker pubkey={dmPeer} className="w-4 h-4" />
+              <GroupFlagLabels flags={groupFlagSet} />
               {/* Copy Chat ID button */}
               {getChatIdentifier(conversation) && (
                 <button
@@ -2399,9 +2422,11 @@ export function ChatViewer({
             </div>
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-              {timeline === "incomplete"
-                ? "Message history is incomplete."
-                : "No messages yet. Start the conversation!"}
+              {cannotRead
+                ? "Only members can read this group."
+                : timeline === "incomplete"
+                  ? "Message history is incomplete."
+                  : "No messages yet. Start the conversation!"}
             </div>
           )}
         </div>
@@ -2413,6 +2438,25 @@ export function ChatViewer({
         {acceptsMessages === false ? (
           <div className="border-t px-2 py-1 text-center text-sm text-muted-foreground">
             This space carries live audio and video, not messages.
+          </div>
+        ) : cannotWrite ? (
+          // A `restricted` group takes messages from members only: the relay
+          // would refuse every send, so say why and offer the way in instead.
+          <div className="flex flex-wrap items-center justify-center gap-x-2 border-t px-2 py-1 text-center text-sm text-muted-foreground">
+            <span>Only members can write here.</span>
+            {groupFlagSet?.closed ? (
+              <span>The group is closed: joining needs an invite.</span>
+            ) : joinRequested === conversation.id ? (
+              <span>Join request sent.</span>
+            ) : canSign ? (
+              <button
+                type="button"
+                onClick={() => void requestJoin()}
+                className="text-primary hover:underline"
+              >
+                Request to join
+              </button>
+            ) : null}
           </div>
         ) : canSign ? (
           <ChatComposer
@@ -2484,7 +2528,7 @@ export function ChatViewer({
             />
           ))}
           composer={
-            canSign && acceptsMessages !== false ? (
+            canSign && acceptsMessages !== false && !cannotWrite ? (
               <ChatComposer
                 adapter={adapter}
                 conversation={conversation}
