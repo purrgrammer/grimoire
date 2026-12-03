@@ -16,6 +16,7 @@ export type ShortcutAction =
   | "new-window"
   | "edit-window"
   | "duplicate-window"
+  | "close-window"
   | "focus-left"
   | "focus-right"
   | "focus-up"
@@ -39,6 +40,7 @@ const SINGLE_KEYS: Record<string, ShortcutAction> = {
   n: "new-window",
   e: "edit-window",
   d: "duplicate-window",
+  k: "close-window",
 };
 
 const ARROWS: Record<string, ShortcutAction> = {
@@ -258,6 +260,10 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       {
         keys: ["D"],
         description: "Duplicate the focused window, editing its command first",
+      },
+      {
+        keys: ["K"],
+        description: "Close the focused window (press twice, or Enter)",
       },
     ],
   },

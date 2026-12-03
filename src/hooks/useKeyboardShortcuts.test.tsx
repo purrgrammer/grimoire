@@ -19,6 +19,10 @@ import { commandLauncherEditModeAtom } from "@/core/command-launcher-state";
 import { CURRENT_VERSION } from "@/lib/migrations";
 import type { GrimoireState, WindowInstance } from "@/types/app";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
+import {
+  CLOSE_CONFIRM_TIMEOUT_MS,
+  CloseWindowButton,
+} from "@/components/CloseWindowButton";
 
 const win = (id: string, commandString: string) =>
   ({ id, appId: "nip", props: {}, commandString }) as unknown as WindowInstance;
@@ -62,6 +66,7 @@ function Tile({ id }: { id: string }) {
       }}
     >
       <div data-window-id={id} tabIndex={-1} data-testid={`handle-${id}`} />
+      <CloseWindowButton onClose={() => onCloseWindow(id)} />
       <button>body of {id}</button>
       <input aria-label={`field in ${id}`} />
     </div>
@@ -71,6 +76,7 @@ function Tile({ id }: { id: string }) {
 let store: ReturnType<typeof createStore>;
 const openCommandLauncher = vi.fn();
 const openHelp = vi.fn();
+const onCloseWindow = vi.fn();
 
 function Harness({ tiles = ["left", "right"] }: { tiles?: string[] }) {
   useKeyboardShortcuts({ openCommandLauncher, openHelp });
@@ -101,6 +107,7 @@ beforeEach(() => {
   );
   openCommandLauncher.mockClear();
   openHelp.mockClear();
+  onCloseWindow.mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -271,6 +278,124 @@ describe("useKeyboardShortcuts", () => {
 
     expect(press("ArrowLeft", { metaKey: true })).toBe(true);
     expect(store.get(focusedWindowIdAtom)).toBeNull();
+  });
+
+  describe("k: close the focused window", () => {
+    const closeButton = (id: string) =>
+      screen
+        .getByTestId(`handle-${id}`)
+        .parentElement!.querySelector<HTMLElement>("[data-close-window]")!;
+    const pressK = () => press("k", {}, document.activeElement ?? undefined);
+
+    it("arms the window's own confirmation and does not close", () => {
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of right"));
+
+      expect(pressK()).toBe(false);
+
+      expect(onCloseWindow).not.toHaveBeenCalled();
+      const button = closeButton("right");
+      expect(button.getAttribute("aria-label")).toBe("Confirm close window");
+      expect(document.activeElement).toBe(button);
+      // The other window's button is untouched.
+      expect(closeButton("left").getAttribute("aria-label")).toBe(
+        "Close window",
+      );
+    });
+
+    it("closes on a second k", () => {
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of right"));
+
+      pressK();
+      pressK();
+
+      expect(onCloseWindow).toHaveBeenCalledTimes(1);
+      expect(onCloseWindow).toHaveBeenCalledWith("right");
+    });
+
+    it("closes on Enter, which is the focused button's own activation", () => {
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of left"));
+
+      pressK();
+      // A browser turns Enter on a focused button into a click.
+      fireEvent.click(document.activeElement!);
+
+      expect(onCloseWindow).toHaveBeenCalledWith("left");
+    });
+
+    it("cancels on Escape; the next k arms again rather than closing", () => {
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of right"));
+
+      pressK();
+      press("Escape", {}, closeButton("right"));
+      expect(closeButton("right").getAttribute("aria-label")).toBe(
+        "Close window",
+      );
+
+      pressK();
+      expect(onCloseWindow).not.toHaveBeenCalled();
+      expect(closeButton("right").getAttribute("aria-label")).toBe(
+        "Confirm close window",
+      );
+    });
+
+    it("cancels on its own after the timeout", () => {
+      vi.useFakeTimers();
+      try {
+        mount();
+        fireEvent.pointerDown(screen.getByText("body of right"));
+        pressK();
+
+        act(() => {
+          vi.advanceTimersByTime(CLOSE_CONFIRM_TIMEOUT_MS);
+        });
+        expect(closeButton("right").getAttribute("aria-label")).toBe(
+          "Close window",
+        );
+
+        pressK();
+        expect(onCloseWindow).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("cancels when focus moves to another window", () => {
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of right"));
+      pressK();
+
+      press("ArrowLeft", { metaKey: true }, document.activeElement!);
+      expect(closeButton("right").getAttribute("aria-label")).toBe(
+        "Close window",
+      );
+
+      // k now concerns the left window, and only arms it.
+      pressK();
+      expect(onCloseWindow).not.toHaveBeenCalled();
+      expect(closeButton("left").getAttribute("aria-label")).toBe(
+        "Confirm close window",
+      );
+    });
+
+    it("does nothing with no focused window, in a field, or with Cmd/Ctrl", () => {
+      mount();
+      expect(press("k")).toBe(true);
+
+      const field = screen.getByLabelText("field in right");
+      act(() => field.focus());
+      press("k", {}, field);
+      press("k", { metaKey: true }, screen.getByText("body of right"));
+      press("k", { ctrlKey: true }, screen.getByText("body of right"));
+
+      expect(onCloseWindow).not.toHaveBeenCalled();
+      for (const id of ["left", "right"]) {
+        expect(closeButton(id).getAttribute("aria-label")).toBe("Close window");
+      }
+    });
   });
 
   it("removes its listeners on unmount", () => {
