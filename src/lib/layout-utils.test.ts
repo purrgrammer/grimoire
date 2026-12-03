@@ -1,12 +1,28 @@
 import { describe, it, expect } from "vitest";
-import type { MosaicNode } from "react-mosaic-component";
 import { analyzeLayoutStats, insertWindow } from "./layout-utils";
+import {
+  makeSplit,
+  readLayout,
+  toWireLayout,
+  type WireLayoutNode,
+} from "./layout-tree";
 import type { LayoutConfig } from "@/types/app";
+
+// The cases below are written in the v1 binary format every published
+// spellbook uses: the input is read into the in-memory tree and the result
+// written back, so each expectation also pins the wire output.
+const stats = (layout: WireLayoutNode | null) =>
+  analyzeLayoutStats(readLayout(layout));
+const insert = (
+  layout: WireLayoutNode | null,
+  windowId: string,
+  config: LayoutConfig,
+) => toWireLayout(insertWindow(readLayout(layout), windowId, config));
 
 describe("analyzeLayoutStats", () => {
   describe("empty and single window layouts", () => {
     it("should return zeros for null layout", () => {
-      const result = analyzeLayoutStats(null);
+      const result = stats(null);
       expect(result).toEqual({
         rowSplits: 0,
         columnSplits: 0,
@@ -16,7 +32,7 @@ describe("analyzeLayoutStats", () => {
     });
 
     it("should return single window stats for leaf node", () => {
-      const result = analyzeLayoutStats("window-1");
+      const result = stats("window-1");
       expect(result).toEqual({
         rowSplits: 0,
         columnSplits: 0,
@@ -28,13 +44,13 @@ describe("analyzeLayoutStats", () => {
 
   describe("horizontal splits", () => {
     it("should count single horizontal split", () => {
-      const layout: MosaicNode<string> = {
+      const layout: WireLayoutNode = {
         direction: "row",
         first: "window-1",
         second: "window-2",
         splitPercentage: 50,
       };
-      const result = analyzeLayoutStats(layout);
+      const result = stats(layout);
       expect(result).toEqual({
         rowSplits: 1,
         columnSplits: 0,
@@ -44,7 +60,7 @@ describe("analyzeLayoutStats", () => {
     });
 
     it("should count nested horizontal splits", () => {
-      const layout: MosaicNode<string> = {
+      const layout: WireLayoutNode = {
         direction: "row",
         first: {
           direction: "row",
@@ -55,7 +71,7 @@ describe("analyzeLayoutStats", () => {
         second: "window-3",
         splitPercentage: 50,
       };
-      const result = analyzeLayoutStats(layout);
+      const result = stats(layout);
       expect(result).toEqual({
         rowSplits: 2,
         columnSplits: 0,
@@ -67,13 +83,13 @@ describe("analyzeLayoutStats", () => {
 
   describe("vertical splits", () => {
     it("should count single vertical split", () => {
-      const layout: MosaicNode<string> = {
+      const layout: WireLayoutNode = {
         direction: "column",
         first: "window-1",
         second: "window-2",
         splitPercentage: 50,
       };
-      const result = analyzeLayoutStats(layout);
+      const result = stats(layout);
       expect(result).toEqual({
         rowSplits: 0,
         columnSplits: 1,
@@ -83,7 +99,7 @@ describe("analyzeLayoutStats", () => {
     });
 
     it("should count nested vertical splits", () => {
-      const layout: MosaicNode<string> = {
+      const layout: WireLayoutNode = {
         direction: "column",
         first: {
           direction: "column",
@@ -94,7 +110,7 @@ describe("analyzeLayoutStats", () => {
         second: "window-3",
         splitPercentage: 50,
       };
-      const result = analyzeLayoutStats(layout);
+      const result = stats(layout);
       expect(result).toEqual({
         rowSplits: 0,
         columnSplits: 2,
@@ -106,7 +122,7 @@ describe("analyzeLayoutStats", () => {
 
   describe("mixed splits", () => {
     it("should count mixed horizontal and vertical splits", () => {
-      const layout: MosaicNode<string> = {
+      const layout: WireLayoutNode = {
         direction: "row",
         first: {
           direction: "column",
@@ -117,7 +133,7 @@ describe("analyzeLayoutStats", () => {
         second: "window-3",
         splitPercentage: 50,
       };
-      const result = analyzeLayoutStats(layout);
+      const result = stats(layout);
       expect(result).toEqual({
         rowSplits: 1,
         columnSplits: 1,
@@ -128,7 +144,7 @@ describe("analyzeLayoutStats", () => {
 
     it("should handle complex nested mixed splits", () => {
       // Layout: row split with column split on left and row split on right
-      const layout: MosaicNode<string> = {
+      const layout: WireLayoutNode = {
         direction: "row",
         first: {
           direction: "column",
@@ -144,7 +160,7 @@ describe("analyzeLayoutStats", () => {
         },
         splitPercentage: 50,
       };
-      const result = analyzeLayoutStats(layout);
+      const result = stats(layout);
       expect(result).toEqual({
         rowSplits: 2,
         columnSplits: 1,
@@ -155,7 +171,7 @@ describe("analyzeLayoutStats", () => {
 
     it("should handle quad layout (2x2 grid)", () => {
       // Quad layout: row split, each side has column split
-      const layout: MosaicNode<string> = {
+      const layout: WireLayoutNode = {
         direction: "row",
         first: {
           direction: "column",
@@ -171,7 +187,7 @@ describe("analyzeLayoutStats", () => {
         },
         splitPercentage: 50,
       };
-      const result = analyzeLayoutStats(layout);
+      const result = stats(layout);
       expect(result).toEqual({
         rowSplits: 1,
         columnSplits: 2,
@@ -184,7 +200,7 @@ describe("analyzeLayoutStats", () => {
   describe("depth calculation", () => {
     it("should calculate correct depth for unbalanced tree", () => {
       // Deep on one side, shallow on other
-      const layout: MosaicNode<string> = {
+      const layout: WireLayoutNode = {
         direction: "row",
         first: {
           direction: "row",
@@ -200,7 +216,7 @@ describe("analyzeLayoutStats", () => {
         second: "window-4",
         splitPercentage: 50,
       };
-      const result = analyzeLayoutStats(layout);
+      const result = stats(layout);
       expect(result.depth).toBe(3);
       expect(result.windowCount).toBe(4);
     });
@@ -215,7 +231,7 @@ describe("insertWindow", () => {
         splitPercentage: 50,
         insertionPosition: "second",
       };
-      const result = insertWindow(null, "new-window", config);
+      const result = insert(null, "new-window", config);
       expect(result).toBe("new-window");
     });
   });
@@ -227,7 +243,7 @@ describe("insertWindow", () => {
         splitPercentage: 50,
         insertionPosition: "second",
       };
-      const result = insertWindow("window-1", "window-2", config);
+      const result = insert("window-1", "window-2", config);
       expect(result).toEqual({
         direction: "row",
         first: "window-1",
@@ -242,7 +258,7 @@ describe("insertWindow", () => {
         splitPercentage: 70,
         insertionPosition: "second",
       };
-      const result = insertWindow("window-1", "window-2", config);
+      const result = insert("window-1", "window-2", config);
       expect(result).toEqual({
         direction: "row",
         first: "window-1",
@@ -257,7 +273,7 @@ describe("insertWindow", () => {
         splitPercentage: 50,
         insertionPosition: "first",
       };
-      const result = insertWindow("window-1", "window-2", config);
+      const result = insert("window-1", "window-2", config);
       expect(result).toEqual({
         direction: "row",
         first: "window-2", // New window on left
@@ -274,7 +290,7 @@ describe("insertWindow", () => {
         splitPercentage: 50,
         insertionPosition: "second",
       };
-      const result = insertWindow("window-1", "window-2", config);
+      const result = insert("window-1", "window-2", config);
       expect(result).toEqual({
         direction: "column",
         first: "window-1",
@@ -289,7 +305,7 @@ describe("insertWindow", () => {
         splitPercentage: 30,
         insertionPosition: "second",
       };
-      const result = insertWindow("window-1", "window-2", config);
+      const result = insert("window-1", "window-2", config);
       expect(result).toEqual({
         direction: "column",
         first: "window-1",
@@ -304,7 +320,7 @@ describe("insertWindow", () => {
         splitPercentage: 50,
         insertionPosition: "first",
       };
-      const result = insertWindow("window-1", "window-2", config);
+      const result = insert("window-1", "window-2", config);
       expect(result).toEqual({
         direction: "column",
         first: "window-2", // New window on top
@@ -321,7 +337,7 @@ describe("insertWindow", () => {
         splitPercentage: 50,
         insertionPosition: "second",
       };
-      const result = insertWindow("window-1", "window-2", config);
+      const result = insert("window-1", "window-2", config);
       expect(result).toEqual({
         direction: "row", // Smart defaults to row for first split
         first: "window-1",
@@ -332,7 +348,7 @@ describe("insertWindow", () => {
 
     it("should balance horizontal splits by adding vertical", () => {
       // Existing layout: 2 horizontal splits
-      const existingLayout: MosaicNode<string> = {
+      const existingLayout: WireLayoutNode = {
         direction: "row",
         first: {
           direction: "row",
@@ -348,7 +364,7 @@ describe("insertWindow", () => {
         splitPercentage: 50,
         insertionPosition: "second",
       };
-      const result = insertWindow(existingLayout, "window-4", config);
+      const result = insert(existingLayout, "window-4", config);
 
       // NEW IMPROVED BEHAVIOR: Splits shallowest leaf (window-3 at depth 1)
       // Parent direction is row, so rotates to column for the split
@@ -363,7 +379,7 @@ describe("insertWindow", () => {
 
     it("should balance vertical splits by adding horizontal", () => {
       // Existing layout: 2 vertical splits
-      const existingLayout: MosaicNode<string> = {
+      const existingLayout: WireLayoutNode = {
         direction: "column",
         first: {
           direction: "column",
@@ -379,7 +395,7 @@ describe("insertWindow", () => {
         splitPercentage: 50,
         insertionPosition: "second",
       };
-      const result = insertWindow(existingLayout, "window-4", config);
+      const result = insert(existingLayout, "window-4", config);
 
       // NEW IMPROVED BEHAVIOR: Splits shallowest leaf (window-3 at depth 1)
       // Parent direction is column, so rotates to row for the split
@@ -396,7 +412,7 @@ describe("insertWindow", () => {
   describe("complex layout insertion", () => {
     it("should handle insertion into complex nested layout", () => {
       // Quad layout (1 row, 2 column splits)
-      const quadLayout: MosaicNode<string> = {
+      const quadLayout: WireLayoutNode = {
         direction: "row",
         first: {
           direction: "column",
@@ -417,7 +433,7 @@ describe("insertWindow", () => {
         splitPercentage: 50,
         insertionPosition: "second",
       };
-      const result = insertWindow(quadLayout, "window-5", config);
+      const result = insert(quadLayout, "window-5", config);
 
       // NEW IMPROVED BEHAVIOR: All 4 windows at depth 2 (equal depth)
       // Algorithm picks first shallowest leaf (window-1)
@@ -442,7 +458,7 @@ describe("insertWindow", () => {
         splitPercentage: 10,
         insertionPosition: "second",
       };
-      const result = insertWindow("window-1", "window-2", config);
+      const result = insert("window-1", "window-2", config);
       expect(result).toHaveProperty("splitPercentage", 10);
     });
 
@@ -452,8 +468,42 @@ describe("insertWindow", () => {
         splitPercentage: 90,
         insertionPosition: "second",
       };
-      const result = insertWindow("window-1", "window-2", config);
+      const result = insert("window-1", "window-2", config);
       expect(result).toHaveProperty("splitPercentage", 90);
     });
+  });
+});
+
+describe("n-ary layouts (react-mosaic v7)", () => {
+  const smart: LayoutConfig = {
+    insertionMode: "smart",
+    splitPercentage: 50,
+    insertionPosition: "second",
+  };
+
+  it("counts a three-way split as the two splits it stands for", () => {
+    expect(analyzeLayoutStats(makeSplit("row", ["a", "b", "c"]))).toEqual({
+      rowSplits: 2,
+      columnSplits: 0,
+      depth: 1,
+      windowCount: 3,
+    });
+  });
+
+  it("splits the first shallowest leaf of a three-way split", () => {
+    const layout = makeSplit("row", ["a", "b", "c"], [20, 30, 50]);
+    expect(insertWindow(layout, "d", smart)).toEqual(
+      makeSplit(
+        "row",
+        [makeSplit("column", ["a", "d"], [50, 50]), "b", "c"],
+        [20, 30, 50],
+      ),
+    );
+  });
+
+  it("never drops a window when the only leaves sit in a tab group", () => {
+    const tabs = { type: "tabs" as const, tabs: ["a", "b"], activeTabIndex: 0 };
+    const result = insertWindow(tabs, "c", smart);
+    expect(result).toEqual(makeSplit("row", [tabs, "c"], [50, 50]));
   });
 });

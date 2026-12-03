@@ -1,14 +1,21 @@
 import { v4 as uuidv4 } from "uuid";
-import type { MosaicNode } from "react-mosaic-component";
 import type { GrimoireState, WindowInstance, Workspace } from "@/types/app";
 import { SPELLBOOK_KIND } from "@/constants/kinds";
 import { GRIMOIRE_CLIENT_TAG } from "@/constants/app";
 import {
   type SpellbookContent,
   type SpellbookEvent,
+  type SpellbookWorkspace,
   type ParsedSpellbook,
 } from "@/types/spell";
 import { findLowestAvailableWorkspaceNumber } from "@/core/logic";
+import {
+  layoutLeaves,
+  mapLayoutIds,
+  readLayoutOrRebuild,
+  toWireLayout,
+  type LayoutNode,
+} from "@/lib/layout-tree";
 
 /**
  * Options for creating a spellbook
@@ -46,21 +53,10 @@ export function slugify(text: string): string {
 }
 
 /**
- * Traverses a Mosaic layout tree to collect all window IDs
+ * Traverses a layout tree to collect all window IDs
  */
-function collectWindowIds(
-  layout: MosaicNode<string> | null,
-  ids: Set<string>,
-): void {
-  if (!layout) return;
-
-  if (typeof layout === "string") {
-    ids.add(layout);
-    return;
-  }
-
-  collectWindowIds(layout.first, ids);
-  collectWindowIds(layout.second, ids);
+function collectWindowIds(layout: LayoutNode | null, ids: Set<string>): void {
+  for (const id of layoutLeaves(layout)) ids.add(id);
 }
 
 /**
@@ -77,7 +73,7 @@ export function createSpellbook(
       ? workspaceIds
       : Object.keys(state.workspaces);
 
-  const selectedWorkspaces: Record<string, Workspace> = {};
+  const selectedWorkspaces: Record<string, SpellbookWorkspace> = {};
   const selectedWindows: Record<string, WindowInstance> = {};
   const referencedSpells = new Set<string>();
   const usedKinds = new Set<number>();
@@ -87,7 +83,10 @@ export function createSpellbook(
     const ws = state.workspaces[wsId];
     if (!ws) continue;
 
-    selectedWorkspaces[wsId] = ws;
+    // The published layout is the v1 binary tree other clients and older
+    // builds read, not the in-memory n-ary one. Throws for a layout v1 cannot
+    // express (a tab group) rather than publishing a format nobody reads.
+    selectedWorkspaces[wsId] = { ...ws, layout: toWireLayout(ws.layout) };
 
     // Collect window IDs from layout to ensure we only save what's actually visible/used
     // (though state.workspaces[id].windowIds should match, layout is the source of truth for structure)
@@ -227,25 +226,19 @@ export function parseSpellbook(event: SpellbookEvent): ParsedSpellbook {
 }
 
 /**
- * Recursively updates window IDs in a Mosaic layout tree
+ * Reads a spellbook workspace's wire layout into the in-memory tree, with
+ * window IDs remapped. Leaves ids with no mapping (shouldn't happen in valid
+ * spellbooks) as they are.
  */
 function updateLayoutIds(
-  layout: MosaicNode<string> | null,
+  layout: unknown,
+  windowIds: readonly string[],
   idMap: Map<string, string>,
-): MosaicNode<string> | null {
-  if (!layout) return null;
-
-  if (typeof layout === "string") {
-    // If we have a mapping for this ID, return the new one.
-    // If not (shouldn't happen in valid spellbooks), return old one.
-    return idMap.get(layout) || layout;
-  }
-
-  return {
-    ...layout,
-    first: updateLayoutIds(layout.first, idMap)!,
-    second: updateLayoutIds(layout.second, idMap)!,
-  };
+): LayoutNode | null {
+  return mapLayoutIds(
+    readLayoutOrRebuild(layout, windowIds),
+    (id) => idMap.get(id) || id,
+  );
 }
 
 /**
@@ -386,7 +379,7 @@ export function loadSpellbook(
       .filter((id): id is string => !!id);
 
     // Update layout tree with new window IDs
-    const newLayout = updateLayoutIds(ws.layout, windowIdMap);
+    const newLayout = updateLayoutIds(ws.layout, ws.windowIds, windowIdMap);
 
     // Assign sequential numbers starting from 1
     const targetNumber = findLowestAvailableWorkspaceNumber(newWorkspaces);

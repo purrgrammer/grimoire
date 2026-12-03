@@ -5,6 +5,12 @@ import {
   ClickableEventTitle,
 } from "./BaseEventRenderer";
 import { parseSpellbook } from "@/lib/spellbook-manager";
+import {
+  isLayoutSplit,
+  readLayoutOrRebuild,
+  splitShares,
+  type LayoutNode,
+} from "@/lib/layout-tree";
 import { SpellbookEvent, ParsedSpellbook } from "@/types/spell";
 import { NostrEvent } from "@/types/nostr";
 import { Layout, ExternalLink, Eye, Share2 } from "lucide-react";
@@ -70,13 +76,21 @@ function PreviewButton({
  * Renders a visual representation of the window layout using flex boxes
  */
 function LayoutVisualizer({
-  layout,
+  layout: wireLayout,
+  windowIds,
   windows,
 }: {
-  layout: any;
+  /** The workspace's layout as published: untrusted v1 binary JSON */
+  layout: unknown;
+  windowIds: string[];
   windows: Record<string, WindowInstance>;
 }) {
-  const renderLayout = (node: any): React.ReactNode => {
+  const layout = useMemo(
+    () => readLayoutOrRebuild(wireLayout, windowIds),
+    [wireLayout, windowIds],
+  );
+
+  const renderLayout = (node: LayoutNode): React.ReactNode => {
     // Leaf node - single window
     if (typeof node === "string") {
       const window = windows[node];
@@ -143,14 +157,9 @@ function LayoutVisualizer({
     }
 
     // Branch node - split
-    if (
-      node &&
-      typeof node === "object" &&
-      "first" in node &&
-      "second" in node
-    ) {
+    if (isLayoutSplit(node)) {
       const isRow = node.direction === "row";
-      const splitPercentage = node.splitPercentage ?? 50; // Default to 50/50 if not specified
+      const shares = splitShares(node);
 
       return (
         <div
@@ -163,26 +172,19 @@ function LayoutVisualizer({
             minWidth: isRow ? "80px" : "40px",
           }}
         >
-          <div
-            style={{
-              flexGrow: splitPercentage,
-              minHeight: "40px",
-              minWidth: "40px",
-              display: "flex",
-            }}
-          >
-            {renderLayout(node.first)}
-          </div>
-          <div
-            style={{
-              flexGrow: 100 - splitPercentage,
-              minHeight: "40px",
-              minWidth: "40px",
-              display: "flex",
-            }}
-          >
-            {renderLayout(node.second)}
-          </div>
+          {node.children.map((child, i) => (
+            <div
+              key={i}
+              style={{
+                flexGrow: shares[i],
+                minHeight: "40px",
+                minWidth: "40px",
+                display: "flex",
+              }}
+            >
+              {renderLayout(child)}
+            </div>
+          ))}
         </div>
       );
     }
@@ -202,7 +204,7 @@ function LayoutVisualizer({
         border: "1px solid hsl(var(--border))",
       }}
     >
-      {renderLayout(layout)}
+      {layout !== null && renderLayout(layout)}
     </div>
   );
 }
@@ -388,6 +390,7 @@ export function SpellbookDetailRenderer({ event }: { event: NostrEvent }) {
                 {ws.layout && (
                   <LayoutVisualizer
                     layout={ws.layout}
+                    windowIds={ws.windowIds}
                     windows={spellbook.content.windows}
                   />
                 )}

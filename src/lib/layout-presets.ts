@@ -1,4 +1,4 @@
-import type { MosaicNode } from "react-mosaic-component";
+import { layoutLeaves, makeBinarySplit, type LayoutNode } from "./layout-tree";
 
 /**
  * A layout preset that can be applied to arrange windows
@@ -15,13 +15,13 @@ export interface LayoutPreset {
   /** Maximum number of windows (undefined = no limit) */
   maxSlots?: number;
   /** Function to generate layout for given window IDs */
-  generate: (windowIds: string[]) => MosaicNode<string>;
+  generate: (windowIds: string[]) => LayoutNode;
 }
 
 /**
  * Builds a horizontal row of windows with equal splits
  */
-function buildHorizontalRow(windowIds: string[]): MosaicNode<string> {
+function buildHorizontalRow(windowIds: string[]): LayoutNode {
   if (windowIds.length === 0) {
     throw new Error("Cannot build row with zero windows");
   }
@@ -32,18 +32,18 @@ function buildHorizontalRow(windowIds: string[]): MosaicNode<string> {
   // Calculate percentage for first window to make equal splits
   const splitPercent = 100 / windowIds.length;
 
-  return {
-    direction: "row",
-    first: windowIds[0],
-    second: buildHorizontalRow(windowIds.slice(1)),
-    splitPercentage: splitPercent,
-  };
+  return makeBinarySplit(
+    "row",
+    windowIds[0],
+    buildHorizontalRow(windowIds.slice(1)),
+    splitPercent,
+  );
 }
 
 /**
  * Builds a vertical stack of windows with equal splits
  */
-function buildVerticalStack(windowIds: string[]): MosaicNode<string> {
+function buildVerticalStack(windowIds: string[]): LayoutNode {
   if (windowIds.length === 0) {
     throw new Error("Cannot build stack with zero windows");
   }
@@ -54,20 +54,18 @@ function buildVerticalStack(windowIds: string[]): MosaicNode<string> {
   // Calculate percentage for first window to make equal splits
   const splitPercent = 100 / windowIds.length;
 
-  return {
-    direction: "column",
-    first: windowIds[0],
-    second: buildVerticalStack(windowIds.slice(1)),
-    splitPercentage: splitPercent,
-  };
+  return makeBinarySplit(
+    "column",
+    windowIds[0],
+    buildVerticalStack(windowIds.slice(1)),
+    splitPercent,
+  );
 }
 
 /**
  * Builds a vertical stack of MosaicNodes with equal splits
  */
-function buildVerticalStackOfNodes(
-  nodes: MosaicNode<string>[],
-): MosaicNode<string> {
+function buildVerticalStackOfNodes(nodes: LayoutNode[]): LayoutNode {
   if (nodes.length === 0) {
     throw new Error("Cannot build stack with zero nodes");
   }
@@ -78,12 +76,12 @@ function buildVerticalStackOfNodes(
   // Calculate percentage for first node to make equal splits
   const splitPercent = 100 / nodes.length;
 
-  return {
-    direction: "column",
-    first: nodes[0],
-    second: buildVerticalStackOfNodes(nodes.slice(1)),
-    splitPercentage: splitPercent,
-  };
+  return makeBinarySplit(
+    "column",
+    nodes[0],
+    buildVerticalStackOfNodes(nodes.slice(1)),
+    splitPercent,
+  );
 }
 
 /**
@@ -114,7 +112,7 @@ function chunkArray<T>(array: T[], size: number): T[][] {
 /**
  * Builds a grid layout from window IDs
  */
-function buildGridLayout(windowIds: string[]): MosaicNode<string> {
+function buildGridLayout(windowIds: string[]): LayoutNode {
   if (windowIds.length === 0) {
     throw new Error("Cannot build grid with zero windows");
   }
@@ -160,12 +158,7 @@ export const BUILT_IN_PRESETS: Record<string, LayoutPreset> = {
         return main;
       }
 
-      return {
-        direction: "row",
-        first: main,
-        second: buildVerticalStack(sidebars),
-        splitPercentage: 70,
-      };
+      return makeBinarySplit("row", main, buildVerticalStack(sidebars), 70);
     },
   },
 
@@ -183,19 +176,8 @@ export const BUILT_IN_PRESETS: Record<string, LayoutPreset> = {
 /**
  * Collects window IDs from a layout tree in depth-first order
  */
-export function collectWindowIds(layout: MosaicNode<string> | null): string[] {
-  if (layout === null) {
-    return [];
-  }
-
-  if (typeof layout === "string") {
-    return [layout];
-  }
-
-  return [
-    ...collectWindowIds(layout.first),
-    ...collectWindowIds(layout.second),
-  ];
+export function collectWindowIds(layout: LayoutNode | null): string[] {
+  return layoutLeaves(layout);
 }
 
 /**
@@ -203,9 +185,9 @@ export function collectWindowIds(layout: MosaicNode<string> | null): string[] {
  * Uses ALL windows in the adaptive layout
  */
 export function applyPresetToLayout(
-  currentLayout: MosaicNode<string> | null,
+  currentLayout: LayoutNode | null,
   preset: LayoutPreset,
-): MosaicNode<string> {
+): LayoutNode {
   // Collect all window IDs from current layout
   const windowIds = collectWindowIds(currentLayout);
 
