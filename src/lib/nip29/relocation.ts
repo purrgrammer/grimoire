@@ -25,8 +25,8 @@ export interface GroupRelocation {
   by: string[];
 }
 
-function relayOf(tag: readonly string[]): string | undefined {
-  const raw = tag[2];
+/** A tag value as a normalized relay URL, or undefined when it is not one. */
+function asRelay(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   // A scheme that is not a relay's is not coerced into one.
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) && !/^wss?:\/\//i.test(raw))
@@ -37,6 +37,11 @@ function relayOf(tag: readonly string[]): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The relay hint of a `group` tag. */
+function relayOf(tag: readonly string[]): string | undefined {
+  return asRelay(tag[2]);
 }
 
 /**
@@ -93,6 +98,9 @@ export function findRelocations(
  *
  * Everything else in the list, and anything after the relay in the tag itself,
  * is carried over; an entry already pointing at the new relay is not doubled.
+ * NIP-51 has the list name "each relay in use" in `r` tags: a list that keeps
+ * those gains one for the new relay (the old one stays — other groups may
+ * still be there); a list that never had any is left without.
  */
 export function moveGroupTag(
   tags: readonly string[][],
@@ -121,5 +129,8 @@ export function moveGroupTag(
     }
     if (!alreadyThere) next.push(["group", groupId, to, ...tag.slice(3)]);
   }
+  const relayTags = next.filter((tag) => tag[0] === "r");
+  if (relayTags.length > 0 && !relayTags.some((tag) => asRelay(tag[1]) === to))
+    next.push(["r", to]);
   return next;
 }

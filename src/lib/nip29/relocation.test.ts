@@ -138,6 +138,32 @@ describe("moveGroupTag", () => {
       ["group", "pasta", OLD],
       ["group", "pizza", NEW, "Pizza Lovers"],
       ["r", "wss://x.example.com"],
+      ["r", NEW],
+    ]);
+  });
+
+  it("names the new relay as in use only when the list tracks relays", () => {
+    // NIP-51: `r` for each relay in use. A list without any is left without.
+    expect(moveGroupTag([["group", "pizza", OLD]], "pizza", OLD, NEW)).toEqual([
+      ["group", "pizza", NEW],
+    ]);
+    // One that has them gains the new relay once, under any spelling, and
+    // keeps the old relay — other groups may still be there.
+    expect(
+      moveGroupTag(
+        [
+          ["group", "pizza", OLD],
+          ["r", OLD],
+          ["r", "wss://new.example.com"],
+        ],
+        "pizza",
+        OLD,
+        NEW,
+      ),
+    ).toEqual([
+      ["group", "pizza", NEW],
+      ["r", OLD],
+      ["r", "wss://new.example.com"],
     ]);
   });
 
