@@ -248,8 +248,8 @@ export default tseslint.config(
       // each backlog is cleared.
       //
       // eslint 10 moved these into js.configs.recommended:
-      "preserve-caught-error": "warn", // rethrow without `{ cause }`
-      "no-useless-assignment": "warn",
+      "preserve-caught-error": "error", // rethrow without `{ cause }`
+      "no-useless-assignment": "error",
       // react-hooks 7 ships the React Compiler rule set in `recommended`:
       "react-hooks/error-boundaries": "warn",
       "react-hooks/set-state-in-effect": "warn",

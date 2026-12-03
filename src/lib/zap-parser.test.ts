@@ -205,3 +205,15 @@ describe("parseZapCommand", () => {
     });
   });
 });
+
+describe("parseZapCommand error cause", () => {
+  it("keeps the bech32 decode error as the cause", async () => {
+    const thrown = await parseZapCommand(["npub1notvalid"]).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toMatch(/^Invalid npub\/nprofile: /);
+    expect((thrown as Error).cause).toBeInstanceOf(Error);
+  });
+});

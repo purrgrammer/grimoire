@@ -188,8 +188,10 @@ export function parseSpellbook(event: SpellbookEvent): ParsedSpellbook {
   let content: SpellbookContent;
   try {
     content = JSON.parse(event.content);
-  } catch (_e) {
-    throw new Error("Failed to parse spellbook content: Invalid JSON");
+  } catch (error) {
+    throw new Error("Failed to parse spellbook content: Invalid JSON", {
+      cause: error,
+    });
   }
 
   // Anyone can publish a kind 30777, so the content shape is untrusted. Reject

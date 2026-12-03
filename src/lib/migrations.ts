@@ -197,6 +197,7 @@ export function migrateState(state: any): GrimoireState {
         console.error(`[Migrations] Migration v${version} failed:`, error);
         throw new Error(
           `Failed to migrate from version ${version} to ${version + 1}`,
+          { cause: error },
         );
       }
     }

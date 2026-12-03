@@ -97,6 +97,7 @@ export function normalizeRelayURL(url: string): string {
       `Failed to normalize relay URL "${url}": ${
         error instanceof Error ? error.message : String(error)
       }`,
+      { cause: error },
     );
   }
 }

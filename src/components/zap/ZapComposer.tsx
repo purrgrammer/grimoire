@@ -198,7 +198,7 @@ export function ZapComposer({
       );
     } catch (error) {
       console.error("QR code generation error:", error);
-      throw new Error("Failed to generate QR code");
+      throw new Error("Failed to generate QR code", { cause: error });
     }
   };
 

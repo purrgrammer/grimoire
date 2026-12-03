@@ -52,7 +52,7 @@ export async function parseProfileCommand(
         };
       }
     } catch (error) {
-      throw new Error(`Invalid bech32 identifier: ${error}`);
+      throw new Error(`Invalid bech32 identifier: ${error}`, { cause: error });
     }
   }
 
