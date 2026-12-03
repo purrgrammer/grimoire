@@ -1,5 +1,7 @@
 import { useGrimoire } from "@/core/state";
 import { useCopy } from "@/hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import { toast } from "sonner";
 import { SyntaxHighlight } from "@/components/SyntaxHighlight";
 import { CodeCopyButton } from "@/components/CodeCopyButton";
 
@@ -12,6 +14,14 @@ export function DebugViewer() {
   const handleCopy = () => {
     copy(stateJson);
   };
+
+  // Per-window key (issue #21): c copies the state, like the button.
+  useWindowKeyActions({
+    copy: () => {
+      handleCopy();
+      toast.success("Application state copied");
+    },
+  });
 
   return (
     <div className="h-full w-full flex flex-col">

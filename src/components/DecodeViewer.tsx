@@ -8,6 +8,8 @@ import {
 } from "@/lib/decode-parser";
 import { useAddWindow } from "@/core/state";
 import { useCopy } from "../hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import { toast } from "sonner";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { KindBadge } from "./KindBadge";
@@ -75,6 +77,17 @@ export default function DecodeViewer({ args }: DecodeViewerProps) {
       copy(reencoded);
     }
   };
+
+  // Per-window key (issue #21): c copies the identifier, like the button —
+  // except an nsec. A private key should not reach the clipboard on one stray
+  // key press; the button, which has to be aimed at, still copies it.
+  useWindowKeyActions({
+    copy: () => {
+      if (!reencoded || decoded?.data.type === "nsec") return false;
+      copyToClipboard();
+      toast.success("Identifier copied");
+    },
+  });
 
   const addRelay = () => {
     const result = parseRelayInput(newRelay);

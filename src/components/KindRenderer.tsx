@@ -4,6 +4,8 @@ import { NIPBadge } from "./NIPBadge";
 import { Copy, CopyCheck, Sparkles } from "lucide-react";
 import { Button } from "./ui/button";
 import { useCopy } from "@/hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import { toast } from "sonner";
 import {
   getKindSchema,
   parseTagStructure,
@@ -27,6 +29,15 @@ export default function KindRenderer({ kind }: { kind: number }) {
   function copyKind() {
     copy(String(kind));
   }
+
+  // Per-window key (issue #21): c copies the kind number, like the button.
+  useWindowKeyActions({
+    copy: () => {
+      if (!Number.isInteger(kind)) return false;
+      copyKind();
+      toast.success(`Kind ${kind} copied`);
+    },
+  });
 
   if (!kindInfo) {
     return (

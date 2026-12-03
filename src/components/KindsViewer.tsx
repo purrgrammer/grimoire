@@ -7,6 +7,15 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { CenteredContent } from "./ui/CenteredContent";
 import { useAddWindow } from "@/core/state";
+import { useCopy } from "@/hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
+import { cn } from "@/lib/utils";
+import { toast } from "sonner";
 
 // All known event kinds from the registry
 const ALL_KINDS = Object.keys(EVENT_KINDS).map(Number);
@@ -46,6 +55,25 @@ export default function KindsViewer() {
       })
     : sortedKinds;
 
+  // Per-window keys (issue #21): ↑/↓ walk the filtered list, Enter opens the
+  // selected kind as clicking its name does, c copies its number.
+  const { copy } = useCopy();
+  // Selected as strings: kind 0 is a kind, and a falsy item reads as "none".
+  const selection = useKeyboardSelection({
+    items: filteredKinds.map(String),
+    getId: (kind) => kind,
+    onOpen: (kind) => addWindow("kind", { number: kind }),
+    label: "Kind",
+  });
+  useWindowKeyActions({
+    ...selection.actions,
+    copy: () => {
+      if (selection.selectedItem === null) return false;
+      copy(selection.selectedItem);
+      toast.success(`Kind ${selection.selectedItem} copied`);
+    },
+  });
+
   // Clear search
   const handleClear = () => {
     setSearch("");
@@ -56,6 +84,13 @@ export default function KindsViewer() {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") {
       handleClear();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      // The list can be walked without leaving the search field.
+      e.preventDefault();
+      if (e.key === "ArrowDown") selection.actions.nextItem?.();
+      else selection.actions.previousItem?.();
+    } else if (e.key === "Enter" && selection.selectedItem !== null) {
+      selection.actions.openItem?.();
     }
   };
 
@@ -102,17 +137,27 @@ export default function KindsViewer() {
 
       {/* Kind List */}
       {filteredKinds.length > 0 ? (
-        <div className="border border-border divide-y divide-border">
+        <div
+          className="border border-border divide-y divide-border"
+          {...selection.listProps}
+        >
           {filteredKinds.map((kind) => {
             const kindInfo = getKindInfo(kind);
             const Icon = kindInfo?.icon;
 
             const hasRichRenderer = RICH_KINDS.has(kind);
+            const selected = selectedItemProps(
+              selection.isSelected(String(kind)),
+            );
 
             return (
               <div
                 key={kind}
-                className="p-4 hover:bg-muted/30 transition-colors"
+                {...selected}
+                className={cn(
+                  "p-4 hover:bg-muted/30 transition-colors",
+                  selected.className,
+                )}
               >
                 <div className="flex items-start gap-4">
                   {/* Icon */}
@@ -160,6 +205,7 @@ export default function KindsViewer() {
           <p className="text-sm">Try searching for a different term</p>
         </div>
       )}
+      <KeyboardSelectionStatus status={selection.status} />
     </CenteredContent>
   );
 }
