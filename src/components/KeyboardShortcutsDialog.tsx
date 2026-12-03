@@ -6,7 +6,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
-import { SHORTCUT_GROUPS, isApplePlatform } from "@/lib/keyboard-shortcuts";
+import { useAtomValue } from "jotai";
+import { useGrimoire } from "@/core/state";
+import { focusedWindowIdAtom } from "@/core/window-focus";
+import {
+  SHORTCUT_GROUPS,
+  isApplePlatform,
+  type ShortcutGroup,
+} from "@/lib/keyboard-shortcuts";
+import { windowKeyShortcuts } from "@/lib/window-key-docs";
 
 interface KeyboardShortcutsDialogProps {
   open: boolean;
@@ -25,6 +33,34 @@ export function KeyboardShortcutsDialog({
     shift: apple ? "⇧" : "Shift",
   };
 
+  // The keys of the focused window: they differ per window type, so the sheet
+  // lists the ones that apply where the user is.
+  const { state } = useGrimoire();
+  const focusedWindowId = useAtomValue(focusedWindowIdAtom);
+  const focusedAppId = focusedWindowId
+    ? state.windows[focusedWindowId]?.appId
+    : undefined;
+  const windowShortcuts = focusedAppId ? windowKeyShortcuts(focusedAppId) : [];
+  const groups: ShortcutGroup[] = [
+    ...SHORTCUT_GROUPS,
+    {
+      title: focusedAppId
+        ? `In the focused window (${focusedAppId})`
+        : "In the focused window",
+      shortcuts:
+        windowShortcuts.length > 0
+          ? windowShortcuts
+          : [
+              {
+                keys: ["R", "I", "C", "↑", "↓"],
+                description: focusedAppId
+                  ? "This window has no keys of its own"
+                  : "Refresh, info, copy and item selection — focus a window to see its keys, or read man <command>",
+              },
+            ],
+    },
+  ];
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85dvh] max-w-md overflow-y-auto">
@@ -35,7 +71,7 @@ export function KeyboardShortcutsDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
-          {SHORTCUT_GROUPS.map((group) => (
+          {groups.map((group) => (
             <section key={group.title} aria-label={group.title}>
               <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                 {group.title}

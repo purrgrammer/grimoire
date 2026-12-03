@@ -126,6 +126,14 @@ export function registerWindowKeyActions(
   };
 }
 
+/** The actions a window currently offers. For tests and diagnostics. */
+export function listWindowKeyActions(windowId: string): WindowKeyAction[] {
+  const actions = registry.get(windowId)?.() ?? {};
+  return (Object.keys(actions) as WindowKeyAction[])
+    .filter((name) => typeof actions[name] === "function")
+    .sort();
+}
+
 /**
  * Run `action` for a window. Returns whether it was handled: `false` when the
  * window registered no such action, or the action itself declined.

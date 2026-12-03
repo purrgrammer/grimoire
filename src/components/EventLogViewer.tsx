@@ -23,6 +23,17 @@ import {
   ListFilter,
   ListX,
 } from "lucide-react";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
+import { toast } from "sonner";
+import { useCopy } from "@/hooks/useCopy";
+import { encodeEventId } from "@/lib/event-id";
+import { EventJsonDialog } from "./EventJsonDialog";
+import type { NostrEvent } from "@/types/nostr";
 import { Virtuoso } from "react-virtuoso";
 import { Button } from "./ui/button";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
@@ -142,6 +153,8 @@ function EntryRow({
           className,
         )}
         onClick={onToggle}
+        // Enter on a keyboard-selected entry presses this (issue #21).
+        data-log-entry-toggle={onToggle ? "" : undefined}
       >
         <Tooltip>
           <TooltipTrigger asChild>
@@ -666,15 +679,52 @@ export function EventLogViewer() {
     typeCounts,
   } = useEventLog({ types: filterTypes });
 
+  // Per-window keys (issue #21): ↑/↓ walk the entries, Enter expands the
+  // selected one, and i / c show or copy the event of a publish entry.
+  const { copy: copyText } = useCopy();
+  const [jsonEvent, setJsonEvent] = useState<NostrEvent | null>(null);
+  const selection = useKeyboardSelection({
+    items: entries,
+    getId: (entry) => entry.id,
+    label: "Log entry",
+    scrollToIndex: (index) =>
+      virtuosoRef.current?.scrollIntoView({ index, behavior: "auto" }),
+    // Each entry keeps its own expanded state, so press its header.
+    onOpen: () =>
+      selection
+        .getSelectedElement()
+        ?.querySelector<HTMLElement>("[data-log-entry-toggle]")
+        ?.click(),
+  });
+  const selectedEvent =
+    selection.selectedItem?.type === "PUBLISH"
+      ? selection.selectedItem.event
+      : null;
+  useWindowKeyActions({
+    ...selection.actions,
+    info: () => {
+      if (!selectedEvent) return false;
+      setJsonEvent(selectedEvent);
+    },
+    copy: () => {
+      if (!selectedEvent) return false;
+      void copyText(encodeEventId(selectedEvent));
+      toast.success("Event ID copied");
+    },
+  });
+  const selectedEntryId = selection.selectedItem?.id ?? null;
+
   const renderItem = useCallback(
     (_index: number, entry: LogEntry) => (
-      <LogEntryRenderer
-        entry={entry}
-        onRetry={retryFailedRelays}
-        onRetryRelay={retryRelay}
-      />
+      <div {...selectedItemProps(entry.id === selectedEntryId)}>
+        <LogEntryRenderer
+          entry={entry}
+          onRetry={retryFailedRelays}
+          onRetryRelay={retryRelay}
+        />
+      </div>
     ),
-    [retryFailedRelays, retryRelay],
+    [retryFailedRelays, retryRelay, selectedEntryId],
   );
 
   return (
@@ -718,7 +768,21 @@ export function EventLogViewer() {
       </div>
 
       {/* Log entries */}
-      <div className="flex-1" onKeyDown={handleFeedKeyDown}>
+      <div
+        className="flex-1"
+        onKeyDown={handleFeedKeyDown}
+        {...selection.listProps}
+      >
+        <KeyboardSelectionStatus status={selection.status} />
+        {jsonEvent && (
+          <EventJsonDialog
+            event={jsonEvent}
+            open
+            onOpenChange={(open) => {
+              if (!open) setJsonEvent(null);
+            }}
+          />
+        )}
         {entries.length === 0 ? (
           <div className="flex items-center justify-center h-full text-muted-foreground">
             <p className="text-xs">No events logged yet</p>
