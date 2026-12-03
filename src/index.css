@@ -443,6 +443,13 @@ body.animating-layout
   height: 30px;
 }
 
+/* Marks the window keyboard shortcuts act on (issue #21). */
+.mosaic.mosaic-blueprint-theme.mosaic-blueprint-theme
+  .mosaic-window
+  .mosaic-window-toolbar[data-focused] {
+  box-shadow: inset 0 2px 0 hsl(var(--primary));
+}
+
 .mosaic.mosaic-blueprint-theme.mosaic-blueprint-theme
   .mosaic-window
   .mosaic-window-title {

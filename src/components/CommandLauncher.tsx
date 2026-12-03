@@ -121,7 +121,7 @@ export default function CommandLauncher({
     // pre-parse snapshot that predates the substitution.
     const appId = result.command?.appId ?? recognizedCommand.appId;
 
-    if (editMode) {
+    if (editMode?.windowId) {
       updateWindow(editMode.windowId, {
         props: result.props,
         commandString: activeSpell ? effectiveParsed.fullInput : input.trim(),
