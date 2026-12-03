@@ -59,6 +59,8 @@ interface Seen {
   method: string;
   path: string;
   auth?: NostrEvent;
+  /** The raw `Authorization` header, when one was sent. */
+  header?: string;
 }
 
 const blobs = new Map<string, Stored>();
@@ -118,7 +120,12 @@ beforeAll(async () => {
       res.end(JSON.stringify(body));
     };
     const record = (auth?: NostrEvent) =>
-      seen.push({ method: req.method ?? "", path, auth });
+      seen.push({
+        method: req.method ?? "",
+        path,
+        auth,
+        header: req.headers.authorization,
+      });
 
     if (req.method === "HEAD" && path === "/upload") {
       // BUD-06 preflight not supported: the client then PUTs directly.
@@ -249,6 +256,20 @@ describe("blossom service on blossom-client-sdk 5", () => {
     const del = seen.find((s) => s.method === "DELETE" && s.auth);
     expect(del?.auth?.tags).toContainEqual(["t", "delete"]);
     expect(del?.auth?.tags).toContainEqual(["x", hashOf("gone")]);
+  });
+
+  it("encodes the auth header as unpadded base64url (BUD-11)", async () => {
+    // BUD-11: "the authorization token MUST be encoded as Base64 URL-safe
+    // without padding (Base64url, as used by JWTs)". The SDK's 4.x line sent
+    // standard base64 with `=` padding; the mock above decodes both, so this
+    // pins the shape real servers are told to expect.
+    await uploadBlob(new File(["base64url"], "b.txt"), base);
+    await deleteBlob(base, sha(Buffer.from("base64url")));
+    const headers = seen.flatMap((s) => (s.header ? [s.header] : []));
+    expect(headers.length).toBeGreaterThanOrEqual(2);
+    for (const header of headers) {
+      expect(header).toMatch(/^Nostr [A-Za-z0-9_-]+$/);
+    }
   });
 
   it("mirrors a blob URL to a server", async () => {
