@@ -253,7 +253,7 @@ export default tseslint.config(
       // react-hooks 7 ships the React Compiler rule set in `recommended`:
       "react-hooks/error-boundaries": "warn",
       "react-hooks/set-state-in-effect": "warn",
-      "react-hooks/set-state-in-render": "warn",
+      "react-hooks/set-state-in-render": "error",
       "react-hooks/refs": "warn",
       "react-hooks/static-components": "warn",
       "react-hooks/use-memo": "warn",

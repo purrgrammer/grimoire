@@ -8,7 +8,8 @@ import {
 import { useCopy } from "../hooks/useCopy";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { normalizeRelayURL } from "@/lib/relay-url";
+import { parseRelayInput } from "@/lib/relay-input";
+import { useKeyedState } from "@/hooks/useKeyedState";
 
 interface EncodeViewerProps {
   args: string[];
@@ -16,22 +17,31 @@ interface EncodeViewerProps {
 
 export default function EncodeViewer({ args }: EncodeViewerProps) {
   const { copy, copied } = useCopy();
-  const [relays, setRelays] = useState<string[]>([]);
   const [newRelay, setNewRelay] = useState("");
-  const [error, setError] = useState<string | null>(null);
 
-  // Parse command
-  const parsed = useMemo<ParsedEncodeCommand | null>(() => {
+  // Parse command. Pure: a parse error is derived, not stored.
+  const { parsed, parseError } = useMemo<{
+    parsed: ParsedEncodeCommand | null;
+    parseError: string | null;
+  }>(() => {
     try {
-      const result = parseEncodeCommand(args);
-      setRelays(result.relays || []);
-      setError(null);
-      return result;
+      return { parsed: parseEncodeCommand(args), parseError: null };
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Parse error");
-      return null;
+      return {
+        parsed: null,
+        parseError: err instanceof Error ? err.message : "Parse error",
+      };
     }
   }, [args]);
+
+  // Relays start from the parsed command and reset when it changes.
+  const sourceKey = parsed ? JSON.stringify(parsed) : "";
+  const initialRelays = useMemo(() => parsed?.relays || [], [parsed]);
+  const [relays, setRelays] = useKeyedState(sourceKey, initialRelays);
+  const [relayError, setRelayError] = useKeyedState<string | null>(
+    sourceKey,
+    null,
+  );
 
   // Generate bech32 with current relays
   const encoded = useMemo(() => {
@@ -53,36 +63,25 @@ export default function EncodeViewer({ args }: EncodeViewerProps) {
   };
 
   const addRelay = () => {
-    if (!newRelay.trim()) return;
-
-    // Auto-add wss:// if no protocol
-    let relayUrl = newRelay.trim();
-    if (!relayUrl.startsWith("ws://") && !relayUrl.startsWith("wss://")) {
-      relayUrl = `wss://${relayUrl}`;
+    const result = parseRelayInput(newRelay);
+    if (!result) return;
+    if (!result.ok) {
+      setRelayError(result.error);
+      return;
     }
-
-    try {
-      const url = new URL(relayUrl);
-      if (!url.protocol.startsWith("ws")) {
-        setError("Relay must be a WebSocket URL (ws:// or wss://)");
-        return;
-      }
-      setRelays([...relays, normalizeRelayURL(relayUrl)]);
-      setNewRelay("");
-      setError(null);
-    } catch {
-      setError("Invalid relay URL");
-    }
+    setRelays([...relays, result.url]);
+    setNewRelay("");
+    setRelayError(null);
   };
 
   const removeRelay = (index: number) => {
     setRelays(relays.filter((_, i) => i !== index));
   };
 
-  if (error) {
+  if (parseError) {
     return (
       <div className="h-full w-full flex flex-col bg-background text-foreground p-4">
-        <div className="text-destructive text-sm font-mono">{error}</div>
+        <div className="text-destructive text-sm font-mono">{parseError}</div>
       </div>
     );
   }
@@ -159,6 +158,11 @@ export default function EncodeViewer({ args }: EncodeViewerProps) {
                   <Plus className="size-3" />
                 </Button>
               </div>
+              {relayError && (
+                <div className="text-destructive text-xs font-mono">
+                  {relayError}
+                </div>
+              )}
             </div>
           </div>
         )}
