@@ -5,6 +5,10 @@ import {
   timeout as rxTimeout,
   of,
 } from "rxjs";
+import {
+  getVerifiedZapComment,
+  getVerifiedZapSender,
+} from "@/lib/zap-validity";
 import { map, first, toArray, catchError } from "rxjs/operators";
 import type { Filter } from "nostr-tools";
 import { nip19 } from "nostr-tools";
@@ -60,11 +64,7 @@ import {
   isCommentAddressPointer,
   type CommentPointer,
 } from "applesauce-common/helpers/comment";
-import {
-  getZapAmount,
-  getZapSender,
-  getZapRecipient,
-} from "applesauce-common/helpers";
+import { getZapAmount, getZapRecipient } from "applesauce-common/helpers";
 import { CommentFactory, ReactionFactory } from "applesauce-common/factories";
 import {
   getExternalIdentifierLabel,
@@ -1087,7 +1087,7 @@ export class Nip22Adapter extends ChatProtocolAdapter {
     conversationId: string,
   ): Message {
     const amount = getZapAmount(zapReceipt);
-    const sender = getZapSender(zapReceipt);
+    const sender = getVerifiedZapSender(zapReceipt);
     const recipient = getZapRecipient(zapReceipt);
     const amountInSats = amount ? Math.floor(amount / 1000) : 0;
 
@@ -1096,16 +1096,10 @@ export class Nip22Adapter extends ChatProtocolAdapter {
       ? (getEventPointerFromETag(eTag) ?? undefined)
       : undefined;
 
-    const zapRequestTag = zapReceipt.tags.find((t) => t[0] === "description");
-    let comment = "";
-    if (zapRequestTag?.[1]) {
-      try {
-        const zapRequest = JSON.parse(zapRequestTag[1]) as NostrEvent;
-        comment = zapRequest.content || "";
-      } catch {
-        // Invalid JSON
-      }
-    }
+    // Sender and comment come from the zap request the sender signed, not
+    // from the receipt's own tags — see zap-validity.ts. A receipt without a
+    // valid request is still a message, attributed to whoever signed it.
+    const comment = getVerifiedZapComment(zapReceipt);
 
     return {
       id: zapReceipt.id,

@@ -1,4 +1,5 @@
 import { firstValueFrom, Observable, of, Subscription, timer } from "rxjs";
+import { isEventValid } from "@/lib/event-validity";
 import { catchError, take, takeUntil, tap, toArray } from "rxjs/operators";
 import type { Filter, NostrEvent } from "nostr-tools";
 import type {
@@ -428,6 +429,14 @@ export function streamWithEose(
               // mapEventsToStore: add every copy, emit the instance the store
               // retained, and drop what the store rejects.
               let event = message.event;
+
+              // Verified here, not only by the store: a caller may pass
+              // `store: null` (a scroll run keeps its events out of the
+              // shared store), and the catch below emits the relay's copy
+              // when `add()` throws. Neither may be a way for an unsigned
+              // event to reach a subscriber. The store's own check reuses
+              // this verdict, so nothing is verified twice.
+              if (!isEventValid(event)) break;
 
               if (store) {
                 let retained: NostrEvent | null;

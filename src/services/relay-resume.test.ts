@@ -5,7 +5,7 @@ import { BlockingRelayPool } from "./blocking-relay-pool";
 import { createRelayResume } from "./relay-resume";
 import { streamWithEose } from "@/lib/relay-subscription";
 import type { WakeReason } from "@/lib/wake-signal";
-import { startMockRelay, fakeEvent, type MockRelay } from "@/test/mock-relay";
+import { startMockRelay, signedEvent, type MockRelay } from "@/test/mock-relay";
 
 /**
  * #28 — live updates stop after the machine sleeps.
@@ -111,7 +111,7 @@ function subscribe(pool: BlockingRelayPool, url: string) {
   const sub = pool
     .subscription([url], [{ kinds: [1] }], { eventStore: null })
     .subscribe({
-      next: (event: NostrEvent) => ids.push(event.id.slice(0, 2)),
+      next: (event: NostrEvent) => ids.push(event.content),
       error: () => ended.push("error"),
       complete: () => ended.push("complete"),
     });
@@ -140,8 +140,13 @@ function connectionHistory(pool: BlockingRelayPool, url: string) {
   return history;
 }
 
-const stored = fakeEvent({ id: "01" });
-const fresh = fakeEvent({ id: "02", created_at: stored.created_at + 60 });
+// Signed, and told apart by content: `streamWithEose` verifies every event,
+// so a fixture with a made-up id never comes out of it.
+const stored = signedEvent({ content: "01" });
+const fresh = signedEvent({
+  content: "02",
+  created_at: stored.created_at + 60,
+});
 
 describe("half-open sockets (#28)", () => {
   it("notices a relay that vanished without a close frame, and resumes", async () => {
@@ -206,7 +211,7 @@ describe("half-open sockets (#28)", () => {
     const { ids, settled } = subscribe(pool, r.url);
     await until(() => ids.length === 1 && settled());
 
-    r.push(fakeEvent({ id: "03", created_at: stored.created_at + 30 }));
+    r.push(signedEvent({ content: "03", created_at: stored.created_at + 30 }));
     r.blackhole();
     wake$.next("clock-jump");
 
@@ -277,7 +282,7 @@ describe("outages", () => {
     const sub = streamWithEose([r.url], [{ kinds: [1] }], {
       pool,
       store: null,
-    }).subscribe((event) => ids.push(event.id.slice(0, 2)));
+    }).subscribe((event) => ids.push(event.content));
     teardowns.push(() => sub.unsubscribe());
     await until(() => ids.length === 1);
 
@@ -324,14 +329,14 @@ describe("outages", () => {
 describe("resuming where the relay left off", () => {
   it("re-issues the REQ with a since cursor instead of replaying history", async () => {
     const now = Math.floor(Date.now() / 1000);
-    const old = fakeEvent({ id: "01", created_at: now - 3_600 });
+    const old = signedEvent({ content: "01", created_at: now - 3_600 });
     const r = await relay({ kind: "paged", events: [old] });
     const { pool } = resumablePool();
     const ids: string[] = [];
     const sub = streamWithEose([r.url], [{ kinds: [1], limit: 50 }], {
       pool,
       store: null,
-    }).subscribe((event) => ids.push(event.id.slice(0, 2)));
+    }).subscribe((event) => ids.push(event.content));
     teardowns.push(() => sub.unsubscribe());
     await until(() => ids.length === 1);
 

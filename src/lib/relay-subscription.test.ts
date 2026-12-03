@@ -1,9 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import {
-  finalizeEvent,
-  generateSecretKey,
-  getPublicKey,
-} from "nostr-tools/pure";
+import { finalizeEvent, generateSecretKey } from "nostr-tools/pure";
 import { RelayPool } from "applesauce-relay";
 import { firstValueFrom } from "rxjs";
 import {
@@ -14,7 +10,12 @@ import {
   streamWithEose,
   type RelayLoadState,
 } from "./relay-subscription";
-import { startMockRelay, fakeEvent, type MockRelay } from "@/test/mock-relay";
+import {
+  startMockRelay,
+  fakeEvent,
+  signedEvent,
+  type MockRelay,
+} from "@/test/mock-relay";
 import { setBlockedRelays } from "@/services/blocked-relays";
 
 const OWNER = "a".repeat(64);
@@ -121,7 +122,7 @@ describe("streamWithEose", () => {
 
   it("emits each event once even when several relays have it", async () => {
     // pool.req() delivers one copy per relay, unlike pool.subscription().
-    const shared = fakeEvent({ id: "d".repeat(64) });
+    const shared = signedEvent();
     const a = await relay({ kind: "normal", events: [shared] });
     const b = await relay({ kind: "normal", events: [shared] });
 
@@ -142,7 +143,7 @@ describe("streamWithEose", () => {
       }, 3000);
     });
 
-    expect(seen).toEqual(["d".repeat(64)]);
+    expect(seen).toEqual([shared.id]);
   });
 
   it("signals EOSE and completes when given no relays", async () => {
@@ -340,7 +341,7 @@ describe("streamWithEose load outcomes (#273)", () => {
 
   it("keeps healthy-relay events while another relay needs auth", async () => {
     const auth = await relay({ kind: "auth-required" });
-    const event = fakeEvent({ id: "e".repeat(64) });
+    const event = signedEvent();
     const healthy = await relay({ kind: "normal", events: [event] });
     const states: RelayLoadState[] = [];
     const events: string[] = [];
@@ -366,7 +367,7 @@ describe("streamWithEose load outcomes (#273)", () => {
 
   it("recovers on the same subscription after late authentication", async () => {
     const key = generateSecretKey();
-    const event = fakeEvent({ pubkey: getPublicKey(key) });
+    const event = signedEvent({}, key);
     const r = await relay({ kind: "nip42-gated", events: [event] });
     const p = pool();
     const states: RelayLoadState[] = [];
@@ -405,7 +406,7 @@ describe("streamWithEose load outcomes (#273)", () => {
     // still set after AUTH succeeds. A second read on that connection is not
     // blocked and must not release the EOSE gate before its real EOSE.
     const key = generateSecretKey();
-    const event = fakeEvent({ pubkey: getPublicKey(key) });
+    const event = signedEvent({}, key);
     const r = await relay({ kind: "nip42-gated", events: [event] });
     const p = pool();
     const filters = [{ authors: [event.pubkey] }];
@@ -527,10 +528,8 @@ describe("requestEventsWithOutcome (#273)", () => {
   });
 
   it("returns events with a real EOSE, and an empty EOSE is a real empty", async () => {
-    const full = await relay({
-      kind: "normal",
-      events: [fakeEvent({ id: "1".repeat(64) })],
-    });
+    const stored = signedEvent();
+    const full = await relay({ kind: "normal", events: [stored] });
     const empty = await relay({ kind: "normal", events: [] });
     const p = pool();
 
@@ -538,7 +537,7 @@ describe("requestEventsWithOutcome (#273)", () => {
       pool: p,
       store: null,
     });
-    expect(assertReadComplete(got).map((e) => e.id)).toEqual(["1".repeat(64)]);
+    expect(assertReadComplete(got).map((e) => e.id)).toEqual([stored.id]);
 
     const none = await requestEventsWithOutcome([empty.url], [{ kinds: [1] }], {
       pool: p,
@@ -549,10 +548,8 @@ describe("requestEventsWithOutcome (#273)", () => {
   });
 
   it("keeps events from one relay when another refuses", async () => {
-    const full = await relay({
-      kind: "normal",
-      events: [fakeEvent({ id: "2".repeat(64) })],
-    });
+    const stored = signedEvent();
+    const full = await relay({ kind: "normal", events: [stored] });
     const auth = await relay({ kind: "auth-required" });
 
     const outcome = await requestEventsWithOutcome(
@@ -565,9 +562,7 @@ describe("requestEventsWithOutcome (#273)", () => {
       [`${full.url}/`]: "eose",
       [`${auth.url}/`]: "auth-required",
     });
-    expect(assertReadComplete(outcome).map((e) => e.id)).toEqual([
-      "2".repeat(64),
-    ]);
+    expect(assertReadComplete(outcome).map((e) => e.id)).toEqual([stored.id]);
   });
 
   it("resolves immediately when every relay is blocked", async () => {
@@ -579,5 +574,51 @@ describe("requestEventsWithOutcome (#273)", () => {
     );
     expect(outcome).toEqual({ events: [], relays: {} });
     expect(assertReadComplete(outcome)).toEqual([]);
+  });
+});
+
+/**
+ * `store: null` is how a scroll run keeps its events out of the shared store,
+ * and the store was the only thing checking signatures — so those reads
+ * handed a relay's forgeries straight to the subscriber.
+ */
+describe("read paths verify events without a store", () => {
+  it("streamWithEose drops a forged event when given no store", async () => {
+    const genuine = signedEvent({ content: "genuine" });
+    const forged = { ...signedEvent(), content: "forged" };
+    const unsigned = fakeEvent({ id: "f".repeat(64) });
+    const r = await relay({
+      kind: "normal",
+      events: [forged, genuine, unsigned],
+    });
+    const seen: string[] = [];
+
+    await new Promise<void>((resolve) => {
+      const sub = streamWithEose([r.url], [{ kinds: [1] }], {
+        pool: pool(),
+        store: null,
+        onEose: () => {
+          sub.unsubscribe();
+          resolve();
+        },
+      }).subscribe((e) => seen.push(e.content));
+    });
+
+    expect(seen).toEqual(["genuine"]);
+  });
+
+  it("requestEventsWithOutcome drops a forged event when given no store", async () => {
+    const genuine = signedEvent({ content: "genuine" });
+    const forged = { ...signedEvent(), content: "forged" };
+    const r = await relay({ kind: "normal", events: [forged, genuine] });
+
+    const outcome = await requestEventsWithOutcome([r.url], [{ kinds: [1] }], {
+      pool: pool(),
+      store: null,
+    });
+
+    expect(assertReadComplete(outcome).map((e) => e.content)).toEqual([
+      "genuine",
+    ]);
   });
 });

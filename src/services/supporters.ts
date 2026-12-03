@@ -13,11 +13,11 @@ import relayListCache from "./relay-list-cache";
 import { createTimelineLoader, addressLoader } from "./loaders";
 import {
   getZapRecipient,
-  getZapSender,
   getZapAmount,
   isValidZap,
-  getZapRequest,
 } from "applesauce-common/helpers/zap";
+import { isEventValid } from "@/lib/event-validity";
+import { getVerifiedZapRequest } from "@/lib/zap-validity";
 import { GRIMOIRE_DONATE_PUBKEY } from "@/lib/grimoire-members";
 import type { NostrEvent } from "@/types/nostr";
 import db, { type GrimoireZap } from "./db";
@@ -143,8 +143,16 @@ class SupportersService {
   /**
    * Process a zap receipt event and store in DB
    */
-  private async processZapReceipt(event: NostrEvent) {
+  async processZapReceipt(event: NostrEvent) {
     try {
+      // This loader is deliberately not given the shared EventStore (500
+      // receipts nobody renders have no business in it), which also means
+      // nothing has checked the receipt's signature: applesauce's loader falls
+      // back to a store that verifies nothing, and `isValidZap` only checks
+      // the request embedded in the receipt. Verify here, before a row that
+      // survives restarts is written from it.
+      if (!isEventValid(event)) return;
+
       // Only process valid zaps
       if (!isValidZap(event)) return;
 
@@ -152,9 +160,13 @@ class SupportersService {
       const recipient = getZapRecipient(event);
       if (recipient !== GRIMOIRE_DONATE_PUBKEY) return;
 
-      // Get sender
-      const sender = getZapSender(event);
-      if (!sender) return;
+      // The sender is whoever signed the zap request, and the request must be
+      // for Grimoire. `getZapSender` prefers the receipt's `P` tag, which the
+      // receipt's signer can set to any pubkey — and a supporter badge is
+      // exactly what that would hand out.
+      const zapRequest = getVerifiedZapRequest(event);
+      if (!zapRequest) return;
+      const sender = zapRequest.pubkey;
 
       // Check if already recorded (deduplication)
       const existing = await db.grimoireZaps.get(event.id);
@@ -164,9 +176,7 @@ class SupportersService {
       const amountMsats = getZapAmount(event);
       const amountSats = amountMsats ? Math.floor(amountMsats / 1000) : 0;
 
-      // Get comment from zap request
-      const zapRequest = getZapRequest(event);
-      const comment = zapRequest?.content;
+      const comment = zapRequest.content;
 
       // Store in DB
       const zapRecord: GrimoireZap = {

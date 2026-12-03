@@ -1,5 +1,9 @@
 import { WebSocketServer } from "ws";
-import { verifyEvent } from "nostr-tools/pure";
+import {
+  finalizeEvent,
+  generateSecretKey,
+  verifyEvent,
+} from "nostr-tools/pure";
 import type { NostrEvent } from "nostr-tools";
 
 /**
@@ -570,4 +574,30 @@ export function fakeEvent(overrides: Partial<NostrEvent> = {}): NostrEvent {
     sig: "c".repeat(128),
     ...overrides,
   } as NostrEvent;
+}
+
+/**
+ * A genuinely signed event, as a relay would deliver it. Use this — not
+ * `fakeEvent` — for anything that must come OUT of a read: every read path
+ * verifies ids and signatures, so an unsigned fixture is dropped, correctly.
+ */
+export function signedEvent(
+  template: Partial<
+    Pick<NostrEvent, "kind" | "content" | "tags" | "created_at">
+  > = {},
+  key: Uint8Array = generateSecretKey(),
+): NostrEvent {
+  const event = finalizeEvent(
+    {
+      kind: 1,
+      created_at: 1_700_000_000,
+      content: "test",
+      tags: [],
+      ...template,
+    },
+    key,
+  );
+  // Through JSON: drops the "already verified" memo finalizeEvent leaves on
+  // the object, so the code under test has to do the verifying.
+  return JSON.parse(JSON.stringify(event));
 }
