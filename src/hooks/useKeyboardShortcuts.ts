@@ -10,6 +10,11 @@ import { commandLauncherEditModeAtom } from "@/core/command-launcher-state";
 import { reconstructCommand } from "@/lib/command-reconstructor";
 import { resizeLeaf, swapLeaves } from "@/lib/layout-utils";
 import {
+  matchWindowKey,
+  runWindowKeyAction,
+  targetOwnsKey,
+} from "@/lib/window-key-actions";
+import {
   isLeaveFieldKey,
   matchShortcut,
   pickWindowInDirection,
@@ -27,6 +32,13 @@ function windowIdOf(node: EventTarget | null): string | null {
       .closest(TILE_SELECTOR)
       ?.querySelector(`[${WINDOW_ID_ATTRIBUTE}]`)
       ?.getAttribute(WINDOW_ID_ATTRIBUTE) ?? null
+  );
+}
+
+function isWindowOnScreen(id: string): boolean {
+  return (
+    document.querySelector(`[${WINDOW_ID_ATTRIBUTE}="${CSS.escape(id)}"]`) !==
+    null
   );
 }
 
@@ -114,6 +126,23 @@ export function useKeyboardShortcuts({
           : undefined;
         if (handle) handle.focus({ preventScroll: true });
         else field.blur();
+        return;
+      }
+
+      // Keys that belong to the focused window's viewer (r, i, c, ↑/↓, Enter,
+      // Esc). Ours only if that viewer registered the action and took it;
+      // otherwise the key carries on as if this were not here.
+      const windowKey = matchWindowKey(event);
+      if (
+        windowKey &&
+        focusedWindowId &&
+        isWindowOnScreen(focusedWindowId) &&
+        !shouldIgnoreShortcut(event.target, document) &&
+        !targetOwnsKey(windowKey, event.target) &&
+        runWindowKeyAction(focusedWindowId, windowKey)
+      ) {
+        // Escape stays visible to other listeners, like leaving a field does.
+        if (windowKey !== "clearItem") event.preventDefault();
         return;
       }
 

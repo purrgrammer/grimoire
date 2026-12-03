@@ -72,7 +72,8 @@ import { Label } from "./ui/label";
 import { isRelayBlocked } from "@/services/blocked-relays";
 import type { BlockedRelayExclusion } from "@/types/relay-selection";
 import type { Filter } from "nostr-tools";
-import type { NostrFilter } from "@/types/nostr";
+import type { NostrEvent, NostrFilter } from "@/types/nostr";
+import { toast } from "sonner";
 import type { RelaySelectionReasoning } from "@/types/relay-selection";
 import {
   formatEventIds,
@@ -99,6 +100,11 @@ import { useStableRelayFilterMap } from "@/hooks/useStable";
 
 import { useNostrEvent } from "@/hooks/useNostrEvent";
 import { useFeedHomeEnd } from "@/hooks/useFeedHomeEnd";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import { stepSelection } from "@/lib/window-key-actions";
+import { encodeEventId } from "@/lib/event-id";
+import { isAddressableKind } from "@/lib/nostr-kinds";
+import { EventJsonDialog } from "./EventJsonDialog";
 import { MemoizedCompactEventRow } from "./nostr/CompactEventRow";
 import { DEFAULT_FOLLOW_INTERVAL, type ViewMode } from "@/lib/req-parser";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
@@ -1024,6 +1030,8 @@ export default function ReqViewer({
 
   const stableRelayFilterMap = useStableRelayFilterMap(relayFilterMap);
 
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
   const {
     events,
     loading,
@@ -1032,7 +1040,9 @@ export default function ReqViewer({
     relayStates: reqRelayStates,
     overallState,
   } = useReqTimelineEnhanced(
-    `req-${JSON.stringify(filter)}-${closeOnEose}`,
+    // `r` bumps the nonce: a new id is a new query to the hook, which closes
+    // every REQ, drops the events it holds and asks each relay again.
+    `req-${JSON.stringify(filter)}-${closeOnEose}-${refreshNonce}`,
     resolvedFilter,
     normalizedRelays,
     {
@@ -1125,6 +1135,66 @@ export default function ReqViewer({
       });
     });
   }, [virtuosoRef]);
+
+  // Keyboard selection (issue #21): ↑/↓ walk the visible events, and Enter,
+  // `i` and `c` act on the selected one. Held by id, so it follows its event
+  // as new ones arrive above it; an id that has left the list selects nothing.
+  const { copy: copyText } = useCopy();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [jsonEvent, setJsonEvent] = useState<NostrEvent | null>(null);
+  const selectedIndex = selectedId
+    ? visibleEvents.findIndex((e) => e.id === selectedId)
+    : -1;
+  const selectedEvent =
+    selectedIndex === -1 ? null : visibleEvents[selectedIndex];
+
+  const selectStep = (delta: 1 | -1) => {
+    const nextId = stepSelection(
+      visibleEvents.map((e) => e.id),
+      selectedEvent ? selectedEvent.id : null,
+      delta,
+    );
+    if (nextId === null) return false;
+    setSelectedId(nextId);
+    virtuosoRef.current?.scrollIntoView({
+      index: visibleEvents.findIndex((e) => e.id === nextId),
+      behavior: "auto",
+    });
+  };
+
+  useWindowKeyActions({
+    nextItem: () => selectStep(1),
+    previousItem: () => selectStep(-1),
+    openItem: () => {
+      if (!selectedEvent) return false;
+      addWindow("open", {
+        pointer: isAddressableKind(selectedEvent.kind)
+          ? {
+              kind: selectedEvent.kind,
+              pubkey: selectedEvent.pubkey,
+              identifier: getTagValues(selectedEvent, "d")[0] || "",
+            }
+          : { id: selectedEvent.id },
+      });
+    },
+    clearItem: () => {
+      if (!selectedEvent) return false;
+      setSelectedId(null);
+    },
+    info: () => {
+      if (selectedEvent) setJsonEvent(selectedEvent);
+      else setShowQuery((shown) => !shown);
+    },
+    copy: () => {
+      if (!selectedEvent) return false;
+      void copyText(encodeEventId(selectedEvent));
+      toast.success("Event ID copied");
+    },
+    refresh: () => {
+      setSelectedId(null);
+      setRefreshNonce((n) => n + 1);
+    },
+  });
 
   /**
    * Export events to JSONL format with chunked processing for large datasets
@@ -1813,11 +1883,12 @@ export default function ReqViewer({
 
                 // Cached on the event, so this is a property read per row.
                 const validity = getEventValidity(event);
-                if (validity.valid) return row;
 
                 // Validation on: never hand an unauthenticated event to a
                 // renderer. Off: render it, but keep saying what it is.
-                return validateEvents ? (
+                const content = validity.valid ? (
+                  row
+                ) : validateEvents ? (
                   <MemoizedInvalidEventRow
                     event={event}
                     reason={validity.reason}
@@ -1828,10 +1899,43 @@ export default function ReqViewer({
                     {row}
                   </>
                 );
+
+                // The keyboard selection: marked on a wrapper, so no row
+                // renderer has to know about it.
+                return event.id === selectedId ? (
+                  <div
+                    aria-current="true"
+                    data-selected=""
+                    className="bg-accent/15 shadow-[inset_2px_0_0_hsl(var(--primary))]"
+                  >
+                    {content}
+                  </div>
+                ) : (
+                  content
+                );
               }}
             />
           )}
         </div>
+      )}
+
+      {/* Says the keyboard selection aloud: the rows themselves are not
+          focused, so a screen reader would otherwise hear nothing move. */}
+      <span role="status" className="sr-only">
+        {selectedEvent
+          ? `Event ${selectedIndex + 1} of ${visibleEvents.length} selected`
+          : ""}
+      </span>
+
+      {/* `i` on a selected event */}
+      {jsonEvent && (
+        <EventJsonDialog
+          event={jsonEvent}
+          open
+          onOpenChange={(open) => {
+            if (!open) setJsonEvent(null);
+          }}
+        />
       )}
 
       {/* Export Dialog */}

@@ -287,4 +287,19 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ["mod", "1…9"], description: "Switch to (or create) a tab" },
     ],
   },
+  {
+    title: "Inside an event feed (req)",
+    shortcuts: [
+      { keys: ["↑", "↓"], description: "Select the previous / next event" },
+      { keys: ["Enter"], description: "Open the selected event" },
+      {
+        keys: ["I"],
+        description:
+          "Selected event's JSON, or the query when none is selected",
+      },
+      { keys: ["C"], description: "Copy the selected event's ID" },
+      { keys: ["R"], description: "Refresh: ask the relays again" },
+      { keys: ["Esc"], description: "Clear the selection" },
+    ],
+  },
 ];

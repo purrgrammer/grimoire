@@ -1,4 +1,5 @@
 import { Component, ReactNode, Suspense, lazy } from "react";
+import { WindowIdContext } from "@/core/window-id-context";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WindowInstance } from "@/types/app";
@@ -342,7 +343,9 @@ export function WindowRenderer({ window, onClose }: WindowRendererProps) {
     >
       <Suspense fallback={<ViewerLoading />}>
         <div className="h-full w-full overflow-auto">
-          <WindowContent window={window} onClose={onClose} />
+          <WindowIdContext.Provider value={window.id}>
+            <WindowContent window={window} onClose={onClose} />
+          </WindowIdContext.Provider>
         </div>
       </Suspense>
     </WindowErrorBoundary>
