@@ -76,7 +76,23 @@ export type MockRelayBehaviour =
    * subscription it matches, so a chat pane driven against this behaves like
    * one driven against a group relay.
    */
-  | { kind: "nip29"; events?: NostrEvent[]; minPrevious?: number };
+  | {
+      kind: "nip29";
+      events?: NostrEvent[];
+      minPrevious?: number;
+      /**
+       * What the relay does about an event it accepted — the `kind:39000`,
+       * `39002` or `9001` a group relay issues in response to a moderation
+       * event. Returned events are stored and delivered live; an addressable
+       * one replaces the copy the relay held. Left to the test because it
+       * needs the relay's key, and `refuse` because who may moderate is relay
+       * policy the NIP does not define.
+       */
+      react?: (
+        event: NostrEvent,
+        held: readonly NostrEvent[],
+      ) => { refuse?: string; emit?: NostrEvent[] } | undefined;
+    };
 
 export interface MockRelay {
   url: string;
@@ -220,10 +236,30 @@ export async function startMockRelay(
             socket.send(JSON.stringify(["OK", event.id, false, refusal]));
             return;
           }
-          groupEvents.push(event);
-          for (const entry of live) {
-            if (entry.filters?.some((f) => matchesFilter(event, f))) {
-              entry.socket.send(JSON.stringify(["EVENT", entry.subId, event]));
+          const reaction = behaviour.react?.(event, groupEvents);
+          if (reaction?.refuse) {
+            socket.send(
+              JSON.stringify(["OK", event.id, false, reaction.refuse]),
+            );
+            return;
+          }
+          for (const issued of [event, ...(reaction?.emit ?? [])]) {
+            const d = issued.tags.find((t) => t[0] === "d")?.[1];
+            if (issued.kind >= 30000 && issued.kind < 40000) {
+              const at = groupEvents.findIndex(
+                (e) =>
+                  e.kind === issued.kind &&
+                  e.tags.find((t) => t[0] === "d")?.[1] === d,
+              );
+              if (at >= 0) groupEvents.splice(at, 1);
+            }
+            groupEvents.push(issued);
+            for (const entry of live) {
+              if (entry.filters?.some((f) => matchesFilter(issued, f))) {
+                entry.socket.send(
+                  JSON.stringify(["EVENT", entry.subId, issued]),
+                );
+              }
             }
           }
         }

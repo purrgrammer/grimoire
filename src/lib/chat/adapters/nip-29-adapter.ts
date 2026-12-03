@@ -55,6 +55,17 @@ import {
   PREVIOUS_WINDOW,
 } from "@/lib/nip29/previous";
 import {
+  buildDeleteEventTags,
+  buildEditMetadataTags,
+  buildPutUserTags,
+  buildRemoveUserTags,
+  KIND_DELETE_EVENT,
+  KIND_EDIT_METADATA,
+  KIND_PUT_USER,
+  KIND_REMOVE_USER,
+  type GroupMetadataEdit,
+} from "@/lib/nip29/moderation";
+import {
   buildUpdatePinListTags,
   KIND_GROUP_PIN_LIST,
   KIND_UPDATE_PIN_LIST,
@@ -1176,6 +1187,100 @@ export class Nip29Adapter extends ChatProtocolAdapter {
         kind: KIND_UPDATE_PIN_LIST,
         content: "",
         tags: [...buildUpdatePinListTags(groupId, nextEntries), ...previous],
+        created_at: Math.floor(Date.now() / 1000),
+      }),
+    );
+  }
+
+  /**
+   * Delete someone's event from the group (`kind:9005`).
+   *
+   * The relay drops the event; nothing tells this client's store, so on
+   * success it is dropped here too rather than staying on screen until reload.
+   */
+  async removeMessage(
+    conversation: Conversation,
+    messageId: string,
+  ): Promise<void> {
+    await this.moderate(conversation, KIND_DELETE_EVENT, (groupId) =>
+      buildDeleteEventTags(groupId, messageId),
+    );
+    eventStore.remove(messageId);
+  }
+
+  /** Remove a user from the group (`kind:9001`). */
+  async removeMember(
+    conversation: Conversation,
+    pubkey: string,
+  ): Promise<void> {
+    await this.moderate(conversation, KIND_REMOVE_USER, (groupId) =>
+      buildRemoveUserTags(groupId, pubkey),
+    );
+  }
+
+  /** Add a user, or set the roles of one already in (`kind:9000`). */
+  async putMember(
+    conversation: Conversation,
+    pubkey: string,
+    roles: string[] = [],
+  ): Promise<void> {
+    await this.moderate(conversation, KIND_PUT_USER, (groupId) =>
+      buildPutUserTags(groupId, pubkey, roles),
+    );
+  }
+
+  /**
+   * Edit the group's name, description or picture (`kind:9002`).
+   *
+   * Built on the relay's CURRENT `kind:39000`, read fresh for the same reason
+   * the pin list is: the event replaces the group's metadata, so every field
+   * this client does not edit has to be sent back as it stands. Refuses to
+   * guess when the relay publishes none — an edit made from nothing would
+   * clear whatever flags and parent the group has.
+   */
+  async editGroupMetadata(
+    conversation: Conversation,
+    edit: GroupMetadataEdit,
+  ): Promise<void> {
+    const relayUrl = conversation.metadata?.relayUrl;
+    const id = conversation.metadata?.groupId;
+    if (!id || !relayUrl) throw new Error("Group ID and relay URL required");
+    const current = await requestEvent([relayUrl], {
+      kinds: [39000],
+      "#d": [id],
+      limit: 1,
+    });
+    if (!current) {
+      throw new Error(
+        "The relay did not return this group's metadata, so it cannot be edited safely",
+      );
+    }
+    await this.moderate(conversation, KIND_EDIT_METADATA, (groupId) =>
+      buildEditMetadataTags(groupId, current.tags, edit),
+    );
+  }
+
+  /** Sign one moderation event and publish it to the group's relay. */
+  private async moderate(
+    conversation: Conversation,
+    kind: number,
+    tags: (groupId: string) => string[][],
+  ): Promise<void> {
+    const account = accountManager.active$.value;
+    const activeSigner = account?.signer;
+    if (!account?.pubkey || !activeSigner) {
+      throw new Error("No active account or signer");
+    }
+    const groupId = conversation.metadata?.groupId;
+    const relayUrl = conversation.metadata?.relayUrl;
+    if (!groupId || !relayUrl) {
+      throw new Error("Group ID and relay URL required");
+    }
+    await this.publishToGroup(relayUrl, groupId, account.pubkey, (previous) =>
+      activeSigner.signEvent({
+        kind,
+        content: "",
+        tags: [...tags(groupId), ...previous],
         created_at: Math.floor(Date.now() / 1000),
       }),
     );

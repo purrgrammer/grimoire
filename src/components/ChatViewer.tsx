@@ -28,6 +28,7 @@ import {
   GitMerge,
   GitPullRequest,
   FileDiff,
+  Settings2,
 } from "lucide-react";
 import { nip19 } from "nostr-tools";
 import type { EventPointer, AddressPointer } from "nostr-tools/nip19";
@@ -71,7 +72,13 @@ import { RichText } from "./nostr/RichText";
 import { ChatMessageBody } from "./chat/ChatMessageBody";
 import Timestamp from "./Timestamp";
 import { ReplyPreview } from "./chat/ReplyPreview";
-import { MembersDropdown } from "./chat/MembersDropdown";
+import { MembersDropdown, type MemberModeration } from "./chat/MembersDropdown";
+import { GroupSettingsDialog } from "./chat/GroupSettingsDialog";
+import {
+  canModerateGroup,
+  parseMemberInput,
+  type GroupMetadataEdit,
+} from "@/lib/nip29/moderation";
 import { RelaysDropdown } from "./chat/RelaysDropdown";
 import { MessageReactions } from "./chat/MessageReactions";
 import { StatusBadge } from "./live/StatusBadge";
@@ -558,6 +565,7 @@ const MessageItem = memo(function MessageItem({
   isPinned,
   canManagePins,
   onTogglePin,
+  onRemoveFromGroup,
   thread,
   threadUnread,
   onOpenThread,
@@ -582,6 +590,8 @@ const MessageItem = memo(function MessageItem({
   /** Whether the viewer may pin/unpin — an admin or moderator of this group. */
   canManagePins?: boolean;
   onTogglePin?: (messageId: string) => void;
+  /** Moderator delete (NIP-29 `kind:9005`); absent unless the viewer is staff. */
+  onRemoveFromGroup?: (messageId: string) => void;
   /** The replies folded under this message, when it has any. */
   thread?: ThreadSummary;
   /** How many of those replies the reader has not seen. */
@@ -964,6 +974,9 @@ const MessageItem = memo(function MessageItem({
         isPinned={isPinned}
         canPin={canManagePins}
         onTogglePin={onTogglePin ? () => onTogglePin(message.id) : undefined}
+        onRemoveFromGroup={
+          onRemoveFromGroup ? () => onRemoveFromGroup(message.id) : undefined
+        }
       >
         {messageContent}
       </ChatMessageContextMenu>
@@ -1909,6 +1922,92 @@ export function ChatViewer({
   );
 
   /**
+   * NIP-29 moderation (`kind:9000`/`9001`/`9002`/`9005`), offered to a reader
+   * the group lists as staff. Every handler reports the relay's own answer: a
+   * role that may pin but not remove is something only the relay knows.
+   *
+   * Membership and metadata are resolved once per conversation, so a change
+   * the relay accepted re-resolves it — the same trigger "retry" uses.
+   */
+  const canModerate =
+    protocol === "nip-29" &&
+    canSign &&
+    canModerateGroup(conversation?.participants ?? [], pubkey);
+  const [showGroupSettings, setShowGroupSettings] = useState(false);
+
+  const moderate = useCallback(
+    async (
+      action: (() => Promise<void>) | undefined,
+      done: string,
+      refresh: boolean,
+    ): Promise<boolean> => {
+      if (!action) return false;
+      try {
+        await action();
+        toast.success(done);
+        if (refresh) setRetryCount((c) => c + 1);
+        return true;
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : "The relay refused",
+        );
+        return false;
+      }
+    },
+    [],
+  );
+
+  const handleRemoveMessage = useCallback(
+    (messageId: string) => {
+      if (!conversation || !adapter.removeMessage) return;
+      void moderate(
+        () => adapter.removeMessage!(conversation, messageId),
+        "Message deleted",
+        false,
+      );
+    },
+    [adapter, conversation, moderate],
+  );
+
+  const memberModeration = useMemo<MemberModeration | undefined>(() => {
+    if (!canModerate || !conversation) return undefined;
+    return {
+      self: pubkey,
+      onAdd: async (input) => {
+        const member = parseMemberInput(input);
+        if (!member) {
+          toast.error("Not a public key: paste an npub, nprofile or hex key");
+          return false;
+        }
+        return moderate(
+          adapter.putMember && (() => adapter.putMember!(conversation, member)),
+          "Member added",
+          true,
+        );
+      },
+      onRemove: (member) =>
+        void moderate(
+          adapter.removeMember &&
+            (() => adapter.removeMember!(conversation, member)),
+          "Member removed",
+          true,
+        ),
+    };
+  }, [adapter, canModerate, conversation, moderate, pubkey]);
+
+  const handleSaveGroupSettings = useCallback(
+    (edit: GroupMetadataEdit) =>
+      moderate(
+        conversation && adapter.editGroupMetadata
+          ? () => adapter.editGroupMetadata!(conversation, edit)
+          : undefined,
+        "Group updated",
+        true,
+      ),
+    [adapter, conversation, moderate],
+  );
+
+  /**
    * The other person in a 1:1 DM, when there is exactly one.
    *
    * NIP-17 only, and only for two participants: a group DM's heading names
@@ -2196,8 +2295,34 @@ export function ChatViewer({
                   onToggle={() => setShowGroupPins((v) => !v)}
                 />
               )}
-              <MembersDropdown participants={derivedParticipants} />
+              {canModerate && (
+                <button
+                  type="button"
+                  onClick={() => setShowGroupSettings(true)}
+                  aria-label="Edit group"
+                  title="Edit group"
+                  className="flex items-center px-1 text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  <Settings2 className="size-3" />
+                </button>
+              )}
+              <MembersDropdown
+                participants={derivedParticipants}
+                moderation={memberModeration}
+              />
               <RelaysDropdown conversation={conversation} />
+              {canModerate && (
+                <GroupSettingsDialog
+                  open={showGroupSettings}
+                  onOpenChange={setShowGroupSettings}
+                  initial={{
+                    name: conversation.title,
+                    about: conversation.metadata?.description ?? "",
+                    picture: conversation.metadata?.icon ?? "",
+                  }}
+                  onSave={handleSaveGroupSettings}
+                />
+              )}
               <button
                 onClick={handleNipClick}
                 className="rounded bg-muted px-1.5 py-0.5 font-mono hover:bg-muted/80 transition-colors cursor-pointer"
@@ -2381,6 +2506,9 @@ export function ChatViewer({
                     canManagePins={canManageGroupPins}
                     onTogglePin={
                       canManageGroupPins ? handleTogglePin : undefined
+                    }
+                    onRemoveFromGroup={
+                      canModerate ? handleRemoveMessage : undefined
                     }
                     thread={folded.threads.get(item.data.id)}
                     threadUnread={threadUnread?.get(item.data.id)}
