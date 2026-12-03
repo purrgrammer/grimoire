@@ -106,7 +106,12 @@ export function VoiceMessageRenderer({ event }: BaseEventProps) {
 
         {/* Audio player */}
         {isValidUrl ? (
-          <MediaEmbed url={audioUrl} type="audio" showControls />
+          <MediaEmbed
+            url={audioUrl}
+            author={event.pubkey}
+            type="audio"
+            showControls
+          />
         ) : (
           <p className="text-sm text-muted-foreground italic">
             Invalid audio URL

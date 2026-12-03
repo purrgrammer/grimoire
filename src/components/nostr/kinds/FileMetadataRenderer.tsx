@@ -41,6 +41,7 @@ export function Kind1063Renderer({ event }: BaseEventProps) {
             {isImage && (
               <MediaEmbed
                 url={metadata.url}
+                author={event.pubkey}
                 type="image"
                 alt={metadata.alt || fileName}
                 preset="preview"
@@ -50,13 +51,19 @@ export function Kind1063Renderer({ event }: BaseEventProps) {
             {isVideo && (
               <MediaEmbed
                 url={metadata.url}
+                author={event.pubkey}
                 type="video"
                 preset="preview"
                 showControls
               />
             )}
             {isAudio && (
-              <MediaEmbed url={metadata.url} type="audio" showControls />
+              <MediaEmbed
+                url={metadata.url}
+                author={event.pubkey}
+                type="audio"
+                showControls
+              />
             )}
           </div>
         ) : (

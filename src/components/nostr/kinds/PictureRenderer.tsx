@@ -41,6 +41,7 @@ export function Kind20Renderer({ event }: BaseEventProps) {
               <MediaEmbed
                 key={i}
                 url={img.url}
+                author={event.pubkey}
                 alt={img.alt || title || "Picture"}
                 preset={images.length === 1 ? "preview" : "inline"}
                 aspectRatio={getAspectRatioFromDimensions(img.dim)}

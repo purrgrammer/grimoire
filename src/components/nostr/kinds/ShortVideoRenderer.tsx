@@ -51,6 +51,7 @@ export function Kind22Renderer({ event }: BaseEventProps) {
         {videoUrl ? (
           <MediaEmbed
             url={videoUrl}
+            author={event.pubkey}
             type="video"
             preset="preview"
             showControls
