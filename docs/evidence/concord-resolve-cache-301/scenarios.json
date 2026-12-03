@@ -1,0 +1,137 @@
+{
+ "capturedAt": "2026-12-03",
+ "mockRelayCounters": {
+  "REQ": 28,
+  "AUTH": 0,
+  "EVENT": 0,
+  "CLOSE": 20
+ },
+ "captures": [
+  {
+   "file": "pr-concord-channel-desktop.png",
+   "build": "507e172 (PR head)",
+   "viewport": "1440x900@1x",
+   "path": "clicked Fixture Community, then # general",
+   "secondsToState": "6.9",
+   "reached": true,
+   "framesSentByType": {
+    "REQ": 33,
+    "CLOSE": 21
+   },
+   "websocketsOpened": [
+    "ws://localhost:50501/",
+    "wss://indexer.coracle.social/",
+    "wss://nos.lol/",
+    "wss://purplepag.es/",
+    "wss://relay.damus.io/",
+    "wss://relay.snort.social/",
+    "wss://relay.vertexlab.io/",
+    "wss://user.kindpag.es/"
+   ],
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "[ErrorHandler] [object Object]",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503"
+   ],
+   "visibleText": "grimoire\n7f:cb96\nDirect messages\nGroups\nInvites\nF\nFixture Community\ngeneral\nToggle channels\ngeneral\n1\n1/1\nCONCORD\nLoad older messages\naada:4def\n10:42\nFixture message 229 of 250\naada:4def\n10:43\nFixture message 230 of 250\naada:4def\n10:44\nFixture message 231 of 250\naada:4def\n10:45\nFixture message 232 of 250\naada:4def\n10:46\nFixture message 233 of 250\naada:4def\n10:47\nFixture message 234 of 250\naada:4def\n10:48\nFixture message 235 of 250\naada:4def\n10:49\nFixture message 236 of 250\naada:4def\n10:50\nFixture message 237 of 250\naada:4def\n10:51\nFixture message 238 of 250\naada:4def\n10:52\nFixture message 239 "
+  },
+  {
+   "file": "pr-concord-channel-mobile.png",
+   "build": "507e172 (PR head)",
+   "viewport": "390x844@2x",
+   "path": "opened directly into # general",
+   "secondsToState": "6.8",
+   "reached": true,
+   "framesSentByType": {
+    "REQ": 33,
+    "CLOSE": 21
+   },
+   "websocketsOpened": [
+    "ws://localhost:50501/",
+    "wss://indexer.coracle.social/",
+    "wss://nos.lol/",
+    "wss://purplepag.es/",
+    "wss://relay.damus.io/",
+    "wss://relay.snort.social/",
+    "wss://relay.vertexlab.io/",
+    "wss://user.kindpag.es/"
+   ],
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "[ErrorHandler] [object Object]",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503"
+   ],
+   "visibleText": "grimoire\n7f:cb96\nToggle channels\ngeneral\n1\n1/1\nCONCORD\nLoad older messages\naada:4def\n10:44\nFixture message 231 of 250\naada:4def\n10:45\nFixture message 232 of 250\naada:4def\n10:46\nFixture message 233 of 250\naada:4def\n10:47\nFixture message 234 of 250\naada:4def\n10:48\nFixture message 235 of 250\naada:4def\n10:49\nFixture message 236 of 250\naada:4def\n10:50\nFixture message 237 of 250\naada:4def\n10:51\nFixture message 238 of 250\naada:4def\n10:52\nFixture message 239 of 250\naada:4def\n10:53\nFixture message 240 of 250\naada:4def\n10:54\nFixture message 241 of 250\naada:4def\n10:55\nFixture message 242 of 250\naada:4def"
+  },
+  {
+   "file": "main-concord-channel-desktop.png",
+   "build": "5f01d72 (origin/main)",
+   "viewport": "1440x900@1x",
+   "path": "clicked Fixture Community, then # general",
+   "secondsToState": "6.8",
+   "reached": true,
+   "framesSentByType": {
+    "REQ": 33,
+    "CLOSE": 21
+   },
+   "websocketsOpened": [
+    "ws://localhost:50501/",
+    "wss://indexer.coracle.social/",
+    "wss://nos.lol/",
+    "wss://purplepag.es/",
+    "wss://relay.damus.io/",
+    "wss://relay.snort.social/",
+    "wss://relay.vertexlab.io/",
+    "wss://user.kindpag.es/"
+   ],
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "[ErrorHandler] [object Object]",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503"
+   ],
+   "visibleText": "grimoire\n7f:cb96\nDirect messages\nGroups\nInvites\nF\nFixture Community\ngeneral\nToggle channels\ngeneral\n1\n1/1\nCONCORD\nLoad older messages\naada:4def\n10:42\nFixture message 229 of 250\naada:4def\n10:43\nFixture message 230 of 250\naada:4def\n10:44\nFixture message 231 of 250\naada:4def\n10:45\nFixture message 232 of 250\naada:4def\n10:46\nFixture message 233 of 250\naada:4def\n10:47\nFixture message 234 of 250\naada:4def\n10:48\nFixture message 235 of 250\naada:4def\n10:49\nFixture message 236 of 250\naada:4def\n10:50\nFixture message 237 of 250\naada:4def\n10:51\nFixture message 238 of 250\naada:4def\n10:52\nFixture message 239 "
+  },
+  {
+   "file": "main-concord-channel-mobile.png",
+   "build": "5f01d72 (origin/main)",
+   "viewport": "390x844@2x",
+   "path": "opened directly into # general",
+   "secondsToState": "7.9",
+   "reached": true,
+   "framesSentByType": {
+    "REQ": 33,
+    "CLOSE": 21
+   },
+   "websocketsOpened": [
+    "ws://localhost:50501/",
+    "wss://indexer.coracle.social/",
+    "wss://nos.lol/",
+    "wss://purplepag.es/",
+    "wss://relay.damus.io/",
+    "wss://relay.snort.social/",
+    "wss://relay.vertexlab.io/",
+    "wss://user.kindpag.es/"
+   ],
+   "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "[ErrorHandler] [object Object]",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.damus.io/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503",
+    "WebSocket connection to 'wss://relay.snort.social/' failed: Error during WebSocket handshake: Unexpected response code: 503"
+   ],
+   "visibleText": "grimoire\n7f:cb96\nToggle channels\ngeneral\n1\n1/1\nCONCORD\nLoad older messages\naada:4def\n10:44\nFixture message 231 of 250\naada:4def\n10:45\nFixture message 232 of 250\naada:4def\n10:46\nFixture message 233 of 250\naada:4def\n10:47\nFixture message 234 of 250\naada:4def\n10:48\nFixture message 235 of 250\naada:4def\n10:49\nFixture message 236 of 250\naada:4def\n10:50\nFixture message 237 of 250\naada:4def\n10:51\nFixture message 238 of 250\naada:4def\n10:52\nFixture message 239 of 250\naada:4def\n10:53\nFixture message 240 of 250\naada:4def\n10:54\nFixture message 241 of 250\naada:4def\n10:55\nFixture message 242 of 250\naada:4def"
+  }
+ ]
+}
