@@ -129,6 +129,18 @@ import {
 } from "@/services/nwc";
 import { createFakeNwcWallet, fakeTransaction } from "@/test/fake-nwc-wallet";
 
+// A socket is a failure: refuse it, and the last test checks none was tried.
+const socketsOpened: string[] = [];
+vi.stubGlobal(
+  "WebSocket",
+  class {
+    constructor(url: string) {
+      socketsOpened.push(url);
+      throw new Error(`socket opened in a test: ${url}`);
+    }
+  },
+);
+
 // Anything that would still reach the network (favicons, NIP-05) fails at once.
 vi.stubGlobal(
   "fetch",
@@ -590,7 +602,7 @@ describe("wallet (in-memory fake wallet)", () => {
 });
 
 describe("blossom", () => {
-  const servers = ["https://one.example.com", "https://two.example.com"];
+  const servers = ["https://one.example.com/", "https://two.example.com/"];
   const serverList = event({
     kind: 10063,
     tags: servers.map((url) => ["server", url]),
@@ -598,14 +610,14 @@ describe("blossom", () => {
   const blobs = [
     {
       sha256: "1".repeat(64),
-      url: `${servers[0]}/${"1".repeat(64)}.png`,
+      url: `${servers[0]}${"1".repeat(64)}.png`,
       size: 10,
       type: "image/png",
       uploaded: 1_700_000_000,
     },
     {
       sha256: "2".repeat(64),
-      url: `${servers[0]}/${"2".repeat(64)}.txt`,
+      url: `${servers[0]}${"2".repeat(64)}.txt`,
       size: 20,
       type: "text/plain",
       uploaded: 1_700_000_100,
@@ -743,12 +755,14 @@ describe("blossom", () => {
         <BlossomViewer
           subcommand="blob"
           sha256={"3".repeat(64)}
-          serverUrl={servers[0]}
+          serverUrl="https://one.example.com"
         />,
       );
       expect(view.actions()).toEqual(["copy"]);
       expect(view.press("copy")).toBe(true);
-      expect(writeText).toHaveBeenCalledWith(`${servers[0]}/${"3".repeat(64)}`);
+      expect(writeText).toHaveBeenCalledWith(
+        `https://one.example.com/${"3".repeat(64)}`,
+      );
     });
   });
 
@@ -822,5 +836,11 @@ describe("apps", () => {
     expect(openedWindows(view)).toMatchObject([
       { appId: "app", props: { pointer: { identifier: "first" } } },
     ]);
+  });
+});
+
+describe("the tests above", () => {
+  it("opened no socket", () => {
+    expect(socketsOpened).toEqual([]);
   });
 });
