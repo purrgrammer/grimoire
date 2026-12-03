@@ -1642,10 +1642,13 @@ export const EVENT_KINDS: Record<number | string, EventKind> = {
   //   nip: "NUD: Custom Feeds",
   //   icon: Rss,
   // },
+  // Attestr attestation. Not a NIP: specified in the author's own draft,
+  // https://github.com/dadofsambonzuki/attestr/blob/main/docs/attestation-nip.md
+  // so there is nothing for a badge to resolve — hence `nip: ""`.
   31871: {
     kind: 31871,
     name: "Attestation",
-    description: "Attestation of an assertion",
+    description: "An attestor's verdict on another event (Attestr)",
     nip: "",
     icon: ShieldCheck,
   },

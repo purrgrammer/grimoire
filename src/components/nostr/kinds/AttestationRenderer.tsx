@@ -1,3 +1,4 @@
+import { Clock, ShieldCheck } from "lucide-react";
 import {
   BaseEventProps,
   BaseEventContainer,
@@ -5,122 +6,135 @@ import {
 } from "./BaseEventRenderer";
 import { Label } from "@/components/ui/label";
 import { QuotedEvent } from "../QuotedEvent";
-import { getTagValue } from "applesauce-core/helpers";
-import { parseReplaceableAddress } from "applesauce-core/helpers/pointers";
-import { ShieldCheck, Clock, AlertCircle, XCircle, CheckCircle2 } from "lucide-react";
+import { RichText } from "../RichText";
 import { cn } from "@/lib/utils";
 import { formatTimestamp } from "@/hooks/useLocale";
 import { useGrimoire } from "@/core/state";
+import {
+  attestationStatusClasses,
+  attestationStatusLabel,
+  parseAttestation,
+  type Attestation,
+  type AttestationStatus,
+  type AttestationTarget,
+} from "@/lib/attestation-helpers";
 
-const STATUS_CONFIG: Record<
-  string,
-  { label: string; icon: React.ElementType; color: string; bg: string }
-> = {
-  verifying: {
-    label: "Verifying",
-    icon: AlertCircle,
-    color: "text-amber-600",
-    bg: "bg-amber-50",
-  },
-  valid: {
-    label: "Valid",
-    icon: CheckCircle2,
-    color: "text-emerald-600",
-    bg: "bg-emerald-50",
-  },
-  invalid: {
-    label: "Invalid",
-    icon: XCircle,
-    color: "text-red-600",
-    bg: "bg-red-50",
-  },
-  revoked: {
-    label: "Revoked",
-    icon: XCircle,
-    color: "text-slate-500",
-    bg: "bg-slate-50",
-  },
-};
+/**
+ * Attestr attestation (kind 31871): an attestor's verdict on another event.
+ * See `src/lib/attestation-helpers.ts` for the spec and what is parsed.
+ *
+ * Everything shown comes from the event's own tags; nothing is fetched here
+ * except the quoted assertion, which `QuotedEvent` resolves the way every
+ * other quote does. Tag values render as text. The status word is coloured
+ * only when it is one of the four the spec defines.
+ */
 
-function StatusBadge({ status }: { status: string }) {
-  const config = STATUS_CONFIG[status] ?? {
-    label: status,
-    icon: ShieldCheck,
-    color: "text-muted-foreground",
-    bg: "bg-muted",
-  };
-  const Icon = config.icon;
-
+/** The status as a dotted `Label`, coloured by theme token. */
+export function AttestationStatusBadge({
+  status,
+  className,
+  size,
+}: {
+  status: AttestationStatus;
+  className?: string;
+  size?: "sm" | "md";
+}) {
+  const { text, border } = attestationStatusClasses(status);
   return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium",
-        config.bg,
-        config.color,
-      )}
+    <Label
+      size={size}
+      className={cn("shrink-0 font-medium", text, border, className)}
+      title={
+        status.type === "other"
+          ? "Status as written by the attestor (not one the spec defines)"
+          : `The attestor marked this assertion "${status.type}"`
+      }
     >
-      <Icon className="size-3" />
-      {config.label}
-    </span>
+      {attestationStatusLabel(status)}
+    </Label>
   );
 }
 
-/**
- * Renderer for Kind 31871 - Attestation
- * Displays attestation status, referenced assertion, validity window, and notes.
- */
-export function AttestationRenderer({ event }: BaseEventProps) {
+/** The assertion the attestation is about, quoted inline. */
+export function AttestationTargetQuote({
+  target,
+  depth,
+}: {
+  target: AttestationTarget;
+  depth: number;
+}) {
+  return target.type === "event" ? (
+    <QuotedEvent eventPointer={{ id: target.id }} depth={depth} />
+  ) : (
+    <QuotedEvent addressPointer={target.pointer} depth={depth} />
+  );
+}
+
+/** "From … – To …", only for the bounds the event declares. */
+export function AttestationValidityWindow({
+  attestation,
+  style,
+}: {
+  attestation: Attestation;
+  style: "absolute" | "long";
+}) {
   const { locale } = useGrimoire();
+  const { validFrom, validTo } = attestation;
+  if (validFrom === undefined && validTo === undefined) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+      <Clock className="size-3 shrink-0" />
+      {validFrom !== undefined && (
+        <span>From {formatTimestamp(validFrom, style, locale.locale)}</span>
+      )}
+      {validFrom !== undefined && validTo !== undefined && (
+        <span aria-hidden>–</span>
+      )}
+      {validTo !== undefined && (
+        <span>To {formatTimestamp(validTo, style, locale.locale)}</span>
+      )}
+    </div>
+  );
+}
 
-  const status = getTagValue(event, "s");
-  const validFrom = getTagValue(event, "valid_from");
-  const validTo = getTagValue(event, "valid_to");
-  const eTag = getTagValue(event, "e");
-  const aTag = getTagValue(event, "a");
-
-  const validFromTs = validFrom ? parseInt(validFrom, 10) : undefined;
-  const validToTs = validTo ? parseInt(validTo, 10) : undefined;
-
-  const aPointer = aTag ? parseReplaceableAddress(aTag) : undefined;
+export function AttestationRenderer({ event }: BaseEventProps) {
+  const attestation = parseAttestation(event);
+  const { status, target } = attestation;
+  const content = event.content.trim();
 
   return (
     <BaseEventContainer event={event}>
       <div className="flex flex-col gap-2.5">
-        {/* Header: kind label + status */}
-        <div className="flex items-center gap-2">
-          <Label className="w-fit">Attestation</Label>
-          {status && <StatusBadge status={status} />}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Label className="w-fit shrink-0">
+            <ShieldCheck className="mr-1 inline size-3 align-[-2px]" />
+            Attestation
+          </Label>
+          {status && <AttestationStatusBadge status={status} />}
+          {attestation.ambiguousTarget && (
+            <Label
+              className="shrink-0 border-warning/60 text-warning"
+              title="Both an `e` and an `a` tag are present; the spec allows exactly one. Showing the `e` tag."
+            >
+              Ambiguous target
+            </Label>
+          )}
         </div>
 
-        {/* Referenced assertion */}
-        {eTag && (
-          <QuotedEvent eventPointer={{ id: eTag }} depth={2} />
-        )}
-        {aPointer && (
-          <QuotedEvent addressPointer={aPointer} depth={2} />
-        )}
+        {target && <AttestationTargetQuote target={target} depth={2} />}
 
-        {/* Validity window */}
-        {(validFromTs || validToTs) && (
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Clock className="size-3" />
-            {validFromTs && (
-              <span>From {formatTimestamp(validFromTs, "absolute", locale.locale)}</span>
-            )}
-            {validFromTs && validToTs && <span>–</span>}
-            {validToTs && (
-              <span>To {formatTimestamp(validToTs, "absolute", locale.locale)}</span>
-            )}
-          </div>
-        )}
+        <AttestationValidityWindow attestation={attestation} style="absolute" />
 
-        {/* Note / content */}
-        {event.content && (
+        {content && (
           <ClickableEventTitle
             event={event}
             className="text-sm text-foreground line-clamp-3 leading-relaxed"
           >
-            {event.content}
+            <RichText
+              event={event}
+              className="inline"
+              options={{ showMedia: false, showEventEmbeds: false }}
+            />
           </ClickableEventTitle>
         )}
       </div>
