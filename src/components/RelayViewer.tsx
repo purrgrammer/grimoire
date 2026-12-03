@@ -6,6 +6,11 @@ import { UserName } from "./nostr/UserName";
 import { RelaySupportedNips } from "./nostr/RelaySupportedNips";
 import { relaySupportsSubgroups } from "@/lib/nip29/tree";
 import { RelayListsMenu } from "./nostr/RelayListsMenu";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import { fetchRelayInfo } from "@/lib/nip11";
+import { normalizeRelayURL } from "@/lib/relay-url";
+import db from "@/services/db";
+import { toast } from "sonner";
 
 export interface RelayViewerProps {
   url: string;
@@ -14,6 +19,35 @@ export interface RelayViewerProps {
 export function RelayViewer({ url }: RelayViewerProps) {
   const info = useRelayInfo(url);
   const { copy, copied } = useCopy();
+
+  // Per-window keys (issue #21): c copies the relay's URL, r fetches its
+  // NIP-11 document again — the cached copy is otherwise kept for good.
+  useWindowKeyActions({
+    copy: () => {
+      void copy(url);
+      toast.success("Relay URL copied");
+    },
+    refresh: () => {
+      let normalized: string;
+      try {
+        normalized = normalizeRelayURL(url);
+      } catch {
+        return false;
+      }
+      void fetchRelayInfo(normalized).then(async (fresh) => {
+        if (!fresh) {
+          toast.error("The relay sent no information document");
+          return;
+        }
+        await db.relayInfo.put({
+          url: normalized,
+          info: fresh,
+          fetchedAt: Date.now(),
+        });
+        toast.success("Relay information refreshed");
+      });
+    },
+  });
 
   return (
     <div className="flex flex-col gap-6 p-4">

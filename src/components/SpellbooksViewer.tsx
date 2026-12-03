@@ -51,6 +51,20 @@ import { FALLBACK_RELAYS } from "@/services/loaders";
 import { lastValueFrom } from "rxjs";
 import { nip19 } from "nostr-tools";
 import type { AddressPointer } from "nostr-tools/nip19";
+import { useCopy } from "@/hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
+import { EventJsonDialog } from "./EventJsonDialog";
+import { encodeEventId } from "@/lib/event-id";
+import type { NostrEvent } from "@/types/nostr";
+
+// A card paints its own background, so the shared tint would sit behind it:
+// the selected card is outlined instead.
+const SELECTED_CARD_CLASS = "outline-2 outline-primary";
 
 interface SpellbookCardProps {
   spellbook: LocalSpellbook;
@@ -293,6 +307,8 @@ function SpellbookCard({
             variant="default"
             className={cn("h-8", !isOwner && "w-full")}
             onClick={handleApply}
+            // Enter on a keyboard-selected spellbook presses this (issue #21).
+            data-spellbook-load=""
           >
             Load Spellbook
           </Button>
@@ -452,6 +468,35 @@ export function SpellbooksViewer() {
     state.activeAccount?.pubkey,
   ]);
 
+  // Per-window keys (issue #21): ↑/↓ walk the spellbooks, Enter loads the
+  // selected one (its "Load Spellbook" button), and i / c show or copy the
+  // event of a spellbook that has one.
+  const { copy: copyText } = useCopy();
+  const [jsonEvent, setJsonEvent] = useState<NostrEvent | null>(null);
+  const selection = useKeyboardSelection({
+    items: filteredSpellbooks,
+    getId: (spellbook) => spellbook.id,
+    label: "Spellbook",
+    onOpen: () =>
+      selection
+        .getSelectedElement()
+        ?.querySelector<HTMLElement>("[data-spellbook-load]")
+        ?.click(),
+  });
+  const selectedEvent = selection.selectedItem?.event ?? null;
+  useWindowKeyActions({
+    ...selection.actions,
+    info: () => {
+      if (!selectedEvent) return false;
+      setJsonEvent(selectedEvent);
+    },
+    copy: () => {
+      if (!selectedEvent) return false;
+      void copyText(encodeEventId(selectedEvent));
+      toast.success("Event ID copied");
+    },
+  });
+
   const handleDelete = async (spellbook: LocalSpellbook) => {
     if (!confirm(`Delete spellbook "${spellbook.title}"?`)) return;
 
@@ -573,7 +618,17 @@ export function SpellbooksViewer() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 overflow-y-auto p-4" {...selection.listProps}>
+        <KeyboardSelectionStatus status={selection.status} />
+        {jsonEvent && (
+          <EventJsonDialog
+            event={jsonEvent}
+            open
+            onOpenChange={(open) => {
+              if (!open) setJsonEvent(null);
+            }}
+          />
+        )}
         {loading ? (
           <div className="flex items-center justify-center h-full">
             <Loader2 className="size-8 animate-spin text-muted-foreground" />
@@ -590,18 +645,26 @@ export function SpellbooksViewer() {
               const showAuthor = filterType === "discover" || !isOwner;
 
               return (
-                <SpellbookCard
+                <div
                   key={s.id}
-                  spellbook={s}
-                  onDelete={handleDelete}
-                  onPublish={handlePublish}
-                  onApply={handleApply}
-                  showAuthor={showAuthor}
-                  isOwner={isOwner}
-                  isBookmarked={s.event ? isBookmarked(s.event) : false}
-                  onToggleBookmark={canSign ? toggleBookmark : undefined}
-                  bookmarkPending={bookmarkPending}
-                />
+                  {...selectedItemProps(selection.isSelected(s.id))}
+                  className={cn(
+                    "grid grid-cols-1 rounded-lg",
+                    selection.isSelected(s.id) && SELECTED_CARD_CLASS,
+                  )}
+                >
+                  <SpellbookCard
+                    spellbook={s}
+                    onDelete={handleDelete}
+                    onPublish={handlePublish}
+                    onApply={handleApply}
+                    showAuthor={showAuthor}
+                    isOwner={isOwner}
+                    isBookmarked={s.event ? isBookmarked(s.event) : false}
+                    onToggleBookmark={canSign ? toggleBookmark : undefined}
+                    bookmarkPending={bookmarkPending}
+                  />
+                </div>
               );
             })}
           </div>

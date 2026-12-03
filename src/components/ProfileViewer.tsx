@@ -38,6 +38,9 @@ import { getPaytoTargets, mergeProfilePayments } from "@/lib/payto";
 import { getAvatarShape } from "@/lib/avatar-shape";
 import { PaymentTargetList } from "./nostr/PaymentTarget";
 import blossomServerCache from "@/services/blossom-server-cache";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import { EventJsonDialog } from "./EventJsonDialog";
+import { toast } from "sonner";
 
 export interface ProfileViewerProps {
   pubkey: string;
@@ -245,6 +248,21 @@ export function ProfileViewer({ pubkey }: ProfileViewerProps) {
         ? nip19.npubEncode(resolvedPubkey)
         : "";
 
+  // Per-window keys (issue #21): c copies the profile's ID, as the header
+  // button does; i shows the kind 0 event once it has arrived.
+  const [showJson, setShowJson] = useState(false);
+  useWindowKeyActions({
+    copy: () => {
+      if (!identifier) return false;
+      void copy(identifier);
+      toast.success("Profile ID copied");
+    },
+    info: () => {
+      if (!profileEvent) return false;
+      setShowJson(true);
+    },
+  });
+
   if (pubkey === "$me" && !accountPubkey) {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-4 p-8 text-center">
@@ -268,6 +286,13 @@ export function ProfileViewer({ pubkey }: ProfileViewerProps) {
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
+      {profileEvent && (
+        <EventJsonDialog
+          event={profileEvent}
+          open={showJson}
+          onOpenChange={setShowJson}
+        />
+      )}
       {/* Compact Header - Single Line */}
       <div className="border-b border-border px-4 py-2 font-mono text-xs flex items-center justify-between gap-3">
         {/* Left: npub/nprofile */}

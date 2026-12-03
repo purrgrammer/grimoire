@@ -50,6 +50,19 @@ import {
   subscribeNappletDecisions,
   type NappletDecision,
 } from "@/services/napplet-acl";
+import { toast } from "sonner";
+import { cn } from "@/lib/utils";
+import { useCopy } from "@/hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "@/components/KeyboardSelectionStatus";
+
+// A card paints its own background, so the shared tint would sit behind it:
+// the selected card is outlined instead.
+const SELECTED_CARD_CLASS = "outline-2 outline-primary";
 
 interface Candidate {
   coordinate: string;
@@ -391,6 +404,37 @@ export function NappletsViewer() {
     filter === "yours" ? mine : filter === "contacts" ? theirs : all;
   const searching = discovered === null && (authors?.length ?? 0) > 0;
 
+  // Per-window keys (issue #21): ↑/↓ walk the apps in reading order, Enter
+  // runs the selected one (its Run button), c copies its address — the same
+  // naddr / nevent the `app` command takes.
+  const { copy: copyText } = useCopy();
+  const selection = useKeyboardSelection({
+    items: shown,
+    getId: (candidate) => candidate.coordinate,
+    label: "App",
+    onOpen: run,
+  });
+  useWindowKeyActions({
+    ...selection.actions,
+    copy: () => {
+      const candidate = selection.selectedItem;
+      const pointer = candidate
+        ? pointerFromCoordinate(candidate.coordinate)
+        : null;
+      if (!candidate || !pointer) return false;
+      void copyText(
+        "id" in pointer
+          ? nip19.neventEncode({
+              ...pointer,
+              kind: candidate.kind,
+              author: candidate.pubkey,
+            })
+          : nip19.naddrEncode(pointer),
+      );
+      toast.success("App address copied");
+    },
+  });
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex-shrink-0 border-b border-border px-4 py-3">
@@ -446,7 +490,11 @@ export function NappletsViewer() {
       {/* A container query, not a viewport one. These windows are tiled: a pane
           can be 300px wide on a large display, and `md:` would call that a
           desktop and lay three columns into it. */}
-      <div className="@container flex-1 overflow-y-auto p-4">
+      <div
+        className="@container flex-1 overflow-y-auto p-4"
+        {...selection.listProps}
+      >
+        <KeyboardSelectionStatus status={selection.status} />
         {shown.length === 0 ? (
           <div className="flex h-full items-center justify-center text-muted-foreground">
             <div className="max-w-md text-center">
@@ -469,32 +517,43 @@ export function NappletsViewer() {
         ) : (
           <div className="grid grid-cols-1 gap-3 @2xl:grid-cols-2 @5xl:grid-cols-3">
             {shown.map((candidate) => (
-              <NappletRow
+              <div
                 key={candidate.coordinate}
-                candidate={candidate}
-                decisions={decisionsByDTag.get(candidate.identifier)}
-                onDecisionsChanged={refreshDecisions}
-                onRun={() => run(candidate)}
-                onPin={
-                  candidate.lastRunAt === undefined
-                    ? undefined
-                    : async () => {
-                        await setNappletPinned(
-                          candidate.coordinate,
-                          !candidate.pinned,
-                        );
-                        await refreshInstalled();
-                      }
-                }
-                onForget={
-                  candidate.lastRunAt === undefined
-                    ? undefined
-                    : async () => {
-                        await forgetNapplet(candidate.coordinate);
-                        await refreshInstalled();
-                      }
-                }
-              />
+                {...selectedItemProps(
+                  selection.isSelected(candidate.coordinate),
+                )}
+                className={cn(
+                  "grid grid-cols-1 rounded-lg",
+                  selection.isSelected(candidate.coordinate) &&
+                    SELECTED_CARD_CLASS,
+                )}
+              >
+                <NappletRow
+                  candidate={candidate}
+                  decisions={decisionsByDTag.get(candidate.identifier)}
+                  onDecisionsChanged={refreshDecisions}
+                  onRun={() => run(candidate)}
+                  onPin={
+                    candidate.lastRunAt === undefined
+                      ? undefined
+                      : async () => {
+                          await setNappletPinned(
+                            candidate.coordinate,
+                            !candidate.pinned,
+                          );
+                          await refreshInstalled();
+                        }
+                  }
+                  onForget={
+                    candidate.lastRunAt === undefined
+                      ? undefined
+                      : async () => {
+                          await forgetNapplet(candidate.coordinate);
+                          await refreshInstalled();
+                        }
+                  }
+                />
+              </div>
             ))}
           </div>
         )}

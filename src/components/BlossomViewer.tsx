@@ -40,6 +40,12 @@ import {
   type UploadResult,
 } from "@/services/blossom";
 import { useCopy } from "@/hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
 import type { BlossomSubcommand } from "@/lib/blossom-parser";
 import { formatDistanceToNow } from "date-fns";
 
@@ -80,7 +86,7 @@ export function BlossomViewer({
       return <ListBlobsView pubkey={pubkey} serverUrl={serverUrl} />;
     case "blob":
       return (
-        <BlobDetailView
+        <StandaloneBlobView
           sha256={sha256!}
           serverUrl={serverUrl}
           blobUrl={blobUrl}
@@ -192,6 +198,27 @@ function ServersView() {
     };
   }, [servers]);
 
+  // Per-window keys (issue #21): ↑/↓ walk the servers, c copies the selected
+  // one's URL, r is "Check All". A row has no action of its own for Enter.
+  const { copy: copyText } = useCopy();
+  const selection = useKeyboardSelection({
+    items: servers,
+    getId: (url) => url,
+    label: "Server",
+  });
+  useWindowKeyActions({
+    ...selection.actions,
+    copy: () => {
+      if (!selection.selectedItem) return false;
+      void copyText(selection.selectedItem);
+      toast.success("Server URL copied");
+    },
+    refresh: () => {
+      if (checking || servers.length === 0) return false;
+      void checkAllServers();
+    },
+  });
+
   if (!pubkey) {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-4 p-8 text-center">
@@ -239,7 +266,8 @@ function ServersView() {
       </div>
 
       {/* Server List */}
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto" {...selection.listProps}>
+        <KeyboardSelectionStatus status={selection.status} />
         {servers.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full gap-4 p-8 text-center">
             <HardDrive className="size-12 text-muted-foreground" />
@@ -252,7 +280,9 @@ function ServersView() {
         ) : (
           <div className="divide-y">
             {servers.map((url) => (
-              <ServerRow key={url} url={url} status={serverStatus[url]} />
+              <div key={url} {...selectedItemProps(selection.isSelected(url))}>
+                <ServerRow url={url} status={serverStatus[url]} />
+              </div>
             ))}
           </div>
         )}
@@ -328,6 +358,19 @@ function ServerView({ serverUrl }: { serverUrl: string }) {
   const [status, setStatus] = useState<ServerCheckResult | null>(null);
   const [loading, setLoading] = useState(true);
 
+  // Per-window keys (issue #21): c copies the server's URL, r checks it again.
+  const [checkRound, setCheckRound] = useState(0);
+  useWindowKeyActions({
+    copy: () => {
+      void copy(serverUrl);
+      toast.success("Server URL copied");
+    },
+    refresh: () => {
+      if (loading) return false;
+      setCheckRound((round) => round + 1);
+    },
+  });
+
   // Check server status on mount
   useEffect(() => {
     let cancelled = false;
@@ -346,7 +389,7 @@ function ServerView({ serverUrl }: { serverUrl: string }) {
     return () => {
       cancelled = true;
     };
-  }, [serverUrl]);
+  }, [serverUrl, checkRound]);
 
   const hostname = (() => {
     try {
@@ -762,6 +805,7 @@ function ListBlobsView({
       ? chosenServer
       : (servers[0] ?? null);
   const [selectedBlob, setSelectedBlob] = useState<BlobDescriptor | null>(null);
+  const [reloadRound, setReloadRound] = useState(0);
 
   // Blobs are stored against the server and pubkey they were listed for, so a
   // slow answer for a previous selection can never be shown for this one.
@@ -791,7 +835,38 @@ function ListBlobsView({
     return () => {
       cancelled = true;
     };
-  }, [selectedServer, targetPubkey]);
+  }, [selectedServer, targetPubkey, reloadRound]);
+
+  // Per-window keys (issue #21): ↑/↓ walk the files, Enter opens the selected
+  // one's details (as clicking it does), c copies its URL, r lists again.
+  // While a file's details are open (rendered below, in this same window) the
+  // keys are about that file: c copies its URL and Esc goes back to the list.
+  const { copy: copyText } = useCopy();
+  const selection = useKeyboardSelection({
+    items: selectedBlob ? [] : blobs,
+    getId: (blob) => blob.sha256,
+    label: "File",
+    onOpen: setSelectedBlob,
+  });
+  useWindowKeyActions({
+    ...selection.actions,
+    clearItem: () => {
+      if (!selectedBlob) return selection.actions.clearItem?.();
+      setSelectedBlob(null);
+    },
+    copy: () => {
+      const blob = selectedBlob ?? selection.selectedItem;
+      if (!blob) return false;
+      void copyText(blob.url);
+      toast.success("File URL copied");
+    },
+    refresh: () => {
+      if (selectedBlob || loading || !selectedServer || !targetPubkey) {
+        return false;
+      }
+      setReloadRound((round) => round + 1);
+    },
+  });
 
   // Show blob detail view if a blob is selected
   if (selectedBlob) {
@@ -840,7 +915,8 @@ function ListBlobsView({
       </div>
 
       {/* Blob List */}
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto" {...selection.listProps}>
+        <KeyboardSelectionStatus status={selection.status} />
         {loading ? (
           <div className="flex items-center justify-center h-full">
             <Loader2 className="size-6 animate-spin text-muted-foreground" />
@@ -864,17 +940,46 @@ function ListBlobsView({
         ) : (
           <div className="divide-y">
             {blobs.map((blob) => (
-              <BlobRow
+              <div
                 key={blob.sha256}
-                blob={blob}
-                onClick={() => setSelectedBlob(blob)}
-              />
+                {...selectedItemProps(selection.isSelected(blob.sha256))}
+              >
+                <BlobRow blob={blob} onClick={() => setSelectedBlob(blob)} />
+              </div>
             ))}
           </div>
         )}
       </div>
     </div>
   );
+}
+
+/**
+ * A blob opened as its own window (`blossom blob …`). The per-window key
+ * lives here rather than in BlobDetailView, which the file list also renders
+ * inside its own window: two registrations for one window would fight.
+ */
+function StandaloneBlobView(
+  props: Pick<
+    Parameters<typeof BlobDetailView>[0],
+    "sha256" | "serverUrl" | "blobUrl" | "mediaType"
+  >,
+) {
+  const { copy } = useCopy();
+  const url =
+    props.blobUrl ||
+    (props.serverUrl && props.sha256
+      ? `${props.serverUrl}/${props.sha256}`
+      : null);
+  // Per-window keys (issue #21): c copies the file's URL.
+  useWindowKeyActions({
+    copy: () => {
+      if (!url) return false;
+      void copy(url);
+      toast.success("File URL copied");
+    },
+  });
+  return <BlobDetailView {...props} />;
 }
 
 /**

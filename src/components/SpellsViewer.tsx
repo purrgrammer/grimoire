@@ -39,6 +39,20 @@ import { CreateSpellDialog } from "./CreateSpellDialog";
 import { useReqTimeline } from "@/hooks/useReqTimeline";
 import { decodeSpell, spellCommandArgs } from "@/lib/spell-conversion";
 import type { SpellEvent } from "@/types/spell";
+import { useCopy } from "@/hooks/useCopy";
+import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
+import {
+  selectedItemProps,
+  useKeyboardSelection,
+} from "@/hooks/useKeyboardSelection";
+import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
+import { EventJsonDialog } from "./EventJsonDialog";
+import { encodeEventId } from "@/lib/event-id";
+import type { NostrEvent } from "@/types/nostr";
+
+// A card paints its own background, so the shared tint would sit behind it:
+// the selected card is outlined instead.
+const SELECTED_CARD_CLASS = "outline-2 outline-primary";
 
 interface SpellCardProps {
   spell: LocalSpell;
@@ -137,13 +151,16 @@ function SpellCard({ spell, onDelete, onPublish }: SpellCardProps) {
 
       <CardContent className="p-4 pt-0 flex-1">
         <div className="flex flex-col gap-2">
-          <ExecutableCommand
-            commandLine={spell.command}
-            className="text-xs truncate line-clamp-1 text-primary hover:underline cursor-pointer"
-            spellId={spell.id}
-          >
-            {spell.command}
-          </ExecutableCommand>
+          {/* Enter on a keyboard-selected spell presses this (issue #21). */}
+          <div className="contents" data-spell-run="">
+            <ExecutableCommand
+              commandLine={spell.command}
+              className="text-xs truncate line-clamp-1 text-primary hover:underline cursor-pointer"
+              spellId={spell.id}
+            >
+              {spell.command}
+            </ExecutableCommand>
+          </div>
           <div className="flex flex-wrap gap-1.5 mt-1">
             {kinds.map((kind) => (
               <KindBadge
@@ -301,6 +318,35 @@ export function SpellsViewer() {
     return { filteredSpells: filtered, totalCount: total };
   }, [localSpells, networkEvents, searchQuery, filterType]);
 
+  // Per-window keys (issue #21): ↑/↓ walk the spells in reading order, Enter
+  // runs the selected one (what clicking its command does), and i / c show or
+  // copy the event of a spell that has one.
+  const { copy: copyText } = useCopy();
+  const [jsonEvent, setJsonEvent] = useState<NostrEvent | null>(null);
+  const selection = useKeyboardSelection({
+    items: filteredSpells,
+    getId: (spell) => spell.id,
+    label: "Spell",
+    onOpen: () =>
+      selection
+        .getSelectedElement()
+        ?.querySelector<HTMLElement>("[data-spell-run] button")
+        ?.click(),
+  });
+  const selectedEvent = selection.selectedItem?.event ?? null;
+  useWindowKeyActions({
+    ...selection.actions,
+    info: () => {
+      if (!selectedEvent) return false;
+      setJsonEvent(selectedEvent);
+    },
+    copy: () => {
+      if (!selectedEvent) return false;
+      void copyText(encodeEventId(selectedEvent));
+      toast.success("Event ID copied");
+    },
+  });
+
   // Handle deleting a spell
   const handleDeleteSpell = async (spell: LocalSpell) => {
     const isPublic = spell.isPublished && spell.eventId;
@@ -444,7 +490,17 @@ export function SpellsViewer() {
       )}
 
       {/* Spell list */}
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 overflow-y-auto p-4" {...selection.listProps}>
+        <KeyboardSelectionStatus status={selection.status} />
+        {jsonEvent && (
+          <EventJsonDialog
+            event={jsonEvent}
+            open
+            onOpenChange={(open) => {
+              if (!open) setJsonEvent(null);
+            }}
+          />
+        )}
         {loading ? (
           <div className="flex items-center justify-center h-full text-muted-foreground">
             <div className="text-center">
@@ -471,12 +527,20 @@ export function SpellsViewer() {
         ) : (
           <div className="grid gap-3 grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
             {filteredSpells.map((spell) => (
-              <SpellCard
+              <div
                 key={spell.id}
-                spell={spell}
-                onDelete={handleDeleteSpell}
-                onPublish={handlePublishSpell}
-              />
+                {...selectedItemProps(selection.isSelected(spell.id))}
+                className={cn(
+                  "grid grid-cols-1 rounded-lg",
+                  selection.isSelected(spell.id) && SELECTED_CARD_CLASS,
+                )}
+              >
+                <SpellCard
+                  spell={spell}
+                  onDelete={handleDeleteSpell}
+                  onPublish={handlePublishSpell}
+                />
+              </div>
             ))}
           </div>
         )}
