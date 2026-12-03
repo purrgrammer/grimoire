@@ -86,10 +86,28 @@ function pane(relay: MockRelay, groupId: string): Conversation {
   } as Conversation;
 }
 
-async function open(adapter: Nip29Adapter, conversation: Conversation) {
-  await new Promise<void>((resolve) => {
-    adapter.loadMessages(conversation).subscribe(() => resolve());
+/**
+ * Resolves once the relay has finished its stored batch.
+ *
+ * Not on the first emission: messages stream before EOSE (#277), and the
+ * `#h` timeline is not relay-scoped, so a pane can emit from what ANOTHER
+ * relay already put in the store before its own relay has sent anything. A
+ * send made then has seen nothing from this relay and references nothing.
+ */
+function loaded(adapter: Nip29Adapter, conversation: Conversation) {
+  return new Promise<void>((resolve) => {
+    adapter
+      .loadMessages(conversation, {
+        onStatus: (state) => {
+          if (state.status !== "loading") resolve();
+        },
+      })
+      .subscribe();
   });
+}
+
+async function open(adapter: Nip29Adapter, conversation: Conversation) {
+  await loaded(adapter, conversation);
 }
 
 const tagsOf = (event: NostrEvent, name: string) =>

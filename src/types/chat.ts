@@ -107,6 +107,11 @@ export interface ConversationMetadata {
    * other protocol — "unknown" must not read as "no".
    */
   viewerIsMember?: boolean;
+  /**
+   * The invite code this group was opened with (`naddr1…?invite=`), sent in
+   * the `code` tag of a join request. What lets a `closed` group be joined.
+   */
+  inviteCode?: string;
 
   // NIP-53 live chat
   activityAddress?: {
@@ -263,6 +268,8 @@ export interface GroupIdentifier {
   value: string;
   /** Relay URL where the group is hosted (required for NIP-29) */
   relays: string[];
+  /** Invite code from an `naddr1…?invite=<code>` reference, if it carried one. */
+  invite?: string;
 }
 
 /**

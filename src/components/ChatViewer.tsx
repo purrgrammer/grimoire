@@ -2572,7 +2572,7 @@ export function ChatViewer({
           // would refuse every send, so say why and offer the way in instead.
           <div className="flex flex-wrap items-center justify-center gap-x-2 border-t px-2 py-1 text-center text-sm text-muted-foreground">
             <span>Only members can write here.</span>
-            {groupFlagSet?.closed ? (
+            {groupFlagSet?.closed && !conversation.metadata?.inviteCode ? (
               <span>The group is closed: joining needs an invite.</span>
             ) : joinRequested === conversation.id ? (
               <span>Join request sent.</span>
@@ -2582,7 +2582,9 @@ export function ChatViewer({
                 onClick={() => void requestJoin()}
                 className="text-primary hover:underline"
               >
-                Request to join
+                {conversation.metadata?.inviteCode
+                  ? "Join with invite"
+                  : "Request to join"}
               </button>
             ) : null}
           </div>
