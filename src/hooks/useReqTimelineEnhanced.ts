@@ -6,6 +6,7 @@ import { blocked$, filterBlockedRelays } from "@/services/blocked-relays";
 import type { NostrEvent, Filter } from "nostr-tools";
 import { useEventStore } from "applesauce-react/hooks";
 import { isNostrEvent } from "@/lib/type-guards";
+import { isEventValid } from "@/lib/event-validity";
 import {
   useStableValue,
   useStableArray,
@@ -31,6 +32,14 @@ interface UseReqTimelineEnhancedOptions {
   stream?: boolean;
   /** Per-relay chunked filters from NIP-65 outbox splitting */
   relayFilterMap?: Record<string, Filter[]>;
+  /**
+   * Also return events that fail validation (bad id, bad signature,
+   * malformed). Off by default: a caller that does not ask gets verified
+   * events only. A caller that does ask MUST check each event with
+   * `getEventValidity()` before treating it as authored by its `pubkey` —
+   * the verdict is cached on the event, so that check is free.
+   */
+  includeInvalid?: boolean;
 }
 
 interface UseReqTimelineEnhancedReturn {
@@ -69,7 +78,18 @@ export function useReqTimelineEnhanced(
   options: UseReqTimelineEnhancedOptions = { limit: 50 },
 ): UseReqTimelineEnhancedReturn {
   const eventStore = useEventStore();
-  const { limit, stream = false, relayFilterMap } = options;
+  const {
+    limit,
+    stream = false,
+    relayFilterMap,
+    includeInvalid = false,
+  } = options;
+  // Read from a ref inside the subscription callback: flipping this must not
+  // tear down and re-issue every relay's REQ.
+  const includeInvalidRef = useRef(includeInvalid);
+  useEffect(() => {
+    includeInvalidRef.current = includeInvalid;
+  }, [includeInvalid]);
   const stableRelayFilterMap = useStableRelayFilterMap(relayFilterMap);
 
   // Core state (compatible with original useReqTimeline)
@@ -352,29 +372,47 @@ export function useReqTimelineEnhanced(
               // Event received - store and track per relay
               const event = response as NostrEvent & { _relay?: string };
 
-              // Store in EventStore (global) and local map
-              eventStore.add(event);
+              // This hook renders the relay's own copy, not what the store
+              // retained, so the store refusing a forged event (add() returns
+              // null) protected nothing here: the copy went into the local
+              // map regardless and was rendered as its claimed author's.
+              // Verify before it can reach that map. Once per event object —
+              // the verdict is cached, and the store's own check below reuses
+              // the same memoized Schnorr result.
+              const valid = isEventValid(event);
 
-              // Fix 1a: Skip duplicate events already in our map
-              setEventsMap((prev) => {
-                if (prev.has(event.id)) return prev;
-                const next = new Map(prev);
-                next.set(event.id, event);
+              // Never offer the store an event known to be invalid. A valid
+              // one is added as before; whether the store keeps it (it also
+              // declines expired and deleted events) does not decide what a
+              // REQ window shows.
+              if (valid) eventStore.add(event);
 
-                // Fix 3: Cap events during streaming to prevent unbounded growth
-                if (stream && next.size > MAX_STREAMING_EVENTS) {
-                  const entries = Array.from(next.entries());
-                  entries.sort((a, b) => a[1].created_at - b[1].created_at);
-                  const evictCount = Math.floor(
-                    MAX_STREAMING_EVENTS * EVICTION_FRACTION,
-                  );
-                  for (let i = 0; i < evictCount; i++) {
-                    next.delete(entries[i][0]);
+              if (valid || includeInvalidRef.current)
+                setEventsMap((prev) => {
+                  // Fix 1a: Skip duplicate events already in our map — but an
+                  // id is only a claim until the event verifies. A forged copy
+                  // must not hold the slot against the genuine event that
+                  // arrives after it, so a valid event replaces an invalid one.
+                  const existing = prev.get(event.id);
+                  if (existing && (isEventValid(existing) || !valid))
+                    return prev;
+                  const next = new Map(prev);
+                  next.set(event.id, event);
+
+                  // Fix 3: Cap events during streaming to prevent unbounded growth
+                  if (stream && next.size > MAX_STREAMING_EVENTS) {
+                    const entries = Array.from(next.entries());
+                    entries.sort((a, b) => a[1].created_at - b[1].created_at);
+                    const evictCount = Math.floor(
+                      MAX_STREAMING_EVENTS * EVICTION_FRACTION,
+                    );
+                    for (let i = 0; i < evictCount; i++) {
+                      next.delete(entries[i][0]);
+                    }
                   }
-                }
 
-                return next;
-              });
+                  return next;
+                });
 
               // Fix 1b + 5: Only update relay state on actual state transitions
               setRelayStates((prev) => {

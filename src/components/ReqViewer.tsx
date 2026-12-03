@@ -24,6 +24,9 @@ import {
   Target,
   List,
   GalleryVertical,
+  ShieldCheck,
+  ShieldAlert,
+  ShieldOff,
 } from "lucide-react";
 import { Virtuoso } from "react-virtuoso";
 import { WindowInstance } from "@/types/app";
@@ -97,6 +100,11 @@ import { useStableRelayFilterMap } from "@/hooks/useStable";
 import { useNostrEvent } from "@/hooks/useNostrEvent";
 import { useFeedHomeEnd } from "@/hooks/useFeedHomeEnd";
 import { MemoizedCompactEventRow } from "./nostr/CompactEventRow";
+import {
+  InvalidEventNotice,
+  MemoizedInvalidEventRow,
+} from "./nostr/InvalidEvent";
+import { getEventValidity, isEventValid } from "@/lib/event-validity";
 import type { ViewMode } from "@/lib/req-parser";
 
 // Memoized FeedEvent to prevent unnecessary re-renders during scroll
@@ -132,6 +140,11 @@ interface ReqViewerProps {
   relays?: string[];
   closeOnEose?: boolean;
   view?: ViewMode;
+  /**
+   * Hold back events that fail validation (bad id, bad signature, malformed)
+   * as marked rows instead of rendering them. On unless explicitly `false`.
+   */
+  validate?: boolean;
   follow?: boolean; // Auto-refresh mode (like tail -f)
   nip05Authors?: string[];
   nip05PTags?: string[];
@@ -834,6 +847,7 @@ export default function ReqViewer({
   relays,
   closeOnEose = false,
   view = "list",
+  validate = true,
   follow = false,
   nip05Authors,
   nip05PTags,
@@ -1022,7 +1036,24 @@ export default function ReqViewer({
       limit: resolvedFilter.limit || 50,
       stream,
       relayFilterMap: stableRelayFilterMap,
+      // Invalid events come back too, so they can be SHOWN as invalid rather
+      // than silently dropped. Every row below checks `getEventValidity()`
+      // before deciding how to render — the verdict is cached on the event.
+      includeInvalid: true,
     },
+  );
+
+  const [validateEvents, setValidateEvents] = useState(validate);
+  const invalidCount = useMemo(
+    () => events.reduce((n, e) => (isEventValid(e) ? n : n + 1), 0),
+    [events],
+  );
+  // What the header counts and the export writes. With validation on, an
+  // invalid event is listed (marked) but is not one of the query's results.
+  const exportableEvents = useMemo(
+    () =>
+      validateEvents && invalidCount > 0 ? events.filter(isEventValid) : events,
+    [events, validateEvents, invalidCount],
   );
 
   const [viewMode, setViewMode] = useState(view);
@@ -1098,7 +1129,7 @@ export default function ReqViewer({
       const sanitized = sanitizeFilename(exportFilename);
       const filename = `${sanitized}.jsonl`;
       const CHUNK_SIZE = 1000; // Process 1000 events at a time
-      const shouldChunk = events.length > CHUNK_SIZE;
+      const shouldChunk = exportableEvents.length > CHUNK_SIZE;
 
       // Build JSONL content with chunked processing for large datasets
       let content: string;
@@ -1107,17 +1138,17 @@ export default function ReqViewer({
         // Chunked processing for large datasets
         const chunks: string[] = [];
 
-        for (let i = 0; i < events.length; i += CHUNK_SIZE) {
+        for (let i = 0; i < exportableEvents.length; i += CHUNK_SIZE) {
           // Yield to browser to prevent UI blocking
           await new Promise((resolve) => setTimeout(resolve, 0));
 
-          const chunk = events.slice(i, i + CHUNK_SIZE);
+          const chunk = exportableEvents.slice(i, i + CHUNK_SIZE);
           const jsonlChunk = chunk.map((e) => JSON.stringify(e)).join("\n");
           chunks.push(jsonlChunk);
 
           // Update progress
           setExportProgress(
-            Math.round(((i + chunk.length) / events.length) * 100),
+            Math.round(((i + chunk.length) / exportableEvents.length) * 100),
           );
         }
 
@@ -1125,7 +1156,7 @@ export default function ReqViewer({
         content = chunks.join("\n");
       } else {
         // Direct processing for small datasets
-        content = events.map((e) => JSON.stringify(e)).join("\n");
+        content = exportableEvents.map((e) => JSON.stringify(e)).join("\n");
       }
 
       // Create File object (required for Share API)
@@ -1144,7 +1175,7 @@ export default function ReqViewer({
             await navigator.share({
               files: [file],
               title: "Export Nostr Events",
-              text: `${events.length} event${events.length !== 1 ? "s" : ""}`,
+              text: `${exportableEvents.length} event${exportableEvents.length !== 1 ? "s" : ""}`,
             });
 
             // Success! Close dialog
@@ -1189,7 +1220,20 @@ export default function ReqViewer({
     setIsExporting(false);
     setExportProgress(0);
     setShowExportDialog(false);
-  }, [events, exportFilename]);
+  }, [exportableEvents, exportFilename]);
+
+  const handleValidateToggle = () => {
+    const next = !validateEvents;
+    setValidateEvents(next);
+
+    // Persist with the window, like the view mode (not available in pop-out).
+    const windowState = state.windows[windowId];
+    if (!windowState) return;
+    updateWindow(windowId, {
+      ...windowState,
+      props: { ...windowState.props, validate: next },
+    });
+  };
 
   const handleViewModeUpdate = () => {
     const newViewMode = viewMode == "compact" ? "list" : "compact";
@@ -1251,10 +1295,10 @@ export default function ReqViewer({
             <DropdownMenuTrigger asChild>
               <button
                 className="flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors"
-                aria-label={`${events.length} event${events.length !== 1 ? "s" : ""}, click for export options`}
+                aria-label={`${exportableEvents.length} event${exportableEvents.length !== 1 ? "s" : ""}, click for export options`}
               >
                 <FileText className="size-3" />
-                <span>{events.length}</span>
+                <span>{exportableEvents.length}</span>
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -1263,7 +1307,7 @@ export default function ReqViewer({
                   setExportFilename(title);
                   setShowExportDialog(true);
                 }}
-                disabled={events.length === 0}
+                disabled={exportableEvents.length === 0}
               >
                 <Download className="size-3 mr-2" />
                 Export to JSONL
@@ -1592,6 +1636,46 @@ export default function ReqViewer({
             <FilterIcon className="size-3" />
           </button>
 
+          {/* Validation (Clickable) */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                onClick={handleValidateToggle}
+                aria-pressed={validateEvents}
+                aria-label={
+                  validateEvents
+                    ? `Event validation on, ${invalidCount} invalid. Click to turn off`
+                    : `Event validation off, ${invalidCount} invalid. Click to turn on`
+                }
+                className={`flex items-center gap-1 transition-colors ${
+                  invalidCount > 0
+                    ? "text-destructive hover:text-destructive/80"
+                    : validateEvents
+                      ? "text-muted-foreground hover:text-foreground"
+                      : "text-warning hover:text-warning/80"
+                }`}
+              >
+                {!validateEvents ? (
+                  <ShieldOff className="size-3" />
+                ) : invalidCount > 0 ? (
+                  <ShieldAlert className="size-3" />
+                ) : (
+                  <ShieldCheck className="size-3" />
+                )}
+                {invalidCount > 0 && <span>{invalidCount}</span>}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent className="bg-popover text-popover-foreground border border-border shadow-md">
+              <p>
+                {validateEvents
+                  ? invalidCount > 0
+                    ? `Validation on — ${invalidCount} invalid event${invalidCount !== 1 ? "s" : ""} held back and marked`
+                    : "Validation on — every event's id and signature checked"
+                  : "Validation off — invalid events are rendered, with a warning"}
+              </p>
+            </TooltipContent>
+          </Tooltip>
+
           {/* ViewMode (Clickeable) */}
           <button
             onClick={() => {
@@ -1707,13 +1791,32 @@ export default function ReqViewer({
               style={{ height: "100%" }}
               data={visibleEvents}
               computeItemKey={(_index, item) => item.id}
-              itemContent={(_index, event) =>
-                viewMode === "compact" ? (
-                  <MemoizedCompactEventRow event={event} />
+              itemContent={(_index, event) => {
+                const row =
+                  viewMode === "compact" ? (
+                    <MemoizedCompactEventRow event={event} />
+                  ) : (
+                    <MemoizedFeedEvent event={event} />
+                  );
+
+                // Cached on the event, so this is a property read per row.
+                const validity = getEventValidity(event);
+                if (validity.valid) return row;
+
+                // Validation on: never hand an unauthenticated event to a
+                // renderer. Off: render it, but keep saying what it is.
+                return validateEvents ? (
+                  <MemoizedInvalidEventRow
+                    event={event}
+                    reason={validity.reason}
+                  />
                 ) : (
-                  <MemoizedFeedEvent event={event} />
-                )
-              }
+                  <>
+                    <InvalidEventNotice reason={validity.reason} />
+                    {row}
+                  </>
+                );
+              }}
             />
           )}
         </div>
@@ -1730,18 +1833,24 @@ export default function ReqViewer({
               {isExporting ? (
                 <>
                   Exporting{" "}
-                  <span className="font-semibold">{events.length}</span> event
-                  {events.length !== 1 ? "s" : ""}...
+                  <span className="font-semibold">
+                    {exportableEvents.length}
+                  </span>{" "}
+                  event
+                  {exportableEvents.length !== 1 ? "s" : ""}...
                 </>
               ) : (
                 <>
-                  Export <span className="font-semibold">{events.length}</span>{" "}
-                  event{events.length !== 1 ? "s" : ""} as JSONL
+                  Export{" "}
+                  <span className="font-semibold">
+                    {exportableEvents.length}
+                  </span>{" "}
+                  event{exportableEvents.length !== 1 ? "s" : ""} as JSONL
                   (newline-delimited JSON).
                 </>
               )}
             </div>
-            {isExporting && events.length > 1000 && (
+            {isExporting && exportableEvents.length > 1000 && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span>Processing events...</span>
