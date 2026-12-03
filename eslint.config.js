@@ -255,7 +255,7 @@ export default tseslint.config(
       "react-hooks/set-state-in-effect": "warn",
       "react-hooks/set-state-in-render": "error",
       "react-hooks/refs": "warn",
-      "react-hooks/static-components": "warn",
+      "react-hooks/static-components": "error",
       "react-hooks/use-memo": "warn",
       "react-hooks/purity": "warn",
       "react-hooks/immutability": "warn",

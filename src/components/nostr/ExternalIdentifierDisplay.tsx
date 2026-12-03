@@ -6,6 +6,7 @@
  * - Kind 30385 (NIP-85 Trusted Assertion) — external subject display
  */
 
+import { createElement } from "react";
 import {
   getExternalIdentifierIcon,
   getExternalIdentifierLabel,
@@ -31,13 +32,15 @@ export function ExternalIdentifierInline({
   className?: string;
 }) {
   const type = kType || inferExternalIdentifierType(value);
-  const Icon = getExternalIdentifierIcon(type);
+  const icon = createElement(getExternalIdentifierIcon(type), {
+    className: "size-3 flex-shrink-0",
+  });
   const label = getExternalIdentifierLabel(value, type);
   const href = getExternalIdentifierHref(value, hint);
 
   const content = (
     <>
-      <Icon className="size-3 flex-shrink-0" />
+      {icon}
       <span className="truncate">{label}</span>
     </>
   );
@@ -82,7 +85,9 @@ export function ExternalIdentifierBlock({
   className?: string;
 }) {
   const type = kType || inferExternalIdentifierType(value);
-  const Icon = getExternalIdentifierIcon(type);
+  const icon = createElement(getExternalIdentifierIcon(type), {
+    className: "size-4 text-muted-foreground flex-shrink-0",
+  });
   const label = getExternalIdentifierLabel(value, type);
   const href = getExternalIdentifierHref(value, hint);
 
@@ -96,7 +101,7 @@ export function ExternalIdentifierBlock({
         className,
       )}
     >
-      <Icon className="size-4 text-muted-foreground flex-shrink-0" />
+      {icon}
       <span
         className={cn(
           "text-sm break-all flex-1",

@@ -1,3 +1,4 @@
+import { createElement } from "react";
 import { CircleDot, CheckCircle2, XCircle, FileEdit } from "lucide-react";
 import type { NostrEvent } from "@/types/nostr";
 import type { EventPointer } from "nostr-tools/nip19";
@@ -65,7 +66,7 @@ export function IssueStatusDetailRenderer({ event }: { event: NostrEvent }) {
   const statusLabel = getStatusLabel(event.kind);
   const statusType = getStatusType(event.kind);
 
-  const StatusIcon = getStatusIcon(event.kind);
+  const statusIcon = getStatusIcon(event.kind);
   const badgeClasses = getStatusBadgeClasses(event.kind);
 
   // Build event pointer with relay hint if available
@@ -88,7 +89,7 @@ export function IssueStatusDetailRenderer({ event }: { event: NostrEvent }) {
           <span
             className={`inline-flex items-center gap-2 px-3 py-1.5 text-sm font-medium border ${badgeClasses}`}
           >
-            <StatusIcon className="size-4" />
+            {createElement(statusIcon, { className: "size-4" })}
             <span className="capitalize">{statusType || statusLabel}</span>
           </span>
         </div>

@@ -1,4 +1,12 @@
-import { useMemo, useState, memo, useCallback, useRef, useEffect } from "react";
+import {
+  createElement,
+  useMemo,
+  useState,
+  memo,
+  useCallback,
+  useRef,
+  useEffect,
+} from "react";
 import { use$ } from "applesauce-react/hooks";
 import {
   BehaviorSubject,
@@ -2758,13 +2766,15 @@ function ExternalRootHeader({
     );
   }
 
-  const Icon = getExternalIdentifierIcon(kValue);
+  const icon = createElement(getExternalIdentifierIcon(kValue), {
+    className: "size-5 text-muted-foreground flex-shrink-0",
+  });
   const label = getExternalIdentifierLabel(external, kValue);
   const href = getExternalIdentifierHref(external);
 
   return (
     <div className="flex items-center gap-2 px-4 py-3">
-      <Icon className="size-5 text-muted-foreground flex-shrink-0" />
+      {icon}
       {href ? (
         <a
           href={href}
