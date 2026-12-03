@@ -3,14 +3,20 @@ import type { Theme, BuiltinThemeId } from "./types";
 import { isBuiltinTheme } from "./types";
 import { builtinThemes, builtinThemeList } from "./builtin";
 import { applyTheme } from "./apply";
+import {
+  SYSTEM_THEME_ID,
+  getSystemColorScheme,
+  resolveThemeId,
+  subscribeSystemColorScheme,
+} from "./system";
 
 const STORAGE_KEY = "grimoire-theme";
 const DEFAULT_THEME_ID: BuiltinThemeId = "dark";
 
 interface ThemeContextValue {
-  /** Current active theme */
+  /** Current active theme. For "system" this is the theme it resolved to. */
   theme: Theme;
-  /** Current theme ID */
+  /** The chosen theme ID. May be "system", which is a choice, not a theme. */
   themeId: string;
   /** Set theme by ID */
   setTheme: (id: string) => void;
@@ -91,6 +97,9 @@ function findTheme(id: string, customThemes: Theme[]): Theme | undefined {
   if (isBuiltinTheme(id)) {
     return builtinThemes[id];
   }
+  // "system" is reserved: it is resolved before it gets here, and a custom
+  // theme may not answer to it.
+  if (id === SYSTEM_THEME_ID) return undefined;
   return customThemes.find((t) => t.id === id);
 }
 
@@ -124,13 +133,25 @@ export function ThemeProvider({
     return getSavedCustomThemes();
   });
 
+  // The OS colour scheme, live: re-renders when `prefers-color-scheme` flips.
+  // Only "system" reads it; an explicit choice resolves to itself regardless.
+  const systemScheme = React.useSyncExternalStore(
+    subscribeSystemColorScheme,
+    getSystemColorScheme,
+  );
+
   // Resolve current theme
   const theme = React.useMemo(() => {
-    return findTheme(themeId, customThemes) || builtinThemes[DEFAULT_THEME_ID];
-  }, [themeId, customThemes]);
+    return (
+      findTheme(resolveThemeId(themeId, systemScheme), customThemes) ||
+      builtinThemes[DEFAULT_THEME_ID]
+    );
+  }, [themeId, systemScheme, customThemes]);
 
-  // Apply theme on mount and when theme changes
-  React.useEffect(() => {
+  // Apply theme on mount and when theme changes. A layout effect, so the
+  // variables are in place before the browser paints the tree — an effect
+  // let one frame through in the stylesheet's colours first.
+  React.useLayoutEffect(() => {
     applyTheme(theme);
   }, [theme]);
 

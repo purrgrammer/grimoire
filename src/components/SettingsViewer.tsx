@@ -8,7 +8,7 @@ import {
 } from "./ui/select";
 import { Switch } from "./ui/switch";
 import { useSettings } from "@/hooks/useSettings";
-import { useTheme } from "@/lib/themes";
+import { SYSTEM_THEME_ID, useTheme } from "@/lib/themes";
 import { Palette, FileEdit, Phone, Radio } from "lucide-react";
 import { RelayListsSettings } from "./settings/RelayListsSettings";
 import { VoiceSettingsSection } from "./settings/VoiceSettings";
@@ -73,6 +73,7 @@ export function SettingsViewer() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value={SYSTEM_THEME_ID}>System</SelectItem>
                     {availableThemes.map((theme) => (
                       <SelectItem key={theme.id} value={theme.id}>
                         {theme.name}
