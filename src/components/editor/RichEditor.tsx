@@ -24,6 +24,7 @@ import { EmojiMention } from "./extensions/emoji";
 import { SubmitShortcut } from "./extensions/submit-shortcut";
 import { serializeRichContent } from "./utils/serialize";
 import { useSuggestionRenderer } from "./hooks/useSuggestionRenderer";
+import { suggestionTokenRange } from "./utils/suggestion-range";
 import type { BlobAttachment, SerializedContent } from "./types";
 
 export type { EmojiTag, BlobAttachment, SerializedContent } from "./types";
@@ -169,13 +170,16 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
               editor
                 .chain()
                 .focus()
-                .insertContentAt(range, [
-                  {
-                    type: "mention",
-                    attrs: { id: props.pubkey, label: props.displayName },
-                  },
-                  { type: "text", text: " " },
-                ])
+                .insertContentAt(
+                  suggestionTokenRange(editor.state, range, "@"),
+                  [
+                    {
+                      type: "mention",
+                      attrs: { id: props.pubkey, label: props.displayName },
+                    },
+                    { type: "text", text: " " },
+                  ],
+                )
                 .run();
             },
           },
@@ -201,19 +205,22 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(
                 editor
                   .chain()
                   .focus()
-                  .insertContentAt(range, [
-                    {
-                      type: "emoji",
-                      attrs: {
-                        id: props.shortcode,
-                        label: props.shortcode,
-                        url: props.url,
-                        source: props.source,
-                        mentionSuggestionChar: ":",
+                  .insertContentAt(
+                    suggestionTokenRange(editor.state, range, ":"),
+                    [
+                      {
+                        type: "emoji",
+                        attrs: {
+                          id: props.shortcode,
+                          label: props.shortcode,
+                          url: props.url,
+                          source: props.source,
+                          mentionSuggestionChar: ":",
+                        },
                       },
-                    },
-                    { type: "text", text: " " },
-                  ])
+                      { type: "text", text: " " },
+                    ],
+                  )
                   .run();
               },
             },
