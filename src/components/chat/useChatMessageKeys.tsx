@@ -1,5 +1,6 @@
 /**
- * The per-window keys of a conversation (issue #21): ↑/↓ walk the messages,
+ * The per-window keys of a conversation (issue #21): ↑/↓ walk the messages
+ * (starting from the newest),
  * Enter toggles the selected message's thread, `i` shows its JSON, `c` copies
  * its id — or the chat's with nothing selected — and `r` retries a
  * conversation that failed to load.
@@ -88,8 +89,20 @@ export function useChatMessageKeys({
   // menu assumes.
   const event = selected && !selected.delivery ? selected.event : undefined;
 
+  // A conversation is read from the bottom, so the first press of either
+  // arrow lands on the NEWEST message — the one already on screen — rather
+  // than on the first row, which would throw the reader to the top of history.
+  const step = (walk: (() => boolean | void) | undefined) => () => {
+    if (selected || messages.length === 0) return walk?.();
+    const newest = messages[messages.length - 1];
+    selection.select(newest.message.id);
+    scrollToRow(newest.index);
+  };
+
   useWindowKeyActions({
     ...selection.actions,
+    nextItem: step(selection.actions.nextItem),
+    previousItem: step(selection.actions.previousItem),
     // What clicking the "replied" line under a message does: a toggle.
     openItem: () => {
       if (!selected || !threads.has(selected.id)) return false;

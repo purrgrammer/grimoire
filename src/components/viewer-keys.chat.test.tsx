@@ -287,24 +287,29 @@ describe("chat (a conversation)", () => {
     expect(view.actions()).toEqual(documentedWindowKeyActions("chat"));
   });
 
-  it("walks the messages, skipping day markers, and announces them", async () => {
+  it("walks the messages from the newest, skipping day markers", async () => {
     hoisted.messages = [message(1), message(2), message(3)];
     const view = await mount();
 
-    expect(view.press("nextItem")).toBe(true);
+    // Either arrow starts at the bottom, where the reader already is.
+    expect(view.press("previousItem")).toBe(true);
+    expect(view.status()).toBe("Message 3 of 3 selected");
+    expect(view.selected()).toContain("message 3");
+    view.press("nextItem"); // stops at the end
+    expect(view.selected()).toContain("message 3");
+    view.press("previousItem");
+    view.press("previousItem");
+    view.press("previousItem"); // stops at the start
     expect(view.status()).toBe("Message 1 of 3 selected");
     expect(view.selected()).toContain("message 1");
     view.press("nextItem");
-    view.press("nextItem");
-    view.press("nextItem"); // stops at the end
-    expect(view.status()).toBe("Message 3 of 3 selected");
-    expect(view.selected()).toContain("message 3");
-    view.press("previousItem");
     expect(view.selected()).toContain("message 2");
 
     expect(view.press("clearItem")).toBe(true);
     expect(view.selected()).toBeNull();
     expect(view.press("clearItem")).toBe(false);
+    expect(view.press("nextItem")).toBe(true);
+    expect(view.selected()).toContain("message 3");
   });
 
   it("c copies the selected message's nevent, else the chat's id", async () => {
@@ -323,16 +328,16 @@ describe("chat (a conversation)", () => {
   });
 
   it("c declines on a message whose id is private, or still queued", async () => {
-    hoisted.messages = [message(1), message(2, { delivery: "sending" })];
+    hoisted.messages = [message(1, { delivery: "sending" }), message(2)];
     hoisted.idsArePrivate = true;
     const view = await mount();
 
-    view.press("nextItem");
+    view.press("previousItem");
     expect(view.press("copy")).toBe(false);
     expect(view.press("info")).toBe(true); // JSON stays, as in the row menu
 
     hoisted.idsArePrivate = false;
-    view.press("nextItem"); // the queued one names no event yet
+    view.press("previousItem"); // the queued one names no event yet
     expect(view.press("copy")).toBe(false);
     expect(view.press("info")).toBe(false);
     expect(writeText).not.toHaveBeenCalled();
@@ -360,7 +365,8 @@ describe("chat (a conversation)", () => {
     const view = await mount();
 
     expect(view.press("openItem")).toBe(false); // nothing selected
-    view.press("nextItem");
+    view.press("previousItem");
+    view.press("previousItem");
     expect(view.status()).toBe("Message 1 of 2 selected");
     expect(screen.queryByText("Thread")).toBeNull();
 
@@ -460,7 +466,7 @@ describe("chat (the group list)", () => {
       );
     expect(statuses()).toEqual([
       "Group 1 of 2 selected",
-      "Message 1 of 2 selected",
+      "Message 2 of 2 selected",
     ]);
     expect(view.press("info")).toBe(true);
 
@@ -586,7 +592,7 @@ describe("chat (the browser)", () => {
 
     fireEvent.pointerDown(screen.getByText("message 2"));
     view.press("nextItem");
-    expect(view.selected()).toContain("message 1");
+    expect(view.selected()).toContain("message 2");
     expect(view.press("info")).toBe(true);
     expect(hoisted.refreshList).not.toHaveBeenCalled();
   });
