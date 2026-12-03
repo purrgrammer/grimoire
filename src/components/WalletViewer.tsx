@@ -708,7 +708,7 @@ export default function WalletViewer() {
       toast.success("Payment sent successfully");
       resetSendDialog();
       setSendDialogOpen(false);
-      // Notifications will automatically refresh transactions
+      // payInvoice resyncs the transaction list (see useWallet)
     } catch (error) {
       console.error("Payment failed:", error);
       toast.error(error instanceof Error ? error.message : "Payment failed");

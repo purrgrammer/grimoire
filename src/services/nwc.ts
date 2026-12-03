@@ -15,9 +15,12 @@ import { WalletConnect } from "applesauce-wallet-connect";
 import { parseWalletConnectURI } from "applesauce-wallet-connect/helpers";
 import type { NWCConnection } from "@/types/app";
 import {
+  type Transaction,
   type TransactionsState,
   INITIAL_TRANSACTIONS_STATE,
 } from "@/types/wallet";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { BehaviorSubject, Subscription, firstValueFrom, timeout } from "rxjs";
 import { BlockingRelayPool } from "./blocking-relay-pool";
 import { blocked$, isRelayBlocked } from "./blocked-relays";
@@ -473,42 +476,114 @@ export async function loadMoreTransactions(): Promise<void> {
 }
 
 /**
- * Refreshes the transaction list (prepends new transactions).
- * Called automatically on payment notifications.
+ * What identifies a transaction across `list_transactions` answers. The
+ * payment hash where there is one; an on-chain or hashless record falls back
+ * to its invoice, then to what little else is stable about it.
+ */
+function transactionKey(tx: Transaction): string {
+  return (
+    tx.payment_hash || tx.invoice || `${tx.type}:${tx.created_at}:${tx.amount}`
+  );
+}
+
+/**
+ * Refreshes the transaction list from the wallet's newest page.
+ * Called on wallet notifications and after a payment made from here.
+ *
+ * Asks for the newest page rather than "everything created after the newest
+ * transaction we hold": a wallet may stamp a payment's `created_at` with a
+ * time at or before that one (the same second, or the invoice's own
+ * timestamp), and such a payment falls outside a `from` window for good.
+ * Merging by key also lets a record we already hold pick up its settled state.
  */
 export async function refreshTransactions(): Promise<void> {
   const wallet = wallet$.value;
   if (!wallet) return;
 
-  const current = transactionsState$.value;
-
   // Only refresh if already initialized
-  if (!current.initialized) return;
+  if (!transactionsState$.value.initialized) return;
 
   try {
-    // Get the newest transaction timestamp
-    const newestTx = current.items[0];
-    const from = newestTx?.created_at ? newestTx.created_at + 1 : undefined;
-
     const result = await wallet.listTransactions({
       limit: TRANSACTIONS_PAGE_SIZE,
-      from,
     });
 
-    // Filter out duplicates and prepend new transactions
-    const existingHashes = new Set(current.items.map((tx) => tx.payment_hash));
-    const newTransactions = result.transactions.filter(
-      (tx) => !existingHashes.has(tx.payment_hash),
-    );
+    // Read the state now, not before the round trip: a page load or another
+    // refresh may have landed meanwhile, and the wallet may be gone.
+    const current = transactionsState$.value;
+    if (wallet$.value !== wallet || !current.initialized) return;
 
-    if (newTransactions.length > 0) {
-      transactionsState$.next({
-        ...current,
-        items: [...newTransactions, ...current.items],
-      });
-    }
+    const fresh = new Map(
+      result.transactions.map((tx) => [transactionKey(tx), tx]),
+    );
+    const held = new Set(current.items.map(transactionKey));
+    const added = result.transactions.filter(
+      (tx) => !held.has(transactionKey(tx)),
+    );
+    const items = [
+      ...added,
+      ...current.items.map((tx) => fresh.get(transactionKey(tx)) ?? tx),
+    ];
+    // list_transactions is newest-first by creation time; keep it that way
+    // when an added record is not the newest (Array#sort is stable).
+    items.sort((a, b) => b.created_at - a.created_at);
+
+    transactionsState$.next({ ...current, items });
   } catch (error) {
     console.error("[NWC] Failed to refresh transactions:", error);
+  }
+}
+
+/**
+ * When to look for a payment in the wallet's history after it succeeded:
+ * at once, then twice more. Bounded — a wallet that never lists the payment
+ * costs three requests, not a polling loop.
+ */
+const PAYMENT_SYNC_DELAYS_MS = [0, 1000, 3000];
+
+/** The payment hash a preimage settles, or undefined if it is not one. */
+function paymentHashOfPreimage(preimage?: string): string | undefined {
+  if (!preimage || !/^[0-9a-f]{64}$/i.test(preimage)) return undefined;
+  return bytesToHex(sha256(hexToBytes(preimage)));
+}
+
+/**
+ * Brings the transaction list up to date after a payment made from here.
+ *
+ * The list otherwise only refreshes on a wallet notification, and
+ * notifications are an optional NWC extension: a wallet that sends no
+ * `payment_sent` left the new payment out of the list until a reload. Nor is a
+ * single refetch enough — a wallet may answer `pay_invoice` before the payment
+ * is in its history — so this retries a bounded number of times, stopping as
+ * soon as the payment is listed.
+ *
+ * @param preimage - From the `pay_invoice` / `pay_keysend` result; names the
+ *   payment to look for. Without a usable one, any newly listed transaction
+ *   counts.
+ */
+export async function syncTransactionsAfterPayment(
+  preimage?: string,
+): Promise<void> {
+  const wallet = wallet$.value;
+  if (!wallet) return;
+
+  const paymentHash = paymentHashOfPreimage(preimage);
+  const before = new Set(transactionsState$.value.items.map(transactionKey));
+  const isListed = () =>
+    transactionsState$.value.items.some((tx) =>
+      paymentHash
+        ? tx.payment_hash?.toLowerCase() === paymentHash
+        : !before.has(transactionKey(tx)),
+    );
+
+  for (const delay of PAYMENT_SYNC_DELAYS_MS) {
+    if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+    // Nothing to sync into if the list was never opened or the wallet changed
+    if (wallet$.value !== wallet || !transactionsState$.value.initialized) {
+      return;
+    }
+    await refreshTransactions();
+    if (isListed()) return;
   }
 }
 
