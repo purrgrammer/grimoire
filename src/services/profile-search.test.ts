@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import profileSearch from "./profile-search";
 import type { NostrEvent } from "nostr-tools";
 
@@ -108,5 +108,35 @@ describe("profileSearch", () => {
       const hits = await profileSearch.search("kamoto", { limit: 10 });
       expect(hits.map((r) => r.pubkey)).not.toContain(satoshi.pubkey);
     });
+  });
+
+  it("does not re-index a profile it already holds", async () => {
+    // eventStore.timeline() hands the whole list back on every arrival
+    const index = (
+      profileSearch as unknown as { index: { addAsync: () => unknown } }
+    ).index;
+    await profileSearch.addProfile(emojiNameProfile);
+    const spy = vi.spyOn(index, "addAsync");
+
+    await profileSearch.addProfile(emojiNameProfile);
+    await profileSearch.addProfiles([emojiNameProfile, emojiNameProfile]);
+    expect(spy).not.toHaveBeenCalled();
+
+    // a NEWER profile for the same pubkey still replaces it
+    // (built fresh: applesauce caches parsed content ON the event object)
+    await profileSearch.addProfile({
+      id: "f".repeat(64),
+      kind: 0,
+      pubkey: emojiNameProfile.pubkey,
+      created_at: emojiNameProfile.created_at + 1,
+      sig: "00",
+      content: JSON.stringify({ name: "renamed" }),
+      tags: [],
+    } as NostrEvent);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(
+      (await profileSearch.search("renamed")).map((r) => r.pubkey),
+    ).toContain(emojiNameProfile.pubkey);
+    spy.mockRestore();
   });
 });

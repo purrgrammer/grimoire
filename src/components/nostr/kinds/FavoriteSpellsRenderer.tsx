@@ -108,9 +108,11 @@ function SpellRefItem({
   const handleCast = async () => {
     if (!decoded) return;
     const result = await parseSpellCommand(decoded.command);
-    if (result) {
-      addWindow(result.appId, result.props, result.commandString);
+    if (result.error !== undefined) {
+      toast.error(`Can't cast spell: ${result.error}`);
+      return;
     }
+    addWindow(result.appId, result.props, result.commandString);
   };
 
   return (

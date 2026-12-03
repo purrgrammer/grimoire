@@ -83,6 +83,12 @@ export function SuggestionPopover({
   return createPortal(
     <div
       ref={refs.setFloating}
+      // Picking a suggestion must not take focus out of the editor. A press
+      // that moves focus blurs it first — on a phone that drops the keyboard
+      // and commits whatever the IME was still composing, then the command
+      // focuses the editor again and the keyboard comes back: the text and the
+      // keyboard's idea of it part ways. The click still fires.
+      onMouseDown={(e) => e.preventDefault()}
       style={{ ...floatingStyles, zIndex: 50, maxWidth: "calc(100vw - 16px)" }}
     >
       {children}

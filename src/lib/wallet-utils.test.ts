@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseZapRequest } from "./wallet-utils";
+import { getTransactionDescription, parseZapRequest } from "./wallet-utils";
 
 const ZAPPER = "a".repeat(64);
 const EVENT_ID = "b".repeat(64);
@@ -70,5 +70,46 @@ describe("parseZapRequest", () => {
     expect(
       parseZapRequest({ description: "coffee", metadata: { foo: 1 } }),
     ).toBeNull();
+  });
+});
+
+describe("getTransactionDescription", () => {
+  const METADATA =
+    '[["text/plain","Payment to alice"],["text/identifier","alice@example.com"]]';
+
+  it("shows the text and identifier of an LNURL metadata description", () => {
+    expect(getTransactionDescription({ description: METADATA })).toEqual({
+      text: "Payment to alice",
+      identifier: "alice@example.com",
+    });
+  });
+
+  it("shows the identifier when the metadata has no description", () => {
+    expect(
+      getTransactionDescription({
+        description: '[["text/identifier","alice@example.com"]]',
+      }),
+    ).toEqual({ text: "alice@example.com", identifier: "alice@example.com" });
+  });
+
+  it("leaves an ordinary description alone", () => {
+    expect(getTransactionDescription({ description: "coffee" })).toEqual({
+      text: "coffee",
+    });
+  });
+
+  it("leaves JSON that is not LNURL metadata alone", () => {
+    for (const description of ["[1,2,3]", "[]", '{"a":1}', "[broken"]) {
+      expect(getTransactionDescription({ description })).toEqual({
+        text: description,
+      });
+    }
+  });
+
+  it("has nothing to show without a description or invoice", () => {
+    expect(getTransactionDescription({})).toEqual({});
+    expect(getTransactionDescription({ invoice: "not an invoice" })).toEqual(
+      {},
+    );
   });
 });

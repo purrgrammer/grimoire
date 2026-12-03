@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { validateZapSupport, type LnUrlPayResponse } from "./lnurl";
+import {
+  parseLnurlMetadata,
+  validateZapSupport,
+  type LnUrlPayResponse,
+} from "./lnurl";
 
 describe("validateZapSupport", () => {
   const validLnurlData: LnUrlPayResponse = {
@@ -135,5 +139,134 @@ describe("validateZapSupport", () => {
 
       expect(() => validateZapSupport(minimal)).not.toThrow();
     });
+  });
+});
+
+describe("parseLnurlMetadata", () => {
+  it("reads the description and identifier of a lightning address payment", () => {
+    expect(
+      parseLnurlMetadata(
+        '[["text/plain","Payment to alice"],["text/identifier","alice@example.com"]]',
+      ),
+    ).toEqual({
+      description: "Payment to alice",
+      identifier: "alice@example.com",
+    });
+  });
+
+  it("reads a description without an identifier", () => {
+    expect(parseLnurlMetadata('[["text/plain","Zap me!"]]')).toEqual({
+      description: "Zap me!",
+      identifier: undefined,
+    });
+  });
+
+  it("falls back to text/email for the identifier", () => {
+    expect(parseLnurlMetadata('[["text/email","bob@example.com"]]')).toEqual({
+      description: undefined,
+      identifier: "bob@example.com",
+    });
+  });
+
+  it("ignores images, long descriptions and unknown mime types", () => {
+    expect(
+      parseLnurlMetadata(
+        JSON.stringify([
+          ["image/png;base64", "iVBORw0KGgo="],
+          ["text/long-desc", "a much longer text"],
+          ["application/x-unknown", "?"],
+          ["text/plain", "Coffee"],
+        ]),
+      ),
+    ).toEqual({ description: "Coffee", identifier: undefined });
+  });
+
+  it("keeps the first entry of a repeated type", () => {
+    expect(
+      parseLnurlMetadata('[["text/plain","first"],["text/plain","second"]]')
+        ?.description,
+    ).toBe("first");
+  });
+
+  it("returns null for ordinary descriptions", () => {
+    for (const plain of ["coffee", "", "  ", "[not json", "[1] beer", "42"]) {
+      expect(parseLnurlMetadata(plain), plain).toBeNull();
+    }
+  });
+
+  it("returns null for JSON that is not a metadata array", () => {
+    for (const json of [
+      "{}",
+      "null",
+      '"text/plain"',
+      "[]",
+      "[1,2,3]",
+      '[["text/plain"]]',
+      '[["text/plain",""]]',
+      '[["text/plain","   "]]',
+      '[{"text/plain":"x"}]',
+      '[["image/png;base64","iVBORw0KGgo="]]',
+      JSON.stringify({ kind: 9734, pubkey: "a".repeat(64) }),
+    ]) {
+      expect(parseLnurlMetadata(json), json).toBeNull();
+    }
+  });
+
+  it("skips entries whose mime or content is not a string", () => {
+    expect(
+      parseLnurlMetadata(
+        JSON.stringify([
+          ["text/plain", { toString: "x" }],
+          ["text/plain", 7],
+          [null, "x"],
+          ["text/identifier", ["a@b.c"]],
+          ["text/plain", "ok"],
+        ]),
+      ),
+    ).toEqual({ description: "ok", identifier: undefined });
+  });
+
+  it("does not present a non-address as an identifier", () => {
+    expect(
+      parseLnurlMetadata(
+        '[["text/plain","x"],["text/identifier","<img src=x onerror=alert(1)>"]]',
+      ),
+    ).toEqual({ description: "x", identifier: undefined });
+    expect(
+      parseLnurlMetadata('[["text/identifier","not an address"]]'),
+    ).toBeNull();
+  });
+
+  it("returns markup as inert text, untouched", () => {
+    expect(
+      parseLnurlMetadata('[["text/plain","<script>alert(1)</script>"]]')
+        ?.description,
+    ).toBe("<script>alert(1)</script>");
+  });
+
+  it("is not tripped by prototype-polluting keys", () => {
+    expect(
+      parseLnurlMetadata('[["__proto__","x"],["constructor","y"]]'),
+    ).toBeNull();
+    expect(({} as Record<string, unknown>).x).toBeUndefined();
+  });
+
+  it("refuses non-strings and oversized input without parsing it", () => {
+    expect(parseLnurlMetadata(undefined)).toBeNull();
+    expect(parseLnurlMetadata(null)).toBeNull();
+    expect(parseLnurlMetadata([["text/plain", "x"]])).toBeNull();
+    const huge = JSON.stringify([["text/plain", "x".repeat(200_001)]]);
+    expect(parseLnurlMetadata(huge)).toBeNull();
+  });
+
+  it("caps the length of what it returns", () => {
+    const long = JSON.stringify([["text/plain", "y".repeat(5000)]]);
+    expect(parseLnurlMetadata(long)?.description).toHaveLength(640);
+  });
+
+  it("survives deeply nested input", () => {
+    const deep = "[".repeat(50_000) + "]".repeat(50_000);
+    expect(() => parseLnurlMetadata(deep)).not.toThrow();
+    expect(parseLnurlMetadata(deep)).toBeNull();
   });
 });

@@ -37,7 +37,7 @@ import { KindBadge } from "@/components/KindBadge";
 import { parseReqCommand } from "@/lib/req-parser";
 import { CreateSpellDialog } from "./CreateSpellDialog";
 import { useReqTimeline } from "@/hooks/useReqTimeline";
-import { decodeSpell } from "@/lib/spell-conversion";
+import { decodeSpell, spellCommandArgs } from "@/lib/spell-conversion";
 import type { SpellEvent } from "@/types/spell";
 
 interface SpellCardProps {
@@ -54,9 +54,7 @@ function SpellCard({ spell, onDelete, onPublish }: SpellCardProps) {
 
   const kinds = useMemo(() => {
     try {
-      const commandWithoutReq = spell.command.replace(/^\s*req\s+/, "");
-      const tokens = commandWithoutReq.split(/\s+/);
-      const parsed = parseReqCommand(tokens);
+      const parsed = parseReqCommand(spellCommandArgs(spell.command));
       return parsed.filter.kinds || [];
     } catch {
       return [];

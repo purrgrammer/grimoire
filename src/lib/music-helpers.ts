@@ -17,8 +17,29 @@ export function getTrackArtist(event: NostrEvent): string | undefined {
   return getTagValue(event, "artist");
 }
 
+/**
+ * Album artwork URL. The tag is author-supplied, so anything that is not a
+ * plain http(s) URL is dropped rather than handed to an `<img>`.
+ */
 export function getTrackImage(event: NostrEvent): string | undefined {
-  return getTagValue(event, "image");
+  const value = getTagValue(event, "image")?.trim();
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+    return value;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Lyrics and credits. The spec carries them in `.content` (plain text or
+ * Markdown) — there is no `lyrics` tag — so a whitespace-only content means
+ * the track has none.
+ */
+export function getTrackLyrics(event: NostrEvent): string | undefined {
+  return event.content?.trim() ? event.content : undefined;
 }
 
 // Cached aggregate metadata

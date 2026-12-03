@@ -45,6 +45,12 @@ library and protocol questions — prefer them over recalling API shapes.
 - A singleton `EventStore` — the single source of truth for all Nostr events
 - Reactive: components subscribe via hooks and update on new events
 - Handles replaceable events and deduplication automatically
+- Verifies every event on `add()` and returns `null` for a forged one. The
+  singleton is a subclass that verifies *first*: upstream's check sits after
+  two early returns (kind 5, and events matching a recorded deletion) that
+  would otherwise accept unsigned input. Code that keeps a relay's own copy
+  instead of reading from the store — the REQ timeline — must check
+  `getEventValidity()` (`src/lib/event-validity.ts`) itself.
 
 **Relay state** (`src/services/relay-liveness.ts`)
 
@@ -205,9 +211,14 @@ Never hand-roll "collect events until EOSE, with a timeout" again — that's wha
 without sending a NIP-42 `AUTH` frame emits no EVENT, EOSE, CLOSED or ERROR at
 all — it blocks. Don't treat absence of messages as completion.
 
-**Chat rendering is gated on EOSE deliberately.** The list needs a stable bottom
-anchor before it can render as events stream in; `eventStore.timeline()` emits
-growing subsets, so removing the gate renders messages offscreen.
+**Chat streams before EOSE; only "empty" waits for it.** The NIP-29 and NIP-53
+adapters emit messages as they arrive (`stream-gate.ts`), coalesced while the
+stored batch lands, and withhold an EMPTY timeline until EOSE so the pane can
+tell "loading" (`undefined`) from "no messages" (`[]`). What keeps the list on
+screen while it grows at the top is `prepend-anchor.ts` plus
+`initialTopMostItemIndex={{ index: "LAST", align: "end" }}` and the settle
+anchor in `ChatViewer` — remove any of the three and rows render offscreen
+again, which is why this used to be gated outright.
 
 **Blocked relays (NIP-51 kind 10006) are enforced in `group()`.** Every
 multi-relay op in applesauce funnels through `RelayPool.group()`, so
@@ -222,8 +233,8 @@ in `blocked-relays-sync.ts`.
   sites need it; each carries an eslint-disable and an `isRelayBlocked()` guard.
 - **Filtering at the pool alone breaks EOSE.** `streamWithEose` counts settled
   relays against the caller's list, so a relay the pool dropped can never settle
-  and EOSE waits out the 15s backstop — which, since chat is gated on EOSE, is a
-  blank conversation. It filters before computing `expected`.
+  and EOSE waits out the 15s backstop — which for an empty chat is a 15s
+  spinner. It filters before computing `expected`.
 - **An empty group does not complete for reads.** `relays$` is a BehaviorSubject
   that never completes, so `pool.request([])` hangs until the caller's timeout
   (10s default). `requestEvents`/`requestEvent` short-circuit on an empty target

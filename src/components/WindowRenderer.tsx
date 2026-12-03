@@ -222,6 +222,7 @@ function WindowContent({ window, onClose }: WindowRendererProps): ReactNode {
           relays={window.props.relays}
           closeOnEose={window.props.closeOnEose}
           view={window.props.view}
+          validate={window.props.validate}
           follow={window.props.follow}
           nip05Authors={window.props.nip05Authors}
           nip05PTags={window.props.nip05PTags}
