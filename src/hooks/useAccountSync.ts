@@ -7,6 +7,7 @@ import { markListLoaded } from "@/services/list-sync-state";
 import type { RelayInfo } from "@/types/app";
 import { normalizeRelayURL } from "@/lib/relay-url";
 import { getServersFromEvent } from "@/services/blossom";
+import { warmContactProfiles } from "@/services/contact-profiles";
 
 /**
  * Hook that syncs active account with Grimoire state and fetches relay lists and blossom servers
@@ -89,6 +90,13 @@ export function useAccountSync() {
       storeSubscription.unsubscribe();
     };
   }, [activeAccount?.pubkey, eventStore, setActiveAccountRelays]);
+
+  // Make the account's contacts mentionable: without this a fresh login
+  // offers nobody on `@` (see warmContactProfiles for the bounds).
+  useEffect(() => {
+    if (!activeAccount?.pubkey) return;
+    return warmContactProfiles(activeAccount.pubkey);
+  }, [activeAccount?.pubkey]);
 
   // Fetch other replaceable relay lists when account changes
   // These are read directly from EventStore in the settings UI, we just need to trigger fetching

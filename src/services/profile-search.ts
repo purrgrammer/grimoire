@@ -109,6 +109,13 @@ class ProfileSearchService {
     if (event.kind !== 0) return;
 
     const pubkey = event.pubkey;
+
+    // `eventStore.timeline()` re-emits the WHOLE list for every profile that
+    // arrives, so each one is offered again on every later arrival. Indexing
+    // an id flexsearch already holds is an update — remove, then add — which
+    // made a batch of n new profiles cost n² index writes.
+    if (this.profiles.get(pubkey)?.event?.id === event.id) return;
+
     const metadata = getProfileContent(event);
 
     const profile: ProfileSearchResult = {
