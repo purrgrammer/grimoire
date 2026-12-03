@@ -11,7 +11,8 @@ import { useCopy } from "../hooks/useCopy";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { KindBadge } from "./KindBadge";
-import { normalizeRelayURL } from "@/lib/relay-url";
+import { parseRelayInput } from "@/lib/relay-input";
+import { useKeyedState } from "@/hooks/useKeyedState";
 
 interface DecodeViewerProps {
   args: string[];
@@ -20,32 +21,44 @@ interface DecodeViewerProps {
 export default function DecodeViewer({ args }: DecodeViewerProps) {
   const addWindow = useAddWindow();
   const { copy, copied } = useCopy();
-  const [relays, setRelays] = useState<string[]>([]);
   const [newRelay, setNewRelay] = useState("");
-  const [error, setError] = useState<string | null>(null);
 
-  // Parse and decode
-  const decoded = useMemo<{ bech32: string; data: DecodedData } | null>(() => {
+  // Parse and decode. Pure: a decode error is derived, not stored.
+  const { decoded, decodeError } = useMemo<{
+    decoded: { bech32: string; data: DecodedData } | null;
+    decodeError: string | null;
+  }>(() => {
     try {
       const parsed = parseDecodeCommand(args);
       const data = decodeNostr(parsed.bech32);
-
-      // Initialize relays from decoded data
-      if (data.type === "nprofile") {
-        setRelays(data.data.relays || []);
-      } else if (data.type === "nevent") {
-        setRelays(data.data.relays || []);
-      } else if (data.type === "naddr") {
-        setRelays(data.data.relays || []);
-      }
-
-      setError(null);
-      return { bech32: parsed.bech32, data };
+      return { decoded: { bech32: parsed.bech32, data }, decodeError: null };
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Decode error");
-      return null;
+      return {
+        decoded: null,
+        decodeError: err instanceof Error ? err.message : "Decode error",
+      };
     }
   }, [args]);
+
+  // Relays start from the decoded identifier and reset when it changes.
+  const initialRelays = useMemo<string[]>(() => {
+    if (!decoded) return [];
+    const { data } = decoded;
+    if (
+      data.type === "nprofile" ||
+      data.type === "nevent" ||
+      data.type === "naddr"
+    ) {
+      return data.data.relays || [];
+    }
+    return [];
+  }, [decoded]);
+  const sourceKey = decoded?.bech32 ?? "";
+  const [relays, setRelays] = useKeyedState(sourceKey, initialRelays);
+  const [relayError, setRelayError] = useKeyedState<string | null>(
+    sourceKey,
+    null,
+  );
 
   // Re-encode with current relays
   const reencoded = useMemo(() => {
@@ -64,26 +77,15 @@ export default function DecodeViewer({ args }: DecodeViewerProps) {
   };
 
   const addRelay = () => {
-    if (!newRelay.trim()) return;
-
-    // Auto-add wss:// if no protocol
-    let relayUrl = newRelay.trim();
-    if (!relayUrl.startsWith("ws://") && !relayUrl.startsWith("wss://")) {
-      relayUrl = `wss://${relayUrl}`;
+    const result = parseRelayInput(newRelay);
+    if (!result) return;
+    if (!result.ok) {
+      setRelayError(result.error);
+      return;
     }
-
-    try {
-      const url = new URL(relayUrl);
-      if (!url.protocol.startsWith("ws")) {
-        setError("Relay must be a WebSocket URL (ws:// or wss://)");
-        return;
-      }
-      setRelays([...relays, normalizeRelayURL(relayUrl)]);
-      setNewRelay("");
-      setError(null);
-    } catch {
-      setError("Invalid relay URL");
-    }
+    setRelays([...relays, result.url]);
+    setNewRelay("");
+    setRelayError(null);
   };
 
   const removeRelay = (index: number) => {
@@ -117,10 +119,10 @@ export default function DecodeViewer({ args }: DecodeViewerProps) {
     }
   };
 
-  if (error) {
+  if (decodeError) {
     return (
       <div className="h-full w-full flex flex-col bg-background text-foreground p-4">
-        <div className="text-destructive text-sm font-mono">{error}</div>
+        <div className="text-destructive text-sm font-mono">{decodeError}</div>
       </div>
     );
   }
@@ -266,6 +268,11 @@ export default function DecodeViewer({ args }: DecodeViewerProps) {
                   <Plus className="size-3" />
                 </Button>
               </div>
+              {relayError && (
+                <div className="text-destructive text-xs font-mono">
+                  {relayError}
+                </div>
+              )}
             </div>
           </div>
         )}
