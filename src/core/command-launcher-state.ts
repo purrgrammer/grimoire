@@ -2,10 +2,12 @@ import { atom } from "jotai";
 
 /**
  * Edit mode state for CommandLauncher.
- * When set, CommandLauncher opens in edit mode for the specified window.
+ * When set, CommandLauncher opens prefilled with `initialCommand`.
+ * With a `windowId` the result replaces that window (edit); without one it
+ * opens a new window (duplicate).
  */
 export interface EditModeState {
-  windowId: string;
+  windowId?: string;
   initialCommand: string;
 }
 

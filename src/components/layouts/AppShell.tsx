@@ -1,4 +1,4 @@
-import { useState, useEffect, ReactNode } from "react";
+import { useState, useEffect, useCallback, ReactNode } from "react";
 import { Terminal } from "lucide-react";
 import { useAccountSync } from "@/hooks/useAccountSync";
 import { useDmIngest } from "@/hooks/useDmIngest";
@@ -22,6 +22,8 @@ import { FavoriteSpellsDropdown } from "../FavoriteSpellsDropdown";
 import { CallPill } from "../call/CallPill";
 import UserMenu from "../nostr/user-menu";
 import { AppShellContext } from "./AppShellContext";
+import { KeyboardShortcutsDialog } from "../KeyboardShortcutsDialog";
+import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 
 interface AppShellProps {
   children: ReactNode;
@@ -30,6 +32,7 @@ interface AppShellProps {
 
 export function AppShell({ children, hideBottomBar = false }: AppShellProps) {
   const [commandLauncherOpen, setCommandLauncherOpen] = useState(false);
+  const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
 
   // Sync active account and fetch relay lists
   useAccountSync();
@@ -81,13 +84,24 @@ export function AppShell({ children, hideBottomBar = false }: AppShellProps) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  const openCommandLauncher = () => setCommandLauncherOpen(true);
+  const openCommandLauncher = useCallback(
+    () => setCommandLauncherOpen(true),
+    [],
+  );
+  const openShortcutsHelp = useCallback(() => setShortcutsHelpOpen(true), []);
+
+  // Single-key and window-focus shortcuts, and the `?` cheat sheet.
+  useKeyboardShortcuts({ openCommandLauncher, openHelp: openShortcutsHelp });
 
   return (
     <AppShellContext.Provider value={{ openCommandLauncher }}>
       <CommandLauncher
         open={commandLauncherOpen}
         onOpenChange={setCommandLauncherOpen}
+      />
+      <KeyboardShortcutsDialog
+        open={shortcutsHelpOpen}
+        onOpenChange={setShortcutsHelpOpen}
       />
       <GlobalAuthPrompt />
       <GlobalNappletConsent />

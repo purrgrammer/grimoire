@@ -4,6 +4,8 @@ import { WindowToolbar } from "./WindowToolbar";
 import { WindowRenderer } from "./WindowRenderer";
 import { useDynamicWindowTitle } from "./DynamicWindowTitle";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { useAtomValue } from "jotai";
+import { focusedWindowIdAtom, WINDOW_ID_ATTRIBUTE } from "@/core/window-focus";
 
 interface WindowTileProps {
   id: string;
@@ -22,6 +24,7 @@ export function WindowTile({
 }: WindowTileProps) {
   const { title, icon, tooltip } = useDynamicWindowTitle(window);
   const Icon = icon;
+  const isFocused = useAtomValue(focusedWindowIdAtom) === id;
 
   // Convert title to string for MosaicWindow (which only accepts strings)
   // The actual title (with React elements) is rendered in the custom toolbar
@@ -33,7 +36,14 @@ export function WindowTile({
   // Custom toolbar renderer to include icon
   const renderToolbar = () => {
     return (
-      <div className="mosaic-window-toolbar draggable flex items-center justify-between w-full">
+      <div
+        className="mosaic-window-toolbar draggable flex items-center justify-between w-full outline-none"
+        // The handle keyboard shortcuts find this window by, and focus when
+        // moving between windows (issue #21).
+        {...{ [WINDOW_ID_ATTRIBUTE]: id }}
+        data-focused={isFocused || undefined}
+        tabIndex={-1}
+      >
         <div className="mosaic-window-title flex items-center gap-2 flex-1">
           {Icon && (
             <span title={tooltip} className="flex-shrink-0">
