@@ -59,6 +59,16 @@ export type MockRelayBehaviour =
        * `setTimeout(0)` fires, and a race test silently stops testing the race.
        */
       delayMs?: number;
+      /**
+       * Send the page one event at a time, this far apart, instead of in one
+       * burst — what a group relay looks like from a slow link, where the first
+       * event lands in under a second and EOSE several seconds later (#277).
+       */
+      trickleMs?: number;
+      /** Hold EOSE this long after the last event. */
+      eoseDelayMs?: number;
+      /** Deliver the page oldest-first. Relays are not obliged to sort. */
+      oldestFirst?: boolean;
     };
 
 export interface MockRelay {
@@ -244,11 +254,24 @@ export async function startMockRelay(
             matched.set(event.id, event);
           }
         }
+        const page = [...matched.values()];
+        if (behaviour.oldestFirst) page.reverse();
+        const open = () => socket.readyState === socket.OPEN;
+        const eose = () => {
+          if (open()) socket.send(JSON.stringify(["EOSE", subId]));
+        };
         const answer = () => {
-          for (const event of matched.values()) {
-            socket.send(JSON.stringify(["EVENT", subId, event]));
-          }
-          socket.send(JSON.stringify(["EOSE", subId]));
+          const gap = behaviour.trickleMs ?? 0;
+          page.forEach((event, i) => {
+            const send = () => {
+              if (open()) socket.send(JSON.stringify(["EVENT", subId, event]));
+            };
+            if (gap) setTimeout(send, gap * i);
+            else send();
+          });
+          const after = gap * page.length + (behaviour.eoseDelayMs ?? 0);
+          if (after) setTimeout(eose, after);
+          else eose();
         };
         if (behaviour.delayMs) setTimeout(answer, behaviour.delayMs);
         else answer();
