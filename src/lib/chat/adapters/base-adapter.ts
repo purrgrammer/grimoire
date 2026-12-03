@@ -236,6 +236,15 @@ export abstract class ChatProtocolAdapter {
   unpinMessage?(conversation: Conversation, messageId: string): Promise<void>;
 
   /**
+   * Repoint the reader's saved entry for this conversation at another relay.
+   * NIP-29 only: a group that moved keeps its id and changes its relay.
+   */
+  moveGroupBookmark?(
+    conversation: Conversation,
+    toRelayUrl: string,
+  ): Promise<void>;
+
+  /**
    * Moderation — acting on OTHER people's messages and membership. Optional and
    * feature-detected like the pin list; only NIP-29 defines them (`kind:9005`,
    * `9001`, `9000`, `9002`). The UI offers them to the group's admins and

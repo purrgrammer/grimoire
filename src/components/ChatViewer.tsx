@@ -134,6 +134,7 @@ import {
   type RelayLoadState,
 } from "@/lib/relay-subscription";
 import { RelayLoadNotice } from "./chat/RelayLoadNotice";
+import { GroupRelocationNotice } from "./chat/GroupRelocationNotice";
 import { describeIncompleteRead } from "@/lib/chat/incomplete-read";
 import { timelineState } from "./chat/timeline-state";
 import { draftKey } from "@/services/chat-drafts";
@@ -2383,6 +2384,12 @@ export function ChatViewer({
         )}
 
         <RelayLoadNotice state={relayLoad} />
+        {protocol === "nip-29" && (
+          <GroupRelocationNotice
+            conversation={conversation}
+            adapter={adapter}
+          />
+        )}
 
         {/* Message timeline with virtualization */}
         <div
