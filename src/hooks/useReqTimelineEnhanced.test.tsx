@@ -17,7 +17,7 @@
  */
 
 import { describe, it, expect, afterEach } from "vitest";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { EventStore } from "applesauce-core";
 import { EventStoreProvider } from "applesauce-react/providers";
 import type { PropsWithChildren } from "react";
@@ -25,6 +25,7 @@ import { createElement } from "react";
 import { useReqTimelineEnhanced } from "./useReqTimelineEnhanced";
 import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 import { setBlockedRelays } from "@/services/blocked-relays";
+import pool from "@/services/relay-pool";
 import { getEventValidity } from "@/lib/event-validity";
 import {
   finalizeEvent,
@@ -40,10 +41,28 @@ async function relay(...args: Parameters<typeof startMockRelay>) {
   return r;
 }
 
-afterEach(async () => {
+/**
+ * The hook talks to the SINGLETON pool, which outlives every test in this
+ * file. A mock relay that is merely shut down stays in it as a failed relay:
+ * `ready` false, with applesauce's reconnect backoff (1s and up) running. The
+ * OS is free to hand a later mock relay the same port — measured on Linux,
+ * 0.8% of runs of a file this size — and that relay then inherits the dead
+ * one's backoff, so its first REQ leaves a second or more late and whichever
+ * `waitFor` was watching for the answer times out. That is the one-in-many CI
+ * failure of "lets the genuine event replace a forged copy".
+ *
+ * So each test leaves nothing behind: unmount first (RTL's own cleanup runs
+ * after this hook, which would be too late), then drop every relay from the
+ * pool, then stop the servers.
+ */
+async function teardown() {
+  cleanup();
+  pool.close();
   await Promise.all(relays.splice(0).map((r) => r.close()));
   setBlockedRelays([], null);
-});
+}
+
+afterEach(teardown);
 
 function wrapper(eventStore: EventStore) {
   return ({ children }: PropsWithChildren) =>
@@ -257,5 +276,36 @@ describe("useReqTimelineEnhanced event validation", () => {
     await waitFor(() =>
       expect(result.current.events.map((e) => e.content)).toEqual(["genuine"]),
     );
+  });
+});
+
+describe("test isolation from the shared relay pool", () => {
+  it("leaves no relay behind for the next test to inherit", async () => {
+    const first = await relay({ kind: "normal" });
+    const port = Number(new URL(first.url).port);
+
+    const mounted = renderHook(
+      () => useReqTimelineEnhanced("isolation-1", { kinds: [1] }, [first.url]),
+      { wrapper: wrapper(new EventStore()) },
+    );
+    await waitFor(() => expect(first.reqCount()).toBe(1));
+    mounted.unmount();
+
+    await teardown();
+
+    // The mechanism, not a timing: a relay still in the pool here is one in
+    // backoff, and whoever gets its port next waits that backoff out.
+    expect(
+      [...pool.relays.keys()].filter((url) => new URL(url).port === `${port}`),
+    ).toEqual([]);
+
+    // And the consequence: a new relay on the very same port is asked at once.
+    const second = await relay({ kind: "normal" }, { port });
+    const { result } = renderHook(
+      () => useReqTimelineEnhanced("isolation-2", { kinds: [1] }, [second.url]),
+      { wrapper: wrapper(new EventStore()) },
+    );
+    await waitFor(() => expect(result.current.eoseReceived).toBe(true));
+    expect(second.reqCount()).toBe(1);
   });
 });

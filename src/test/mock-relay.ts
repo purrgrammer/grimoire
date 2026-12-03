@@ -155,11 +155,16 @@ export interface MockRelay {
 /** Start a mock relay on an ephemeral port. Always `await relay.close()`. */
 export async function startMockRelay(
   behaviour: MockRelayBehaviour,
+  /**
+   * `port`: listen on a specific port instead of a free one. Only for tests
+   * about a relay coming back at a URL a pool has already seen.
+   */
+  options: { port?: number } = {},
 ): Promise<MockRelay> {
   let refusing = false;
   let connections = 0;
   const server = new WebSocketServer({
-    port: 0,
+    port: options.port ?? 0,
     verifyClient: () => !refusing,
   });
   /** Sockets `blackhole()` has cut off: still open, never served again. */

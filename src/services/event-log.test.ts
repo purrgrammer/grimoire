@@ -44,8 +44,12 @@ function closes(r: MockRelay) {
 
 beforeEach(() => eventLog.clear());
 
+// The singleton pool outlives each test. A mock relay left in it after its
+// server stops is a failed relay in reconnect backoff, and a later mock relay
+// given the same port by the OS inherits that backoff — so drop them all.
 afterEach(async () => {
   for (const s of subs.splice(0)) s.unsubscribe();
+  pool.close();
   await Promise.all(relays.splice(0).map((r) => r.close()));
 });
 
@@ -178,5 +182,35 @@ describe("event log REQ/CLOSE entries", () => {
     expect((reqTraffic[0] as CloseLogEntry).filters).toEqual([
       { kinds: [1], limit: 400 },
     ]);
+  });
+
+  it("logs a relay that comes back at a URL the pool had dropped", async () => {
+    // Blocking or pruning a relay removes it from the pool; using it again
+    // creates a new Relay object at the same URL.
+    const first = await relay({ kind: "normal" });
+    const port = Number(new URL(first.url).port);
+    const sub = pool
+      .subscription([first.url], [{ kinds: [1] }], {
+        eventStore: new EventStore(),
+      })
+      .subscribe();
+    await vi.waitFor(() => expect(reqs(first)).toHaveLength(1));
+    sub.unsubscribe();
+
+    pool.close();
+    await first.close();
+    eventLog.clear();
+
+    const second = await relay({ kind: "normal" }, { port });
+    subs.push(
+      pool
+        .subscription([second.url], [{ kinds: [7] }], {
+          eventStore: new EventStore(),
+        })
+        .subscribe(),
+    );
+
+    await vi.waitFor(() => expect(reqs(second)).toHaveLength(1));
+    expect(reqs(second)[0].filters).toEqual([{ kinds: [7] }]);
   });
 });

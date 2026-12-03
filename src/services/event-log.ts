@@ -278,6 +278,18 @@ class EventLogService {
       pool.add$.subscribe((relay) => this.monitorRelay(relay)),
     );
 
+    // ...and stop watching one the pool has dropped. A relay removed from the
+    // pool (blocked, pruned) and later used again is a NEW Relay object at the
+    // same URL; while the old one's subscriptions were still registered under
+    // that URL, `monitorRelay` took the new one for already-monitored and
+    // nothing it did was ever logged.
+    this.subscriptions.push(
+      pool.remove$.subscribe((relay) => {
+        this.relaySubscriptions.get(relay.url)?.unsubscribe();
+        this.relaySubscriptions.delete(relay.url);
+      }),
+    );
+
     // Poll for new relays (infrequent — new relays don't appear often)
     this.pollingIntervalId = setInterval(() => {
       pool.relays.forEach((relay) => {
