@@ -274,6 +274,58 @@ describe("the materialized fold", () => {
     expect(second!.channels.map((ch) => ch.name)).toEqual(["general"]);
   });
 
+  it("is written once per fold, not once per resolve", async () => {
+    // A channel resolve folds on every timeline read (#301). The memo hands back
+    // the same fold for the same editions, and re-writing it was a Dexie put on
+    // every one of those reads.
+    const c = community();
+    const general = { name: "general", private: false };
+    const channelEid = random32();
+    await writeOpened(
+      c.idHex,
+      [edition({ vsk: "2", entityId: channelEid, content: general })],
+      "control",
+      { refounded: false },
+    );
+    let writes = 0;
+    const count = () => void writes++;
+    db.concordKv.hook("creating", count);
+    db.concordKv.hook("updating", count);
+    try {
+      // The first fold raises the head floor, which the memo keys on, so the
+      // second is a new object too. From there the answer is stable.
+      await foldStoredControl(c);
+      await foldStoredControl(c);
+      await new Promise((r) => setTimeout(r, 0));
+      const warm = writes;
+      for (let i = 0; i < 5; i++) await foldStoredControl(c);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(writes).toBe(warm);
+
+      // A new edition is a new fold, and that one is written.
+      await writeOpened(
+        c.idHex,
+        [
+          edition({
+            vsk: "2",
+            entityId: channelEid,
+            content: { name: "lobby", private: false },
+            version: 2n,
+            prevHash: hashOf(channelEid, 1n, general),
+          }),
+        ],
+        "control",
+        { refounded: false },
+      );
+      await foldStoredControl(c);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(writes).toBeGreaterThan(warm);
+    } finally {
+      db.concordKv.hook("creating").unsubscribe(count);
+      db.concordKv.hook("updating").unsubscribe(count);
+    }
+  });
+
   it("is not served across a Refounding", async () => {
     // A rotation replaces the authoritative edition set, so a fold from the
     // superseded founding must never answer for the new epoch.

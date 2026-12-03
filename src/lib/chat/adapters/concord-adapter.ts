@@ -183,6 +183,22 @@ export class ConcordAdapter extends ChatProtocolAdapter {
   private windows = new Map<string, number>();
 
   /**
+   * The timeline read running per conversation (and options), and the one
+   * queued behind it.
+   *
+   * A backfill repaints on every relay's page while doorbells ring, so three
+   * reads of one channel overlapping was routine (#301), each paying for the
+   * whole read. A caller arriving while one runs cannot simply share it: that
+   * read may have started before the write the caller is repainting for. So it
+   * waits for exactly ONE more read, started once the running one finishes, and
+   * every caller arriving in the meantime shares that one.
+   */
+  private reads = new Map<
+    string,
+    { current: Promise<Message[]>; trailing?: Promise<Message[]> }
+  >();
+
+  /**
    * Background publishes this adapter has started and not yet finished.
    *
    * `sendMessage` resolves at enqueue, so its relay work outlives the call. The
@@ -1098,7 +1114,41 @@ export class ConcordAdapter extends ChatProtocolAdapter {
    * be buried where nobody would ever find it, and the one thing it needs is to
    * be found.
    */
-  private async readMerged(
+  private readMerged(
+    identifier: ConcordIdentifier,
+    options?: LoadMessagesOptions,
+  ): Promise<Message[]> {
+    const key = `${conversationIdOf(identifier)}|${options?.limit ?? ""}|${
+      options?.before ?? ""
+    }`;
+    const slot = this.reads.get(key);
+    if (!slot) return this.startRead(key, identifier, options);
+    slot.trailing ??= slot.current
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .then(() => this.startRead(key, identifier, options));
+    return slot.trailing;
+  }
+
+  /** One read, registered as the running one until it settles. */
+  private startRead(
+    key: string,
+    identifier: ConcordIdentifier,
+    options?: LoadMessagesOptions,
+  ): Promise<Message[]> {
+    const current: Promise<Message[]> = this.readMergedNow(
+      identifier,
+      options,
+    ).finally(() => {
+      if (this.reads.get(key)?.current === current) this.reads.delete(key);
+    });
+    this.reads.set(key, { current });
+    return current;
+  }
+
+  private async readMergedNow(
     identifier: ConcordIdentifier,
     options?: LoadMessagesOptions,
   ): Promise<Message[]> {
