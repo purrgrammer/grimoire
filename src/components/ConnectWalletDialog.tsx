@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { Loader2, Wallet, AlertCircle, AlertTriangle } from "lucide-react";
 import {
@@ -29,14 +29,17 @@ export default function ConnectWalletDialog({
   const [error, setError] = useState<string | null>(null);
   const { setNWCConnection, updateNWCBalance, updateNWCInfo } = useGrimoire();
 
-  // Reset state when dialog closes
-  useEffect(() => {
+  // Reset state when the dialog closes (adjusted during render, on the
+  // transition only)
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
     if (!open) {
       setConnectionString("");
       setLoading(false);
       setError(null);
     }
-  }, [open]);
+  }
 
   async function handleConnect() {
     if (!connectionString.trim()) {

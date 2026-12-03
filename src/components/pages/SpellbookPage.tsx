@@ -29,12 +29,13 @@ export default function SpellbookPage() {
   const [resolvedPubkey, setResolvedPubkey] = useState<string | null>(null);
   const [resolutionError, setResolutionError] = useState<string | null>(null);
   const [isResolving, setIsResolving] = useState(false);
-  const [hasLoadedSpellbook, setHasLoadedSpellbook] = useState(false);
-
-  // Reset loading state when params change
-  useEffect(() => {
-    setHasLoadedSpellbook(false);
-  }, [actor, identifier]);
+  // Which spellbook (actor/identifier) has been loaded into the temporary
+  // session. Keyed on the params rather than reset by an effect, so the first
+  // render after a param change is already "not loaded" instead of briefly
+  // claiming the previous spellbook as this one.
+  const paramsKey = `${actor ?? ""}/${identifier ?? ""}`;
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const hasLoadedSpellbook = loadedKey === paramsKey;
 
   const isPreviewPath = location.pathname.startsWith("/preview/");
   // Determine if we should show the preview banner
@@ -128,16 +129,21 @@ export default function SpellbookPage() {
           switchToTemporary(parsedSpellbook);
         }
 
-        setHasLoadedSpellbook(true); // Mark as loaded, regardless of preview or direct load
+        // Mark as loaded, regardless of preview or direct load. Synchronous on
+        // purpose: it records that the one-shot switchToTemporary dispatch
+        // above (a global store write, not local state) has run.
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- records a one-shot global-store dispatch made in this effect
+        setLoadedKey(paramsKey);
       } catch (e) {
         console.error("Failed to parse spellbook:", e);
         toast.error("Failed to load spellbook");
-        setHasLoadedSpellbook(true); // Ensure we don't re-attempt on error
+        setLoadedKey(paramsKey); // Ensure we don't re-attempt on error
       }
     }
   }, [
     spellbookEvent,
     hasLoadedSpellbook,
+    paramsKey,
     switchToTemporary,
     applyTemporaryToPersistent,
     location.pathname,

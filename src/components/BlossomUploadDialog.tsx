@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import {
   Upload,
@@ -40,6 +40,8 @@ import type { Subscription } from "rxjs";
  * when the user doesn't have their own server list configured
  */
 const FALLBACK_SERVERS = ["https://blossom.band/"];
+
+const NO_SERVERS: string[] = [];
 
 interface BlossomUploadDialogProps {
   /** Whether the dialog is open */
@@ -90,12 +92,52 @@ export function BlossomUploadDialog({
   const activeAccount = use$(accountManager.active$);
   const pubkey = activeAccount?.pubkey;
 
-  const [servers, setServers] = useState<string[]>([]);
-  const [selectedServers, setSelectedServers] = useState<Set<string>>(
-    new Set(),
+  // The user's server list (kind 10063), straight from the store; the loader
+  // below only fetches it.
+  const serverListEvent = use$(
+    () =>
+      open && pubkey
+        ? eventStore.replaceable(USER_SERVER_LIST_KIND, pubkey, "")
+        : undefined,
+    [open, pubkey, eventStore],
   );
-  const [loadingServers, setLoadingServers] = useState(true);
-  const [usingFallback, setUsingFallback] = useState(false);
+  const userServers = useMemo(
+    () => (serverListEvent ? getServersFromEvent(serverListEvent) : []),
+    [serverListEvent],
+  );
+  // Per open, per pubkey: did the loader answer, did the 3s deadline pass?
+  const [loaderSettledFor, setLoaderSettledFor] = useState<string | null>(null);
+  const [deadlinePassedFor, setDeadlinePassedFor] = useState<string | null>(
+    null,
+  );
+  const usingFallback =
+    !!pubkey && userServers.length === 0 && deadlinePassedFor === pubkey;
+  const servers =
+    userServers.length > 0
+      ? userServers
+      : usingFallback
+        ? FALLBACK_SERVERS
+        : NO_SERVERS;
+  const loadingServers =
+    open &&
+    !!pubkey &&
+    userServers.length === 0 &&
+    loaderSettledFor !== pubkey &&
+    deadlinePassedFor !== pubkey;
+
+  // null = the default: every user server, or the first public fallback.
+  // An explicit selection is intersected with the servers on offer, so a
+  // fallback picked before the user's list arrived is never uploaded to
+  // invisibly.
+  const [selection, setSelection] = useState<Set<string> | null>(null);
+  const selectedServers = useMemo(
+    () =>
+      selection
+        ? new Set(servers.filter((server) => selection.has(server)))
+        : new Set(usingFallback ? [FALLBACK_SERVERS[0]] : servers),
+    [selection, servers, usingFallback],
+  );
+
   const [uploading, setUploading] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -106,111 +148,57 @@ export function BlossomUploadDialog({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
 
-  // Reset state when dialog opens
-  useEffect(() => {
+  // Reset state when the dialog opens (adjusted during render, on the
+  // transition only). The preview URL is not created here: the effect below
+  // owns its lifecycle. This used to create one here as well, which was never
+  // revoked and, for video, was immediately replaced by null.
+  const [resetFor, setResetFor] = useState<{
+    open: boolean;
+    initialFiles?: File[];
+  } | null>(null);
+  if (
+    !resetFor ||
+    resetFor.open !== open ||
+    resetFor.initialFiles !== initialFiles
+  ) {
+    setResetFor({ open, initialFiles });
     if (open) {
-      // If initial files provided, set the first one
-      if (initialFiles && initialFiles.length > 0) {
-        const file = initialFiles[0];
-        setSelectedFile(file);
-
-        // Create preview URL for images/video
-        if (file.type.startsWith("image/") || file.type.startsWith("video/")) {
-          const url = URL.createObjectURL(file);
-          setPreviewUrl(url);
-        } else {
-          setPreviewUrl(null);
-        }
-      } else {
-        setSelectedFile(null);
-        setPreviewUrl(null);
-      }
-
+      setSelectedFile(initialFiles?.[0] ?? null);
       setUploadResults([]);
       setUploadErrors([]);
       setUploading(false);
-      setUsingFallback(false);
+      setSelection(null);
+      setLoaderSettledFor(null);
+      setDeadlinePassedFor(null);
     }
-  }, [open, initialFiles]);
+  }
 
-  // Helper to set fallback servers
-  const applyFallbackServers = useCallback(() => {
-    setServers(FALLBACK_SERVERS);
-    setSelectedServers(new Set([FALLBACK_SERVERS[0]])); // Select first by default
-    setUsingFallback(true);
-    setLoadingServers(false);
-  }, []);
-
-  // Fetch servers when dialog opens
+  // Fetch the server list while the dialog is open; fall back to public
+  // servers if none has turned up after 3s.
   useEffect(() => {
-    if (!open) {
-      setLoadingServers(false);
-      return;
-    }
+    if (!open || !pubkey) return;
 
-    // If no pubkey (not logged in), can't upload - auth required
-    if (!pubkey) {
-      setLoadingServers(false);
-      return;
-    }
-
-    setLoadingServers(true);
-    setUsingFallback(false);
-    let subscription: Subscription | null = null;
-    let foundUserServers = false;
-
-    // Check existing event first
-    const event = eventStore.getReplaceable(USER_SERVER_LIST_KIND, pubkey, "");
-    if (event) {
-      const s = getServersFromEvent(event);
-      if (s.length > 0) {
-        setServers(s);
-        setSelectedServers(new Set(s)); // Select all by default
-        setLoadingServers(false);
-        foundUserServers = true;
-      }
-    }
-
-    // Also fetch from network
-    subscription = addressLoader({
+    const subscription: Subscription = addressLoader({
       kind: USER_SERVER_LIST_KIND,
       pubkey,
       identifier: "",
     }).subscribe({
-      next: () => {
-        const e = eventStore.getReplaceable(USER_SERVER_LIST_KIND, pubkey, "");
-        if (e) {
-          const s = getServersFromEvent(e);
-          if (s.length > 0) {
-            setServers(s);
-            setSelectedServers((prev) => (prev.size === 0 ? new Set(s) : prev));
-            setUsingFallback(false);
-            foundUserServers = true;
-          }
-        }
-        setLoadingServers(false);
-      },
-      error: () => setLoadingServers(false),
+      next: () => setLoaderSettledFor(pubkey),
+      error: () => setLoaderSettledFor(pubkey),
     });
-
-    // After timeout, use fallbacks if no user servers found
-    const timeout = setTimeout(() => {
-      setLoadingServers(false);
-      if (!foundUserServers) {
-        applyFallbackServers();
-      }
-    }, 3000);
+    const timeout = setTimeout(() => setDeadlinePassedFor(pubkey), 3000);
 
     return () => {
-      subscription?.unsubscribe();
+      subscription.unsubscribe();
       clearTimeout(timeout);
     };
-  }, [open, pubkey, eventStore, applyFallbackServers]);
+  }, [open, pubkey]);
 
   // Create preview URL for selected file
   useEffect(() => {
     if (selectedFile && selectedFile.type.startsWith("image/")) {
       const url = URL.createObjectURL(selectedFile);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the object URL is an external resource created and revoked in this effect's lifecycle
       setPreviewUrl(url);
       return () => URL.revokeObjectURL(url);
     } else {
@@ -246,23 +234,24 @@ export function BlossomUploadDialog({
     e.stopPropagation();
   }, []);
 
-  const toggleServer = useCallback((server: string) => {
-    setSelectedServers((prev) => {
-      const newSet = new Set(prev);
+  const toggleServer = useCallback(
+    (server: string) => {
+      const newSet = new Set(selectedServers);
       if (newSet.has(server)) {
         newSet.delete(server);
       } else {
         newSet.add(server);
       }
-      return newSet;
-    });
-  }, []);
+      setSelection(newSet);
+    },
+    [selectedServers],
+  );
 
   const selectAll = useCallback(
-    () => setSelectedServers(new Set(servers)),
+    () => setSelection(new Set(servers)),
     [servers],
   );
-  const selectNone = useCallback(() => setSelectedServers(new Set()), []);
+  const selectNone = useCallback(() => setSelection(new Set()), []);
 
   const handleUpload = async () => {
     if (!selectedFile) {

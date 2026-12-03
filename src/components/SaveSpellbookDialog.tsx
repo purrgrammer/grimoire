@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -56,21 +56,24 @@ export function SaveSpellbookDialog({
   const [isPublishing, setIsPublishing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Update form when dialog opens with existing spellbook data
-  useEffect(() => {
-    if (open && existingSpellbook) {
-      setTitle(existingSpellbook.title);
-      setDescription(existingSpellbook.description || "");
+  // Reset the form when the dialog opens (or is pointed at another
+  // spellbook). Done during render on that transition only: it used to be an
+  // effect that also depended on `state.workspaces`, so any workspace change
+  // while the dialog was open wiped what the user had typed.
+  const [formFor, setFormFor] = useState({ open, existingSpellbook });
+  if (
+    formFor.open !== open ||
+    formFor.existingSpellbook !== existingSpellbook
+  ) {
+    setFormFor({ open, existingSpellbook });
+    if (open) {
+      setTitle(existingSpellbook?.title ?? "");
+      setDescription(existingSpellbook?.description || "");
       setSelectedWorkspaces(
-        existingSpellbook.workspaceIds || Object.keys(state.workspaces),
+        existingSpellbook?.workspaceIds || Object.keys(state.workspaces),
       );
-    } else if (open && !existingSpellbook) {
-      // Reset form for new spellbook
-      setTitle("");
-      setDescription("");
-      setSelectedWorkspaces(Object.keys(state.workspaces));
     }
-  }, [open, existingSpellbook, state.workspaces]);
+  }
 
   const handleSave = async (shouldPublish: boolean) => {
     if (!title.trim()) {

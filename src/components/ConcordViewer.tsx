@@ -379,15 +379,22 @@ export function ConcordViewer({
    * re-admission is stale rather than current. Undefined means "we do not
    * know", and the check then declines to act at all.
    */
-  const [joinedAtMs, setJoinedAtMs] = useState<number>();
+  // Stored against the member and community it was read for: switching
+  // community (or account) must read "unknown" until the new answer lands,
+  // never the previous community's join time.
+  const joinedKey =
+    account?.pubkey && communityIdHex
+      ? `${account.pubkey}:${communityIdHex}`
+      : null;
+  const [joinedAt, setJoinedAt] = useState<{ key: string; ms?: number }>();
+  const joinedAtMs =
+    joinedKey && joinedAt?.key === joinedKey ? joinedAt.ms : undefined;
   useEffect(() => {
-    if (!account?.pubkey || !communityIdHex) {
-      setJoinedAtMs(undefined);
-      return;
-    }
+    if (!account?.pubkey || !communityIdHex) return;
+    const key = `${account.pubkey}:${communityIdHex}`;
     let cancelled = false;
     void readJoinedAtMs(account.pubkey, communityIdHex).then((ms) => {
-      if (!cancelled) setJoinedAtMs(ms);
+      if (!cancelled) setJoinedAt({ key, ms });
     });
     return () => {
       cancelled = true;
