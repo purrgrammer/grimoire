@@ -17,6 +17,7 @@ import { grimoireStateAtom } from "@/core/state";
 import { focusedWindowIdAtom } from "@/core/window-focus";
 import { commandLauncherEditModeAtom } from "@/core/command-launcher-state";
 import { CURRENT_VERSION } from "@/lib/migrations";
+import { makeBinarySplit } from "@/lib/layout-tree";
 import type { GrimoireState, WindowInstance } from "@/types/app";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
 import {
@@ -395,13 +396,11 @@ describe("useKeyboardShortcuts", () => {
       for (const id of ["left", "right"]) {
         expect(closeButton(id).getAttribute("aria-label")).toBe("Close window");
       }
+    });
+  });
+
   describe("moving and resizing the focused window", () => {
-    const ROW = {
-      direction: "row" as const,
-      first: "left",
-      second: "right",
-      splitPercentage: 50,
-    };
+    const ROW = makeBinarySplit("row", "left", "right", 50);
     const layoutNow = () =>
       store.get(grimoireStateAtom).workspaces["ws-1"].layout;
     const withLayout = () => {
@@ -420,7 +419,7 @@ describe("useKeyboardShortcuts", () => {
 
       expect(press("ArrowRight", ALT)).toBe(false);
 
-      expect(layoutNow()).toEqual({ ...ROW, first: "right", second: "left" });
+      expect(layoutNow()).toEqual(makeBinarySplit("row", "right", "left", 50));
       expect(store.get(focusedWindowIdAtom)).toBe("left");
     });
 
@@ -438,12 +437,12 @@ describe("useKeyboardShortcuts", () => {
       mount();
       fireEvent.pointerDown(screen.getByText("body of left"));
       press("ArrowRight", SHIFT_ALT);
-      expect(layoutNow()).toEqual({ ...ROW, splitPercentage: 55 });
+      expect(layoutNow()).toEqual(makeBinarySplit("row", "left", "right", 55));
 
       fireEvent.pointerDown(screen.getByText("body of right"));
       press("ArrowLeft", SHIFT_ALT);
       press("ArrowLeft", SHIFT_ALT);
-      expect(layoutNow()).toEqual({ ...ROW, splitPercentage: 45 });
+      expect(layoutNow()).toEqual(makeBinarySplit("row", "left", "right", 45));
     });
 
     it("does not resize on an axis the window has no divider on", () => {

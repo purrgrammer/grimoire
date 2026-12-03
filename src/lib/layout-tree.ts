@@ -97,6 +97,9 @@ export function splitShares(split: LayoutSplit): number[] {
   }
   const sum = given.reduce((a, b) => a + b, 0);
   if (sum <= 0) return Array<number>(n).fill(100 / n);
+  // Already shares: hand them back exactly, so arithmetic on them (a keyboard
+  // resize, the wire round trip) does not pick up float noise from `/ sum`.
+  if (Math.abs(sum - 100) < 1e-9) return [...given];
   return given.map((p) => (p / sum) * 100);
 }
 
