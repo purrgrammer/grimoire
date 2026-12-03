@@ -211,7 +211,7 @@ describe("half-open sockets (#28)", () => {
     const { ids, settled } = subscribe(pool, r.url);
     await until(() => ids.length === 1 && settled());
 
-    r.push(fakeEvent({ id: "03", created_at: stored.created_at + 30 }));
+    r.push(signedEvent({ content: "03", created_at: stored.created_at + 30 }));
     r.blackhole();
     wake$.next("clock-jump");
 
