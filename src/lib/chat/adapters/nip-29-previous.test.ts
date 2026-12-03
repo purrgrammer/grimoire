@@ -99,13 +99,30 @@ async function start(
   return relay;
 }
 
-/** Open the pane and wait for its first batch, as ChatViewer does. */
+/**
+ * Resolves once the relay has finished its stored batch.
+ *
+ * Not on the first emission: messages stream before EOSE (#277), and the
+ * `#h` timeline is not relay-scoped, so a pane can emit from what ANOTHER
+ * relay already put in the store before its own relay has sent anything. A
+ * send made then has seen nothing from this relay and references nothing.
+ */
+function loaded(adapter: Nip29Adapter, conversation: Conversation) {
+  return new Promise<void>((resolve) => {
+    adapter
+      .loadMessages(conversation, {
+        onStatus: (state) => {
+          if (state.status !== "loading") resolve();
+        },
+      })
+      .subscribe();
+  });
+}
+
 async function open(conversation: Conversation): Promise<Nip29Adapter> {
   const adapter = new Nip29Adapter();
   adapters.push(adapter);
-  await new Promise<void>((resolve) => {
-    adapter.loadMessages(conversation).subscribe(() => resolve());
-  });
+  await loaded(adapter, conversation);
   return adapter;
 }
 
