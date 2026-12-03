@@ -23,6 +23,7 @@ import eventStore from "@/services/event-store";
 import { addressLoader } from "@/services/loaders";
 import { useNip29Unread } from "./useNip29Unread";
 import type { GroupUnread } from "@/lib/nip29/unread";
+import { lastGroupMessage } from "@/lib/nip29/message-window";
 import {
   extractGroupEntries,
   sortGroupsByRecency,
@@ -85,7 +86,9 @@ export function useNip29Groups(enabled = true): {
     () =>
       sortGroupsByRecency(
         entries.map((entry) => {
-          const last = windows.get(`${entry.relayUrl}'${entry.groupId}`)?.[0];
+          const last = lastGroupMessage(
+            windows.get(`${entry.relayUrl}'${entry.groupId}`),
+          );
           return {
             groupId: entry.groupId,
             relayUrl: entry.relayUrl,
