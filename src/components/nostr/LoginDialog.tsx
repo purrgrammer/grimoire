@@ -173,6 +173,7 @@ export default function LoginDialog({ open, onOpenChange }: LoginDialogProps) {
         } catch (err) {
           throw new Error(
             `Invalid bech32 identifier: ${err instanceof Error ? err.message : "unknown error"}`,
+            { cause: err },
           );
         }
       }
@@ -225,6 +226,7 @@ export default function LoginDialog({ open, onOpenChange }: LoginDialogProps) {
         } catch (err) {
           throw new Error(
             `Invalid nsec: ${err instanceof Error ? err.message : "unknown error"}`,
+            { cause: err },
           );
         }
       }

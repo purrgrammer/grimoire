@@ -44,6 +44,7 @@ export function decodeNostr(bech32: string): DecodedData {
   } catch (error) {
     throw new Error(
       `Failed to decode: ${error instanceof Error ? error.message : "unknown error"}`,
+      { cause: error },
     );
   }
 }

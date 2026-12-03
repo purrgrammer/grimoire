@@ -683,7 +683,9 @@ export default function WalletViewer() {
         return invoiceData.pr; // The BOLT11 invoice
       } catch (fetchError) {
         if (fetchError instanceof Error && fetchError.name === "AbortError") {
-          throw new Error("Request timeout (5 seconds)");
+          throw new Error("Request timeout (5 seconds)", {
+            cause: fetchError,
+          });
         }
         throw fetchError;
       }

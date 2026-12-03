@@ -201,6 +201,30 @@ describe("Spellbook Manager", () => {
   });
 
   describe("parseSpellbook", () => {
+    it("keeps the JSON.parse failure as the cause", () => {
+      const event: SpellbookEvent = {
+        id: "evt-bad",
+        pubkey: "pub-1",
+        created_at: 123456,
+        kind: SPELLBOOK_KIND,
+        tags: [["d", "bad"]],
+        content: "{not json",
+        sig: "sig",
+      };
+
+      let thrown: unknown;
+      try {
+        parseSpellbook(event);
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toBe(
+        "Failed to parse spellbook content: Invalid JSON",
+      );
+      expect((thrown as Error).cause).toBeInstanceOf(SyntaxError);
+    });
+
     it("parses a valid spellbook event", () => {
       const content = {
         version: 1,

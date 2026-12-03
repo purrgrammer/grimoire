@@ -1,6 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import {
+  fetchInvoiceFromCallback,
   parseLnurlMetadata,
+  resolveLightningAddress,
   validateZapSupport,
   type LnUrlPayResponse,
 } from "./lnurl";
@@ -268,5 +270,58 @@ describe("parseLnurlMetadata", () => {
     const deep = "[".repeat(50_000) + "]".repeat(50_000);
     expect(() => parseLnurlMetadata(deep)).not.toThrow();
     expect(parseLnurlMetadata(deep)).toBeNull();
+  });
+});
+
+describe("lnurl fetch errors keep their cause", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function abortError(): Error {
+    const err = new Error("The operation was aborted");
+    err.name = "AbortError";
+    return err;
+  }
+
+  it("resolveLightningAddress wraps a timeout with the AbortError as cause", async () => {
+    const cause = abortError();
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(cause));
+    const thrown = await resolveLightningAddress("alice@example.invalid").then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect((thrown as Error).message).toBe(
+      "Lightning address request timed out. Please try again.",
+    );
+    expect((thrown as Error).cause).toBe(cause);
+  });
+
+  it("resolveLightningAddress wraps a non-Error rejection as cause", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue("boom"));
+    const thrown = await resolveLightningAddress("alice@example.invalid").then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect((thrown as Error).message).toBe(
+      "Failed to resolve Lightning address: boom",
+    );
+    expect((thrown as Error).cause).toBe("boom");
+  });
+
+  it("fetchInvoiceFromCallback wraps a timeout with the AbortError as cause", async () => {
+    const cause = abortError();
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(cause));
+    const thrown = await fetchInvoiceFromCallback(
+      "https://example.invalid/cb",
+      1000,
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect((thrown as Error).message).toBe(
+      "Invoice request timed out. Please try again.",
+    );
+    expect((thrown as Error).cause).toBe(cause);
   });
 });

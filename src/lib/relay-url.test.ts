@@ -234,3 +234,19 @@ describe("isValidRelayURL", () => {
     });
   });
 });
+
+describe("normalizeRelayURL error cause", () => {
+  it("keeps the underlying normalization error as the cause", () => {
+    let thrown: unknown;
+    try {
+      normalizeRelayURL("wss://[not a host");
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toMatch(
+      /^Failed to normalize relay URL "wss:\/\/\[not a host": /,
+    );
+    expect((thrown as Error).cause).toBeInstanceOf(Error);
+  });
+});

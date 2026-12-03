@@ -188,7 +188,7 @@ async function parseProfile(
         return decoded.data.pubkey;
       }
     } catch (error) {
-      throw new Error(`Invalid npub/nprofile: ${error}`);
+      throw new Error(`Invalid npub/nprofile: ${error}`, { cause: error });
     }
   }
 

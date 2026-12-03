@@ -72,8 +72,8 @@ export function parseCommandInput(input: string): ParsedCommand {
   });
 
   // Extract global flags before command parsing
-  let globalFlags: GlobalFlags = {};
-  let remainingTokens = tokens;
+  let globalFlags: GlobalFlags;
+  let remainingTokens: typeof tokens;
 
   try {
     const extracted = extractGlobalFlagsFromTokens(tokens);

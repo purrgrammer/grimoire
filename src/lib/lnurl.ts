@@ -72,11 +72,14 @@ export async function resolveLightningAddress(
       if (error.name === "AbortError") {
         throw new Error(
           "Lightning address request timed out. Please try again.",
+          { cause: error },
         );
       }
       throw error;
     }
-    throw new Error(`Failed to resolve Lightning address: ${error}`);
+    throw new Error(`Failed to resolve Lightning address: ${error}`, {
+      cause: error,
+    });
   }
 }
 
@@ -140,11 +143,15 @@ export async function fetchInvoiceFromCallback(
   } catch (error) {
     if (error instanceof Error) {
       if (error.name === "AbortError") {
-        throw new Error("Invoice request timed out. Please try again.");
+        throw new Error("Invoice request timed out. Please try again.", {
+          cause: error,
+        });
       }
       throw error;
     }
-    throw new Error(`Failed to fetch invoice from callback: ${error}`);
+    throw new Error(`Failed to fetch invoice from callback: ${error}`, {
+      cause: error,
+    });
   }
 }
 
