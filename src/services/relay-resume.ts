@@ -25,6 +25,7 @@ import type { Relay, RelayOptions, RelayPool } from "applesauce-relay";
 import {
   type Observable,
   Subject,
+  type Subscription,
   filter,
   map,
   of,
@@ -129,6 +130,8 @@ export function createRelayResume(config: RelayResumeConfig): RelayResume {
     const cleanups = new Map<Relay, () => void>();
     const probing = new Set<Relay>();
     const timers = new Set<ReturnType<typeof setTimeout>>();
+    /** The message listener of each probe still in flight, by its timer. */
+    const probes = new Map<ReturnType<typeof setTimeout>, Subscription>();
     let probeSeq = 0;
 
     const adopt = (relay: Relay) => {
@@ -176,18 +179,30 @@ export function createRelayResume(config: RelayResumeConfig): RelayResume {
       if (!state) return;
 
       const id = `ping:${Date.now().toString(36)}-${++probeSeq}`;
-      const sentAt = Date.now();
       probing.add(relay);
+
+      // ANY message proves the socket is alive — a relay may answer the
+      // probe with a NOTICE, or be too busy streaming events to get to it.
+      //
+      // Counted from here, not compared by timestamp: `lastMessageAt` is a
+      // wall-clock millisecond, and a message that arrived in the same
+      // millisecond the probe was sent — BEFORE it — read as an answer to it.
+      // The dead socket was then left alone until the next quiet check.
+      let heard = false;
+      const listening = relay.message$.subscribe(() => {
+        heard = true;
+        listening.unsubscribe();
+      });
       relay.send(["REQ", id, PROBE_FILTER]);
 
       const timeout = setTimeout(() => {
         timers.delete(timeout);
+        probes.delete(timeout);
         probing.delete(relay);
+        listening.unsubscribe();
         if (!health.has(relay)) return;
 
-        // ANY message proves the socket is alive — a relay may answer the
-        // probe with a NOTICE, or be too busy streaming events to get to it.
-        if (relay.lastMessageAt >= sentAt) {
+        if (heard) {
           state.answers = true;
           state.missed = 0;
           if (relay.connected) relay.send(["CLOSE", id]);
@@ -203,6 +218,7 @@ export function createRelayResume(config: RelayResumeConfig): RelayResume {
         sockets.abort(relay.url, "relay stopped responding");
       }, probeTimeoutMs);
       timers.add(timeout);
+      probes.set(timeout, listening);
     };
 
     for (const relay of pool.relays.values()) adopt(relay);
@@ -236,6 +252,8 @@ export function createRelayResume(config: RelayResumeConfig): RelayResume {
       clearInterval(interval);
       for (const timeout of timers) clearTimeout(timeout);
       timers.clear();
+      for (const listening of probes.values()) listening.unsubscribe();
+      probes.clear();
       woke.unsubscribe();
       added.unsubscribe();
       removed.unsubscribe();
