@@ -443,6 +443,9 @@ export async function runScroll(
 
         // Scrolls get their own pool and deliberately stay out of the shared
         // EventStore, so pass both explicitly.
+        // `store: null` does not mean unverified: `streamWithEose` checks
+        // every event's id and signature before emitting it, so a scroll is
+        // only ever handed events their claimed author signed.
         const observable = streamWithEose(relays, [reqData.filter], {
           pool: privatePool,
           store: null,
