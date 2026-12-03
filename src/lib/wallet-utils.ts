@@ -7,6 +7,7 @@
 import { NostrEvent } from "@/types/nostr";
 import { getOrComputeCachedValue } from "applesauce-core/helpers";
 import { decode as decodeBolt11 } from "light-bolt11-decoder";
+import { parseLnurlMetadata } from "./lnurl";
 
 export interface ZapRequestInfo {
   sender: string; // pubkey of the zapper
@@ -221,4 +222,47 @@ export function getInvoiceDescription(transaction: {
 
     return undefined;
   });
+}
+
+/** What to show as a transaction's description. */
+export interface TransactionDescription {
+  /** The description text, if the transaction has one. */
+  text?: string;
+  /** The LNURL identifier (lightning address) the payment names, if any. */
+  identifier?: string;
+}
+
+// Symbol for caching the display description on transaction objects
+const TransactionDescriptionSymbol = Symbol("transactionDescription");
+
+/**
+ * The description to display for a transaction: the wallet's own, else the
+ * invoice's. An LNURL-pay invoice commits to a LUD-06 metadata string, and
+ * wallets report that string verbatim as the description — so when it is one,
+ * its text and identifier are shown instead of the raw JSON.
+ * Results are cached on the transaction object using applesauce pattern
+ *
+ * @param transaction - The transaction object with description and/or invoice
+ * @returns The text to show, and the LNURL identifier when one is named
+ */
+export function getTransactionDescription(transaction: {
+  description?: string;
+  invoice?: string;
+}): TransactionDescription {
+  return getOrComputeCachedValue(
+    transaction,
+    TransactionDescriptionSymbol,
+    () => {
+      const raw = transaction.description || getInvoiceDescription(transaction);
+      if (!raw) return {};
+
+      const metadata = parseLnurlMetadata(raw);
+      if (!metadata) return { text: raw };
+
+      return {
+        text: metadata.description ?? metadata.identifier,
+        identifier: metadata.identifier,
+      };
+    },
+  );
 }
