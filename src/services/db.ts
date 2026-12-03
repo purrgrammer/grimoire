@@ -334,6 +334,23 @@ export interface ChatReadRow {
 }
 
 /**
+ * Who administers a NIP-29 group, as its relay last said (`kind:39001`).
+ *
+ * Kept because the question it answers is asked exactly when the relay cannot
+ * be: NIP-29 has clients look at the admins' `kind:10009` to find a group
+ * whose relay went away, and "the pubkeys of the admins … SHOULD be cached
+ * locally so this check can be performed even when the original relay is
+ * down".
+ */
+export interface GroupAdminsRow {
+  /** `<normalized relay>'<group id>` — a group id is only unique per relay. */
+  key: string;
+  admins: string[];
+  /** Milliseconds. */
+  updatedAt: number;
+}
+
+/**
  * A message this account has asked to send and no relay has taken yet.
  *
  * The INTENT, never a sealed wrap. A wrap is sealed under the channel's current
@@ -568,6 +585,7 @@ export class GrimoireDb extends Dexie {
   dmSeenWraps!: Table<DmSeenWrapRow>;
   dmKv!: Table<DmKvRow>;
   napplets!: Table<InstalledNapplet>;
+  groupAdmins!: Table<GroupAdminsRow>;
 
   constructor(name: string) {
     super(name);
@@ -1137,6 +1155,12 @@ export class GrimoireDb extends Dexie {
     // Version 30: Bitcoin transactions behind kind-8333 on-chain zaps
     this.version(30).stores({
       onchainTxCache: "&txid, confirmed, fetchedAt",
+    });
+
+    // Version 31: the admins of each NIP-29 group the reader has opened, so a
+    // group whose relay is down can still be looked for elsewhere.
+    this.version(31).stores({
+      groupAdmins: "&key",
     });
   }
 }

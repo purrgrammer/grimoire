@@ -54,6 +54,8 @@ import {
   parseGroupRoles,
   rolesOfAdminTag,
 } from "@/lib/nip29/roles";
+import { KIND_GROUP_LIST, moveGroupTag } from "@/lib/nip29/relocation";
+import { rememberGroupAdmins } from "@/services/nip29-admins";
 import { GROUP_FLAG_HINTS, isGroupMember } from "@/lib/nip29/flags";
 import { splitInvite } from "@/lib/nip29/invite";
 import {
@@ -299,6 +301,19 @@ export class Nip29Adapter extends ChatProtocolAdapter {
     }
 
     const participants = Array.from(participantsMap.values());
+
+    // Remembered for the day this relay does not answer: the admins' own
+    // group lists are how a moved or forked group is found (#310), and they
+    // can only be asked about if someone wrote their keys down first.
+    if (adminEvents.length > 0) {
+      void rememberGroupAdmins(
+        relayUrl,
+        groupId,
+        adminEvents.flatMap((event) =>
+          event.tags.filter((t) => t[0] === "p" && t[1]).map((t) => t[1]),
+        ),
+      ).catch(() => undefined);
+    }
 
     return {
       id: `nip-29:${relayUrl}'${groupId}`,
@@ -1177,6 +1192,39 @@ export class Nip29Adapter extends ChatProtocolAdapter {
     const event = await activeSigner.signEvent({
       kind: 10009,
       content: "",
+      tags,
+      created_at: Math.floor(Date.now() / 1000),
+    });
+    await publishEvent(event);
+  }
+
+  /**
+   * Point the reader's own group list (kind 10009) at the relay a group moved
+   * to. Only ever called from an explicit action: following a group to another
+   * relay is the reader's decision, and a fork looks the same from here.
+   */
+  async moveGroupBookmark(
+    conversation: Conversation,
+    toRelayUrl: string,
+  ): Promise<void> {
+    const account = accountManager.active$.value;
+    if (!account?.signer) throw new Error("No active signer");
+    const groupId = conversation.metadata?.groupId;
+    const relayUrl = conversation.metadata?.relayUrl;
+    if (!groupId || !relayUrl) {
+      throw new Error("Group ID and relay URL required");
+    }
+    const current = await firstValueFrom(
+      eventStore.replaceable(KIND_GROUP_LIST, account.pubkey, ""),
+      { defaultValue: undefined },
+    );
+    const tags = current
+      ? moveGroupTag(current.tags, groupId, relayUrl, toRelayUrl)
+      : undefined;
+    if (!tags) throw new Error("Group is not in your list on this relay");
+    const event = await account.signer.signEvent({
+      kind: KIND_GROUP_LIST,
+      content: current?.content ?? "",
       tags,
       created_at: Math.floor(Date.now() / 1000),
     });
