@@ -37,6 +37,7 @@ import {
   type CommunityListEntry,
 } from "@/lib/concord/community-list";
 import { heldControlPlanes } from "@/lib/concord/control-address";
+import { resetHeldBudget } from "@/lib/concord/chat";
 import { clearGroupKeyMemo } from "@/lib/concord/derive";
 import { clearVoicePresence } from "@/services/concord-presence";
 import { resetAnnouncedMemory } from "@/lib/concord/notify";
@@ -670,6 +671,8 @@ export async function clearCommunities(pubkey: string): Promise<void> {
   clearVoicePresence();
   resetPlaneSweepMemory();
   resetDissolutionMemory();
+  // The Community held budget records what this reader's folds held.
+  resetHeldBudget();
   clearDecryptMemo();
   // The record of which folds `concordKv` holds — emptied above, so a fold the
   // next session produces must be written again rather than skipped.

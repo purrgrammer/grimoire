@@ -20,6 +20,7 @@ import db from "@/services/db";
 import {
   clearCommunityRumors,
   noteControlSnapshot,
+  observedAuthors,
   pruneControlSnapshots,
   queryChannelRumors,
   queryPlane,
@@ -423,5 +424,42 @@ describe("the materialized fold", () => {
       value: older,
     });
     expect(await readFoldedControl(COMMUNITY, 0n)).toBeUndefined();
+  });
+});
+
+describe("observedAuthors and held posts (CORD-03 §1)", () => {
+  it("takes no post a Channel's ledger holds as a sign of presence, at the read address too", async () => {
+    const community = "44".repeat(32);
+    const channel = "55".repeat(32);
+    const held = "66".repeat(32);
+    const stands = "77".repeat(32);
+    await db.concordRumors.bulkPut([
+      {
+        id: "a".repeat(64),
+        communityId: community,
+        kind: 9,
+        channel,
+        created_at: 1_000,
+        pubkey: held,
+        content: "",
+        tags: [],
+      },
+      {
+        id: "b".repeat(64),
+        communityId: community,
+        kind: 9,
+        channel,
+        created_at: 1_000,
+        pubkey: stands,
+        content: "",
+        tags: [],
+      },
+    ]);
+    const seen = await observedAuthors(
+      community,
+      new Map([[channel, (row: { pubkey: string }) => row.pubkey === stands]]),
+    );
+    expect(seen.has(stands)).toBe(true);
+    expect(seen.has(held)).toBe(false);
   });
 });

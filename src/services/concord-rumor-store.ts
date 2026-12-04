@@ -512,6 +512,13 @@ export async function channelAuthors(
  */
 export async function observedAuthors(
   communityId: string,
+  /**
+   * Each restricted Channel's Writers ledger verdict on a row (CORD-03 §1),
+   * keyed by lowercase channel id: a post it holds is "never … taken as a
+   * sign of membership", at either address. A Channel absent here counts its
+   * read-address rows and never its writer-address ones.
+   */
+  stands?: ReadonlyMap<string, (row: ConcordRumorRow) => boolean>,
 ): Promise<Map<string, number>> {
   const seen = new Map<string, number>();
   if (!communityId) return seen;
@@ -533,7 +540,8 @@ export async function observedAuthors(
       .each((row) => {
         // A post at a writer address is no sign of presence (CORD-03 §1
         // "Departures"): one who left still holds a key to post there.
-        if (atWriterAddress(row)) return;
+        const judge = row.channel ? stands?.get(row.channel) : undefined;
+        if (judge ? !judge(row) : atWriterAddress(row)) return;
         const ms = safeMs(row.created_at, row.tags);
         if (ms > (seen.get(row.pubkey) ?? 0)) seen.set(row.pubkey, ms);
       });

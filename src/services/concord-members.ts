@@ -41,6 +41,7 @@ import {
 } from "@/lib/concord/writers";
 import type { Community } from "@/lib/concord/types";
 import { dissolvedAt } from "@/services/concord-dissolution";
+import { rowJudgesOf } from "@/services/concord-writer-judge";
 import { observedAuthors, queryPlane } from "@/services/concord-rumor-store";
 
 export interface Roster {
@@ -150,11 +151,16 @@ export async function readStoredRoster(
   community: Community,
   folded: FoldedControl,
 ): Promise<Roster> {
-  const [opened, observed, dissolvedAtMs] = await Promise.all([
+  const [opened, dissolvedAtMs] = await Promise.all([
     queryPlane(community.idHex, "guestbook"),
-    observedAuthors(community.idHex),
     dissolvedAt(community.idHex),
   ]);
+  // A post a restricted Channel's ledger holds is no sign of presence
+  // (CORD-03 §1 "Held posts"), at the read address as at a writer one.
+  const observed = await observedAuthors(
+    community.idHex,
+    rowJudgesOf(community, folded, opened),
+  );
 
   const coalesced = coalesceGuestbook(
     opened,

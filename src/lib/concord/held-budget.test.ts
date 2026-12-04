@@ -7,7 +7,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
-  _resetHeldBudgetForTests,
+  resetHeldBudget,
   communityHeldKeep,
   estimatedWrapBytes,
   foldTimeline,
@@ -17,7 +17,7 @@ import {
   type OpenedChat,
 } from "./chat";
 
-beforeEach(() => _resetHeldBudgetForTests());
+beforeEach(() => resetHeldBudget());
 
 const MiB = 1024 * 1024;
 
@@ -154,5 +154,49 @@ describe("folds that review nothing (review of the first cut)", () => {
     // and it must not erase what the manager's folds hold.
     for (const ch of channels) heldIn(ch, false);
     expect(heldIn("c1", true)).toBe(before);
+  });
+});
+
+describe("the budget belongs to its reader (review of #489)", () => {
+  it("doesn't judge one account's Channel by what another account's folds held", () => {
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const community = "33".repeat(32);
+    const body = "z".repeat(45_000);
+    const posts = (channel: string): OpenedChat[] =>
+      Array.from({ length: 90 }, (_, i) => ({
+        rumorId: `${channel}-${i.toString().padStart(3, "0")}`,
+        author: (i % 2 ? "a" : "b").repeat(64),
+        kind: 9,
+        content: body,
+        tags: [],
+        ms: (nowSecs - 60 - i) * 1000,
+        createdAt: nowSecs - 60 - i,
+        channelIdHex: channel,
+        epoch: 0n,
+      }));
+    const moderation = (channel: string, self: string): ChatModeration => ({
+      banned: new Set(),
+      canDelete: () => false,
+      canSetTimer: () => false,
+      judgeWrite: () => "held",
+      reviewsHeld: true,
+      self,
+      heldScope: { communityIdHex: community, channelIdHex: channel },
+    });
+    const heldIn = (ch: string, self: string) =>
+      [
+        ...foldTimeline(
+          posts(ch),
+          moderation(ch, self),
+          nowSecs,
+        ).collapsed.values(),
+      ].filter((r) => r === "held").length;
+    // Account A reads five full Channels: its budget is spent.
+    for (const ch of ["c1", "c2", "c3", "c4", "c5"])
+      heldIn(ch, "aa".repeat(32));
+    const alone = heldIn("c6", "bb".repeat(32));
+    resetHeldBudget();
+    // Account B, reading one Channel, keeps what a fresh session keeps.
+    expect(alone).toBe(heldIn("c6", "bb".repeat(32)));
   });
 });
