@@ -16,6 +16,7 @@
 
 import { dissolvedAt } from "@/services/concord-dissolution";
 import { channelsView } from "@/lib/concord/channels";
+import { guestbookGroups } from "@/lib/concord/guestbook";
 import {
   currentControlPlane,
   heldControlPlanes,
@@ -258,10 +259,12 @@ export async function syncCommunityState(
   // prune would delete the very snapshot the sweep above just recorded. The
   // community then never folds again: the gate in `foldStoredControl` blocks on
   // a set that is wiped as fast as it is written.
-  void pruneControlSnapshots(
-    community.idHex,
-    heldControlPlanes(community).map((held) => held.group.pk),
-  ).catch(() => undefined);
+  // The Guestbook's arrival sets live in the same table (`queryLiveGuestbook`)
+  // and are kept for every held epoch alike.
+  void pruneControlSnapshots(community.idHex, [
+    ...heldControlPlanes(community).map((held) => held.group.pk),
+    ...guestbookGroups(community).map((group) => group.pk),
+  ]).catch(() => undefined);
 
   return { folded, channels: channelsView(community, folded) };
 }

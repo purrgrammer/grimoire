@@ -64,6 +64,8 @@ import {
 import { mentionsPubkey } from "@/lib/chat/mentions";
 import type { OpenedEvent, OpenedWireEvent } from "@/lib/concord/stream";
 import { resolveMs } from "@/lib/concord/stream";
+import { guestbookGroupKey } from "@/lib/concord/derive";
+import type { Community } from "@/lib/concord/types";
 import db, { type ConcordRumorRow } from "@/services/db";
 
 /** The chat plane's channel binding (CORD-03 §3) — the tag chat reads index. */
@@ -301,7 +303,13 @@ export async function writeOpened(
   if (allowed.length === 0 || !communityId) return { ok: true, wrapIds: [] };
   try {
     await db.concordRumors.bulkPut(allowed.map((o) => toRow(communityId, o)));
-    if (plane === "control" && (opts.refounded ?? true)) {
+    // The Guestbook records arrival too: after a Refounding only the live
+    // epoch's Nicknames and Timeouts count (CORD-04 §8, §10), and a re-issued
+    // rumor is the identical rumor, so only the address tells them apart.
+    if (
+      (plane === "control" || plane === "guestbook") &&
+      (opts.refounded ?? true)
+    ) {
       await noteControlSnapshot(communityId, allowed);
     }
     return { ok: true, wrapIds: acceptedWrapIds(allowed) };
@@ -403,6 +411,34 @@ export async function queryPlane(
  * was never restricted either. A round's authority is its CORD-04 §5 citation,
  * checked against the roster by the caller.
  */
+/**
+ * The Guestbook rumors that count for Nicknames and Timeouts: the live
+ * epoch's only. "A Refounding starts a fresh Guestbook, and only the live
+ * epoch's Nicknames count" (CORD-04 §10); a running Timeout is re-issued into
+ * the new epoch by its Refounder, "the rest lapse for anyone reading only the
+ * new one" (§8). Joins, Leaves, Kicks and snapshots still read across every
+ * held epoch — that is the membership coalesce, not this.
+ *
+ * A Community that never Refounded has one Guestbook, all of it live. After a
+ * Refounding a row counts only if it arrived at the live epoch's address,
+ * which `writeOpened` records; one never seen there counts nothing.
+ */
+export async function queryLiveGuestbook(
+  community: Community,
+): Promise<OpenedEvent[]> {
+  const rows = await queryPlane(community.idHex, "guestbook");
+  if (community.rootEpoch === 0n) return rows;
+  const live = community.heldRoots.find(
+    (held) => held.epoch === community.rootEpoch,
+  );
+  if (!live) return [];
+  const arrived = await readControlSnapshot(
+    community.idHex,
+    guestbookGroupKey(live.key, community.id, live.epoch).pk,
+  );
+  return arrived ? rows.filter((row) => arrived.has(row.rumorId)) : [];
+}
+
 export async function queryRekeyRounds(
   communityId: string,
   targets: Array<{ scopeIdHex: string; newEpoch: bigint }>,
