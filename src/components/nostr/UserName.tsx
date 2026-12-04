@@ -7,6 +7,7 @@ import { BadgeCheck, Flame } from "lucide-react";
 import { useIsSupporter } from "@/hooks/useIsSupporter";
 import { EmojiText } from "./EmojiText";
 import { BotMarker } from "./BotMarker";
+import { useNickname } from "./nickname-context";
 
 interface UserNameProps {
   pubkey: string;
@@ -50,6 +51,11 @@ export function UserName({
   const isGrimoire = isGrimoireMember(pubkey);
   const { isSupporter, isPremiumSupporter } = useIsSupporter(pubkey);
   const displayName = getDisplayName(pubkey, profile);
+  // A Concord community's Nickname for this member (CORD-04 §10), only where
+  // that community's view provides one: everywhere else this is undefined
+  // and the component renders exactly as it always has. The profile name and
+  // a key prefix stay on hover, so who they are is one look away.
+  const nickname = useNickname(pubkey);
 
   // Check if this is the logged-in user
   const isActiveAccount = state.activeAccount?.pubkey === pubkey;
@@ -68,6 +74,11 @@ export function UserName({
         className,
       )}
       onClick={handleClick}
+      {...(nickname
+        ? {
+            title: `Nickname in this community · profile: ${displayName} (${pubkey.slice(0, 8)}…)`,
+          }
+        : {})}
     >
       <span
         className={cn(
@@ -84,8 +95,24 @@ export function UserName({
         )}
       >
         {isMention ? "@" : null}
-        <EmojiText text={displayName} emojis={profile?.emojis} />
+        {nickname ? (
+          // Plain text: a nickname is untrusted relay content, so no custom
+          // emoji or markup, and it stays on the same single truncated line.
+          nickname.text
+        ) : (
+          <EmojiText text={displayName} emojis={profile?.emojis} />
+        )}
       </span>
+      {nickname && (
+        // The key tag: its own element, outside the truncated name and styled
+        // unlike any name, so no nickname text can reproduce it.
+        <span
+          className="shrink-0 rounded-sm border border-dotted border-muted-foreground/40 px-0.5 font-mono text-[0.7em] font-normal leading-none text-muted-foreground"
+          aria-label={`key ${nickname.tag}`}
+        >
+          {nickname.tag}
+        </span>
+      )}
       {isGrimoire && (
         <BadgeCheck
           className={cn(

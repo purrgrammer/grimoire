@@ -32,14 +32,14 @@ where the gaps are.
 578 rules. Counted from the tables below. The tables are the audit at
 `bb70958`, re-scored for every PR since: #465–#471 (checked against the code
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
-of the channel-permissions (#478) and Timeouts PRs. Line numbers in untouched rows still refer
+of the channel-permissions (#478), Timeouts (#479) and Nicknames PRs. Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 339 |
+| implemented | 347 |
 | partial | 75 |
-| missing | 83 |
+| missing | 75 |
 | divergent | 21 |
 | n/a | 60 |
 
@@ -48,10 +48,10 @@ Per section:
 | CORD | Rules | implemented | partial | missing | divergent | n/a | What is missing, in one line |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
-| 02 Communities | 121 | 88 | 14 | 6 | 3 | 10 | 3314/3315 at ingest; Community List fragment split on overflow |
+| 02 Communities | 121 | 89 | 13 | 6 | 3 | 10 | Community List fragment split on overflow |
 | 03 Channels | 66 | 12 | 13 | 31 | 6 | 4 | restricted and Locked Channels (writer ledger, certificates, sealed history); sealed private metadata; Categories; access plane |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
-| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 34 | 12 | 18 | 1 | 13 | Nicknames, role mentions, call moderation; pins vs deletes |
+| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 41 | 13 | 10 | 1 | 13 | role mentions, call moderation, live-epoch Nicknames; pins vs deletes |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
 | 06 Rekeys | 57 | 36 | 7 | 4 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
 | 07 + 08 Calls, Disappearing | 74 | 44 | 4 | 15 | 4 | 7 | call moderation (SPEAK/VIDEO, directives); iroh presence; mute/deafen tags |
@@ -413,7 +413,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §5 | Legacy epochs: client "MUST retain" `concord/control` pk/sk as address+signer for pre-split epochs | MUST | implemented | `src/lib/concord/control-address.ts:50-53`, `src/lib/concord/derive.ts:381-394` | Legacy branch when `controlPk` absent; test `control-address.test.ts:35-47`. |
 | §5 | Chat Plane: `channel_pk = group_key("concord/channel", channel_key, channel_id, epoch)` | rule | implemented | `src/lib/concord/derive.ts:362-370` | — |
 | §5 | `guestbook_pk = group_key("concord/guestbook", community_root, community_id, epoch)` | rule | implemented | `src/lib/concord/derive.ts:421-434`, `guestbook.ts:40-44` | Swept across every held epoch. |
-| §5 | Guestbook carries Joins, Leaves, Kicks, **Timeouts (3314)**, **Nicknames (3315)** | rule | partial | `src/lib/concord/kinds.ts` (`PLANE_RULES`) | 3314 and 3315 admitted and stored; Timeouts read (`timeouts.test.ts`); Nicknames not yet read |
+| §5 | Guestbook carries Joins, Leaves, Kicks, **Timeouts (3314)**, **Nicknames (3315)** | rule | implemented | `src/lib/concord/kinds.ts` (`PLANE_RULES`) | 3314 and 3315 admitted, stored and read (`timeouts.test.ts`, `nicknames.test.ts`) |
 | §5 | Coalesce flat: "latest Join, Leave, or Kick wins" per npub | rule | implemented | `src/lib/concord/guestbook.ts:129-223` | — |
 | §5 | Kick honored only if signer holds `KICK`, "or BAN for the departure a lifted Ban writes", and outranks target | rule | implemented | `src/services/concord-members.ts:77-93` (`coalesceOptions`) | KICK or BAN via `canActOnMember`, strict outrank kept (#465); `concord-members.test.ts` "honors a kick from a BAN holder". |
 | §5 | Observed authors: "every valid event a client decrypts names its real author" → observably present | rule | implemented | `src/services/concord-rumor-store.ts:451` (`observedAuthors`) | Walks every Chat Plane rumor via `[communityId+channel]` (#465); `concord-members.test.ts` "counts EVERY chat-plane kind". |
@@ -758,15 +758,15 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §9 | Tenure is a Control head; tracked like Roles/Grants | MUST | implemented | `roles-v2.ts` (library fold) | v2: library continuity |
 | §9 | "A ban drops the member's Chat-plane and Guestbook events but not their sealed decisions" | MUST | implemented | `roles-v2.ts` (library fold) | v2: tested (`channel-permissions.test.ts`); legacy fold has no Tenure |
 | §9 | Compaction carries every Tenure head | MUST | n/a | — | Refounder-side |
-| §10 | Nickname: kind 3315 Guestbook rumor; content = name, `""` clears; exactly one `p` else dropped | MUST | missing | `kinds.ts:222-225`; `concord-rumor-store.ts:277-283` | 3315 refused at ingest |
-| §10 | Own takes `CHANGE_NICKNAME` (@everyone's included), `vac` unread; "legacy Roster… every member may name themselves" | MUST | missing | `roles.ts:19-32` (no bit 29) | |
-| §10 | Others' takes `MANAGE_NICKNAMES` + strict outrank + `vac`; "Nobody names the owner but the owner" | MUST | missing | — | |
-| §10 | Writer trims, refuses >32 scalars or `Cc`; reader "drops one holding a control character and cuts one past 32" | MUST | missing | — | |
-| §10 | Newest by `ms` per target among permitted signers, lower id tiebreak; 1h horizon; "a banned signer's names nobody" | MUST | missing | — | |
-| §10 | Judged against Roster as it stands; own stops showing on losing `CHANGE_NICKNAME` | MUST | missing | — | |
-| §10 | "While a Timeout of theirs runs… a member's own Nicknames name nobody"; writer refuses | MUST | missing | — | |
-| §10 | Refounding: "only the live epoch's Nicknames count"; Refounder/member re-issue | MUST | missing | — | Writer half n/a |
-| §10 | Client shows Nickname wherever the Community names them, profile name beside on lookup | MUST | missing | `ConcordPinsBar.tsx:113`, roster via `UserName` | Profile name always |
+| §10 | Nickname: kind 3315 Guestbook rumor; content = name, `""` clears; exactly one `p` else dropped | MUST | implemented | `src/lib/concord/roles-v2.ts` (`nicknamesOf`) | Exactly one `p` public key, `""` clears (`nicknames.test.ts`) |
+| §10 | Own takes `CHANGE_NICKNAME` (@everyone's included), `vac` unread; "legacy Roster… every member may name themselves" | MUST | implemented | `src/lib/concord/roles-v2.ts` (`nicknamesOf`) | v2: library `refoundAuthority(CHANGE_NICKNAME)`; legacy: every member names themselves (`nicknames.test.ts`) |
+| §10 | Others' takes `MANAGE_NICKNAMES` + strict outrank + `vac`; "Nobody names the owner but the owner" | MUST | implemented | `src/lib/concord/roles-v2.ts` (`nicknamesOf`) | v2: library `vacVerifier(MANAGE_NICKNAMES)`, strict outrank, cited; never the owner (`nicknames.test.ts`) |
+| §10 | Writer trims, refuses >32 scalars or `Cc`; reader "drops one holding a control character and cuts one past 32" | MUST | implemented | `src/lib/concord/roles-v2.ts` (`nicknamesOf`) | Reader half: `Cc` drops, cut to 32 scalars; writer n/a (no Nickname UI) (`nicknames.test.ts`) |
+| §10 | Newest by `ms` per target among permitted signers, lower id tiebreak; 1h horizon; "a banned signer's names nobody" | MUST | implemented | `src/lib/concord/roles-v2.ts` (`nicknamesOf`) | Newest by ms among permitted signers, lower id; horizon; banned signer names nobody (`nicknames.test.ts`) |
+| §10 | Judged against Roster as it stands; own stops showing on losing `CHANGE_NICKNAME` | MUST | implemented | `src/lib/concord/roles-v2.ts` (`nicknamesOf`) | Re-judged at every channel open against the current fold (`nicknames.test.ts`) |
+| §10 | "While a Timeout of theirs runs… a member's own Nicknames name nobody"; writer refuses | MUST | implemented | `src/lib/concord/roles-v2.ts` (`nicknamesOf`) | Reader half: own Nicknames ignored while a Timeout runs (the library's fold lacks this) (`nicknames.test.ts`) |
+| §10 | Refounding: "only the live epoch's Nicknames count"; Refounder/member re-issue | MUST | missing | — | Guestbook read across held epochs, so an old epoch's Nickname can still stand; re-issue is writer-side |
+| §10 | Client shows Nickname wherever the Community names them, profile name beside on lookup | MUST | partial | `src/components/nostr/NicknameProvider.tsx`; `UserName.tsx` | Shown inside the community's chat view (messages, members, mentions), profile name and key on hover; sidebar and notifications show profile names |
 
 ## CORD-05 Invites
 
