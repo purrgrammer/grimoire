@@ -201,14 +201,28 @@ describe("channel permissions (CORD-04 §8)", () => {
     );
   });
 
-  it("collapses, never drops, a post its author couldn't make there", () => {
+  it("collapses, never drops, a post its author couldn't make in an open Channel", () => {
+    // Open: @everyone keeps SEND_MESSAGES. One member is denied it.
     const c = v2Community();
     const a = announcements(c);
-    const folded = fold(c, a.events);
-    const roleless = actor();
+    const silenced = actor();
+    const open = a.events.filter(
+      (e) =>
+        e.tags.find((t) => t[0] === "eid")?.[1] !==
+        bytesToHex(aclEid(c.cid, a.channel, "everyone", c.everyone)),
+    );
+    const folded = fold(c, [
+      ...open,
+      a.overwrite(
+        "member",
+        hexToBytes(silenced.pk),
+        0n,
+        Permissions.SEND_MESSAGES,
+      ),
+    ]);
     const posts = [
-      chat(a.channel, a.speaker, KIND_MESSAGE),
-      chat(a.channel, roleless, KIND_MESSAGE),
+      chat(a.channel, actor(), KIND_MESSAGE),
+      chat(a.channel, silenced, KIND_MESSAGE),
       chat(a.channel, c.owner, KIND_MESSAGE),
     ];
     const timeline = foldTimeline(
@@ -425,5 +439,13 @@ describe("where §8 must not judge (review of #478)", () => {
     expect(m.canPost).toBeUndefined();
     // Reactions are judged in any Channel.
     expect(m.canReact).toBeDefined();
+  });
+
+  it("doesn't collapse in a Channel restricted by policy before its ledger is folded", () => {
+    const c = v2Community();
+    const a = announcements(c); // @everyone denied SEND_MESSAGES, no ledger
+    const folded = fold(c, a.events);
+    const m = chatModerationOf(folded, c.cid, bytesToHex(a.channel));
+    expect(m.canPost).toBeUndefined();
   });
 });

@@ -127,9 +127,20 @@ export function collapsesPostsIn(
   channelIdHex: string,
 ): boolean {
   const state = states.get(folded);
-  const ledgers = state?.controlVerification?.writerLedgers;
-  return !!state && !ledgers?.has(channelIdHex.toLowerCase());
+  const id = channelIdHex.toLowerCase();
+  if (!state || state.controlVerification?.writerLedgers?.has(id)) {
+    return false;
+  }
+  // Restricted by policy (CORD-03 §1: `@everyone` lacks SEND_MESSAGES here)
+  // even before its ledger is folded: still not an open Channel. `@everyone`'s
+  // own standing is a roleless member's, and no member holds this key.
+  const everyone = channelPermissionsOf(folded, id, ROLELESS_PROBE);
+  return everyone !== undefined && (everyone & SEND_MESSAGES) !== 0n;
 }
+
+/** Not a key anyone holds: the x-only point for 1 is `79be…`, not `00…01`. */
+const ROLELESS_PROBE = "00".repeat(31) + "01";
+const SEND_MESSAGES = 1n << 14n;
 
 /**
  * A member's resolved permissions IN one Channel (CORD-04 §8), or undefined
