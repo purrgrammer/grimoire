@@ -690,6 +690,12 @@ export async function channelUnreadSummary(
      * both: the stamp passes it, and it never comes back.
      */
     bannedAuthors?: ReadonlySet<string>;
+    /**
+     * The Channel's Writers ledger verdict on a row (CORD-03 §1), where it
+     * keeps one: only a row it stands behind counts, at either address.
+     * Absent: a writer-address row never counts, a read-address row does.
+     */
+    stands?: (row: ConcordRumorRow) => boolean;
     cap?: number;
   },
 ): Promise<ChannelUnread> {
@@ -734,7 +740,7 @@ export async function channelUnreadSummary(
         // these rows, so they must not badge — but they must still be
         // stampable, or the badge they left behind could never clear.
         if (opts.bannedAuthors?.has(row.pubkey)) return;
-        if (atWriterAddress(row)) return;
+        if (opts.stands ? !opts.stands(row) : atWriterAddress(row)) return;
         if (
           !mention &&
           opts.selfPubkey &&
@@ -785,6 +791,12 @@ export async function channelRumorsSince(
     selfPubkey?: string;
     /** The community's banned authors, whose rows the timeline hides. */
     bannedAuthors?: ReadonlySet<string>;
+    /**
+     * The Channel's Writers ledger verdict on a row (CORD-03 §1), where it
+     * keeps one: only a row it stands behind counts, at either address.
+     * Absent: a writer-address row never counts, a read-address row does.
+     */
+    stands?: (row: ConcordRumorRow) => boolean;
     cap?: number;
   },
 ): Promise<ConcordRumorRow[]> {
@@ -813,7 +825,7 @@ export async function channelRumorsSince(
         if (opts.selfPubkey && row.pubkey === opts.selfPubkey) return;
         if (isExpired(row.tags, opts.nowSecs)) return;
         if (opts.bannedAuthors?.has(row.pubkey)) return;
-        if (atWriterAddress(row)) return;
+        if (opts.stands ? !opts.stands(row) : atWriterAddress(row)) return;
         found.push(row);
       });
   } catch (error) {

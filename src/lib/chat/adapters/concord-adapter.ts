@@ -126,6 +126,7 @@ import {
   retryOutbox,
 } from "@/services/concord-outbox";
 import type { ChannelUnread } from "@/services/concord-rumor-store";
+import { readRowJudges, type RowStands } from "@/services/concord-writer-judge";
 import {
   channelAuthors,
   channelUnreadSummary,
@@ -342,7 +343,19 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       // from `useConcordUnread`, which re-runs the same summary off Dexie.
       // Both paths share `channelUnreadSummary`, so they can be stale relative
       // to one another but never disagree about what "unread" means.
-      unreadCount: (await this.unread(identifier, folded.banned)).count,
+      unreadCount: (
+        await this.unread(
+          identifier,
+          folded.banned,
+          (
+            await readRowJudges(
+              community,
+              folded,
+              accountManager.active$.value?.pubkey,
+            )
+          ).get(channel.idHex.toLowerCase()),
+        )
+      ).count,
     };
   }
 
@@ -962,12 +975,8 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     if (!hit) return null;
     // A restricted Channel's post previews only where it stands (CORD-03 §1:
     // a held post is never "previewed").
-    if (
-      hit.tags.some((t) => t[0] === "wepoch") &&
-      !(await this.stands(identifier, hit))
-    ) {
-      return null;
-    }
+    // So does a read-address post the ledger holds.
+    if (!(await this.stands(identifier, hit))) return null;
     return toEvent(hit) as NostrEvent;
   }
 
@@ -978,6 +987,12 @@ export class ConcordAdapter extends ChatProtocolAdapter {
   ): Promise<boolean> {
     try {
       const { community, folded } = await this.resolve(identifier);
+      const atWriter = rumor.tags.some((t) => t[0] === "wepoch");
+      // No ledger: nothing to judge at the read address, and a writer-address
+      // post no ledger names stands nowhere.
+      if (!folded.writers?.has(identifier.channelId.toLowerCase())) {
+        return !atWriter;
+      }
       const judge = chatModerationOf(
         folded,
         community.id,
@@ -994,7 +1009,8 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       });
       return verdict === "stands" || verdict === "roster";
     } catch {
-      return false;
+      // Unresolvable: only a read-address post previews, as before a ledger.
+      return !rumor.tags.some((t) => t[0] === "wepoch");
     }
   }
 
@@ -1069,6 +1085,8 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     identifier: ConcordIdentifier,
     /** The fold's banlist, when the caller already holds it. */
     bannedAuthors?: ReadonlySet<string>,
+    /** The Channel's Writers ledger judge (CORD-03 §1), where it keeps one. */
+    stands?: RowStands,
   ): Promise<ChannelUnread> {
     const pubkey = accountManager.active$.value?.pubkey;
     if (!pubkey) return { count: 0, latest: 0, mention: false, capped: false };
@@ -1083,6 +1101,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       maxFutureSecs: CONCORD_READ_MAX_FUTURE_SECS,
       selfPubkey: pubkey,
       ...(bannedAuthors ? { bannedAuthors } : {}),
+      ...(stands ? { stands } : {}),
     });
   }
 

@@ -25,7 +25,10 @@ import {
   type ChannelUnread,
 } from "@/services/concord-rumor-store";
 import { readStoredState } from "@/services/concord-state";
+import { queryPlane } from "@/services/concord-rumor-store";
+import { rowJudgesOf, type RowStands } from "@/services/concord-writer-judge";
 import accountManager from "@/services/accounts";
+import type { FoldedControl } from "@/lib/concord/control";
 import type { Community } from "@/lib/concord/types";
 import type { CommunityUnread } from "@/services/concord-reads";
 
@@ -43,6 +46,12 @@ export function useConcordUnread(
   communityIdHex: string | undefined,
   channelIdsHex: string[],
   banned?: ReadonlySet<string>,
+  /**
+   * The community and its fold, so a Channel's Writers ledger judges what
+   * counts (CORD-03 §1: a held post is "never counted as unread"). Its
+   * Guestbook is read inside the query, from the table it already watches.
+   */
+  writers?: { community: Community; folded: FoldedControl },
 ): Map<string, ChannelUnread> {
   const pubkey = use$(accountManager.active$)?.pubkey;
   // The channel list is a prop rather than something this closure reads,
@@ -61,6 +70,7 @@ export function useConcordUnread(
         return EMPTY;
       const stamps = await readCommunityLastReads(pubkey, communityIdHex);
       const nowSecs = Math.floor(Date.now() / 1000);
+      const judges = await judgesFor(writers, pubkey);
       const out = new Map<string, ChannelUnread>();
       for (const channelId of channelIdsHex) {
         const id = channelId.toLowerCase();
@@ -72,6 +82,7 @@ export function useConcordUnread(
             maxFutureSecs: CONCORD_READ_MAX_FUTURE_SECS,
             selfPubkey: pubkey,
             ...(banned ? { bannedAuthors: banned } : {}),
+            ...(judges?.has(id) ? { stands: judges.get(id) } : {}),
           }),
         );
       }
@@ -79,7 +90,8 @@ export function useConcordUnread(
     },
     // `channelIdsHex` and `banned` are rebuilt from the fold on every read; the
     // joined keys are their identity.
-    [pubkey, communityIdHex, key, bannedKey],
+    // The fold's identity: a new fold can move the ledger under a badge.
+    [pubkey, communityIdHex, key, bannedKey, writers?.folded],
   );
 
   return summaries ?? EMPTY;
@@ -133,6 +145,7 @@ export function useConcordUnreadTotals(
           fold.channelIds,
           nowSecs,
           fold.banned,
+          await judgesFor(fold, pubkey),
         ),
       );
     }
@@ -146,6 +159,26 @@ export function useConcordUnreadTotals(
 interface FoldOfCommunity {
   channelIds: string[];
   banned: ReadonlySet<string>;
+  community: Community;
+  folded: FoldedControl;
+}
+
+/**
+ * The Writers ledger judges of a community's Channels (CORD-03 §1), or
+ * undefined when none keeps a ledger. Reads only the Guestbook rows of
+ * `concordRumors`, which every caller's live query already watches.
+ */
+async function judgesFor(
+  source: { community: Community; folded: FoldedControl } | undefined,
+  self: string,
+): Promise<ReadonlyMap<string, RowStands> | undefined> {
+  if (!source?.folded.writers || source.folded.writers.size === 0) {
+    return undefined;
+  }
+  const guestbook = await queryPlane(source.community.idHex, "guestbook").catch(
+    () => [],
+  );
+  return rowJudgesOf(source.community, source.folded, guestbook, self);
 }
 
 /**
@@ -164,6 +197,8 @@ async function foldsOfCommunities(
     found.set(community.idHex, {
       channelIds: state.channels.map((ch) => ch.idHex.toLowerCase()),
       banned: state.folded.banned,
+      community,
+      folded: state.folded,
     });
   }
   return found;
