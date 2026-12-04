@@ -23,13 +23,60 @@
  * rides through verbatim, at every level.
  */
 
-import { KIND_JOIN_LEAVE } from "@/lib/concord/kinds";
+import { bytesToHex } from "@/lib/concord/derive";
+import type { ParsedEdition } from "@/lib/concord/edition";
+import { KIND_JOIN_LEAVE, VSK_METADATA } from "@/lib/concord/kinds";
 import type {
   CommunityList,
   CommunityListEntry,
   JoinMaterial,
 } from "@/lib/concord/community-list";
 import type { InviteBundle } from "@/lib/concord/invite";
+
+// ── The genesis anchor (CORD-05 §1) ─────────────────────────────────────────
+
+/**
+ * Does this Control Plane, opened under an invite's keys, prove those keys are
+ * the Community's?
+ *
+ * The `community_id` commits to the owner, never to the `community_root` —
+ * deliberately, so access can rotate while identity holds still. So a bundle
+ * pairing a real Community's `(community_id, owner, owner_salt)` with an
+ * attacker-chosen root passes the owner proof and would seat the joiner on
+ * planes only the attacker controls, while the client attests the real
+ * founder. CORD-05 §1 therefore makes accepting authenticate the root: "a
+ * client MUST verify that the owner's genesis metadata edition (`vsk 0`, its
+ * `eid` the `community_id`) opens under the delivered keys. A forger can mint
+ * no such edition: another Community's genesis carries the wrong `eid`, and
+ * this Community's own is unreadable without the real root."
+ *
+ * At epoch 0 the anchor is that edition itself. On a rotated plane compaction
+ * re-wraps each entity's CURRENT head under its original signature, so the
+ * owner's genesis metadata need not survive; "there the anchor is a pair — the
+ * Community-bound metadata head plus at least one owner-signed edition, both
+ * opened under the delivered keys."
+ *
+ * Only presence is judged here. A verdict drawn from ABSENCE belongs to the
+ * caller, which knows whether the plane was read whole: "an empty or
+ * unreachable plane defers the join, never waves it through."
+ */
+export function hasGenesisAnchor(
+  editions: readonly ParsedEdition[],
+  communityId: Uint8Array,
+  ownerHex: string,
+  rootEpoch: bigint,
+): boolean {
+  const cid = bytesToHex(communityId);
+  const owner = ownerHex.toLowerCase();
+  const boundMetadata = (e: ParsedEdition) =>
+    e.vsk === VSK_METADATA && bytesToHex(e.entityId) === cid;
+  if (rootEpoch === 0n) {
+    return editions.some((e) => boundMetadata(e) && e.author === owner);
+  }
+  return (
+    editions.some(boundMetadata) && editions.some((e) => e.author === owner)
+  );
+}
 
 /** §8's own advice: pack well under the 65,536-byte refusal line. */
 export const LIST_TARGET_BYTES = 56 * 1024;

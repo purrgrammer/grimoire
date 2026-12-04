@@ -15,16 +15,25 @@
  * at all gets the retired kind, which is what the ecosystem reads today.
  */
 
-import { hex32 } from "@/lib/concord/derive";
+import type { RelayPool } from "applesauce-relay";
+
+import { bytesToHex, hex32 } from "@/lib/concord/derive";
 import { guestbookGroupKey } from "@/lib/concord/derive";
 import { mergeCommunityLists } from "@/lib/concord/community-list";
 import type {
   CommunityList,
   CommunityListEntry,
 } from "@/lib/concord/community-list";
-import { inviteExpired, type InviteBundle } from "@/lib/concord/invite";
+import { foldControlState, openControlEditions } from "@/lib/concord/control";
+import { controlPlaneViewFor } from "@/lib/concord/control-address";
+import {
+  bundleMatchesHeld,
+  inviteExpired,
+  type InviteBundle,
+} from "@/lib/concord/invite";
 import {
   entryFromBundle,
+  hasGenesisAnchor,
   joinTags,
   JOIN_RUMOR,
   LIST_MAX_BYTES,
@@ -34,15 +43,19 @@ import {
   KIND_COMMUNITY_LIST,
   KIND_COMMUNITY_LIST_LEGACY,
   KIND_SEAL_ENCRYPTED,
+  KIND_WRAP,
 } from "@/lib/concord/kinds";
+import { openPlaneWraps, pageScope } from "@/lib/concord/plane-sync";
 import { buildRumor, sealRumor, wrapSeal } from "@/lib/concord/stream";
 import type { StreamSigner } from "@/lib/concord/stream";
 import { capRelays } from "@/lib/concord/types";
 import {
+  loadStoredCommunities,
   mirroredMembershipCount,
   readListSlotsForWrite,
   syncCommunities,
 } from "@/services/concord-communities";
+import { dissolvedAt } from "@/services/concord-dissolution";
 import { publishWrap } from "@/services/concord-publish";
 import { publishEvent } from "@/services/hub";
 import type { NostrEvent } from "@/types/nostr";
@@ -272,16 +285,103 @@ async function writeMembership(
   return written;
 }
 
+// ── Authenticating the root (CORD-05 §1) ────────────────────────────────────
+
+/** What reading the Control Plane under an invite's keys established. */
+export type RootVerdict =
+  /** The genesis anchor opened under the delivered keys: they are the Community's. */
+  | { outcome: "anchored" }
+  /** Anchored, and the Banlist it folds to names the joiner (CORD-05 §6). */
+  | { outcome: "banned" }
+  /** No relay gave a complete answer, so absence proves nothing yet. */
+  | { outcome: "unreachable" }
+  /** At least one relay was read whole and the anchor was not there. */
+  | { outcome: "unanchored" };
+
 /**
- * Accept an invite: write the membership, then announce it.
+ * Read the Control Plane the bundle's keys address and look for the anchor.
+ *
+ * The verdict is drawn from presence where it can be, and from absence only
+ * on a complete read: "an empty or unreachable plane defers the join, never
+ * waves it through." Nothing read here is persisted — the Community does not
+ * exist locally yet, and if the verdict is a refusal it never will.
+ */
+export async function authenticateRoot(
+  bundle: InviteBundle,
+  pubkey: string,
+  pool?: RelayPool,
+): Promise<RootVerdict> {
+  const material = {
+    id: hex32(bundle.community_id),
+    root: hex32(bundle.community_root),
+    rootEpoch: BigInt(bundle.root_epoch),
+    ...(bundle.control_pk ? { controlPk: bundle.control_pk } : {}),
+  };
+  const view = controlPlaneViewFor(material);
+  const relays = capRelays(Array.isArray(bundle.relays) ? bundle.relays : []);
+  if (relays.length === 0) return { outcome: "unreachable" };
+
+  const wraps: NostrEvent[] = [];
+  const seen = new Set<string>();
+  let readWhole = false;
+  await Promise.all(
+    relays.map(async (url) => {
+      const outcome = await pageScope(
+        url,
+        { kinds: [KIND_WRAP], authors: [view.group.pk] },
+        async (page) => {
+          for (const wrap of page) {
+            if (seen.has(wrap.id)) continue;
+            seen.add(wrap.id);
+            wraps.push(wrap);
+          }
+        },
+        pool,
+      ).catch(() => undefined);
+      // Only a relay that answered AND was paged to the end can testify to an
+      // absence. A refusal, a timeout or a truncated walk is not evidence.
+      if (outcome?.answered && !outcome.refused && !outcome.truncated) {
+        readWhole = true;
+      }
+    }),
+  );
+
+  const opened = await openPlaneWraps(wraps, [view.group]);
+  const editions = openControlEditions(opened);
+  const owner = bundle.owner.toLowerCase();
+  if (!hasGenesisAnchor(editions, material.id, owner, material.rootEpoch)) {
+    return { outcome: readWhole ? "unanchored" : "unreachable" };
+  }
+  // CORD-05 §6: "A recipient refuses a Direct Invite to a Community that has
+  // banned it." The plane is in hand, so the Banlist is one fold away — and a
+  // link is no different from a Direct Invite here: the keys would seat a
+  // member every honest client drops.
+  const folded = foldControlState(editions, material.id, owner);
+  if (folded.banned.has(pubkey.toLowerCase())) return { outcome: "banned" };
+  return { outcome: "anchored" };
+}
+
+export interface JoinOptions {
+  /** Relay pool for the Control Plane read; a test hands in its own. */
+  pool?: RelayPool;
+}
+
+/**
+ * Accept an invite: authenticate its keys, write the membership, announce it.
  *
  * Refuses an expired bundle — the preview still renders past `expires_at`, but
- * joining is exactly what that field bounds.
+ * joining is exactly what that field bounds. Refuses a Community this client
+ * holds as dissolved, and a bundle whose base does not match a membership
+ * already held (CORD-05 §1: "may only fill gaps, never steer"). For a new
+ * Community, reads its Control Plane under the delivered keys first and
+ * accepts only when the genesis anchor opens (CORD-05 §1) and the Banlist does
+ * not name the joiner (CORD-05 §6). Nothing is written before that verdict.
  */
 export async function joinFromInvite(
   bundle: InviteBundle,
   pubkey: string,
   signer: JoinSigner,
+  opts: JoinOptions = {},
 ): Promise<JoinOutcome> {
   if (!signer.nip44) {
     throw new JoinError(
@@ -293,6 +393,50 @@ export async function joinFromInvite(
   }
 
   const communityId = bundle.community_id.toLowerCase();
+
+  // Terminal and one-way (CORD-02 §9): a grave this client has seen is never
+  // re-derived, so an invite into it cannot open anything.
+  if ((await dissolvedAt(communityId)) !== undefined) {
+    throw new JoinError(
+      "This community was dissolved by its owner. Its invites no longer open anything.",
+    );
+  }
+
+  const held = (await loadStoredCommunities(pubkey).catch(() => [])).find(
+    (c) => c.idHex === communityId,
+  );
+  if (held) {
+    // Already a member: the only thing a bundle may add is Channel keys. The
+    // base moves by a rekey whose `prevcommit` proves it extends the key held,
+    // never by arriving bytes — a bundle that could move it could seat this
+    // member on an attacker's planes while they keep attesting the real owner.
+    if (!bundleMatchesHeld(bundle, held, bytesToHex)) {
+      throw new JoinError(
+        "This invite's keys do not match the community you already hold, so it was refused. A membership's base moves only by a rekey, never by a bundle.",
+      );
+    }
+    // The held root was authenticated when it was first accepted, or arrived by
+    // a verified rotation; nothing here is new material to anchor.
+  } else {
+    const verdict = await authenticateRoot(bundle, pubkey, opts.pool);
+    switch (verdict.outcome) {
+      case "anchored":
+        break;
+      case "banned":
+        throw new JoinError(
+          "You are banned from this community, so its invite cannot seat you.",
+        );
+      case "unreachable":
+        throw new JoinError(
+          "The community's relays could not be read, so this invite's keys could not be verified. Nothing was saved. Try again in a moment.",
+        );
+      case "unanchored":
+        throw new JoinError(
+          "This invite's keys do not open the community's own records, so it was not accepted. If the community was created moments ago its relays may not hold its genesis yet; otherwise the invite is forged or stale.",
+        );
+    }
+  }
+
   const entry = entryFromBundle(bundle);
 
   // §8's read-modify-write: fetched fresh, never built from the local mirror,

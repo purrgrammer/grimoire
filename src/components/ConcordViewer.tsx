@@ -542,7 +542,10 @@ export function ConcordViewer({
 
   /** Only what is worth acting on gets counted — a held invite is not news. */
   const pendingInviteCount = useMemo(
-    () => allInvites.filter((i) => i.standing !== "held" && !i.expired).length,
+    () =>
+      allInvites.filter(
+        (i) => i.standing !== "held" && i.standing !== "mismatch" && !i.expired,
+      ).length,
     [allInvites],
   );
 

@@ -40,8 +40,30 @@ export interface ControlPlaneView {
   canAuthenticate: boolean;
 }
 
+/** What a Control Plane view derives from: a membership's keys, held or offered. */
+export type ControlPlaneMaterial = Pick<
+  Community,
+  "id" | "root" | "rootEpoch" | "controlPk" | "controlRoot"
+>;
+
+/**
+ * The Control Plane view for keys that are NOT (yet) a held membership — an
+ * invite bundle's, at accept time (CORD-05 §1: the genesis anchor is read
+ * "under the delivered keys" before anything is persisted).
+ */
+export function controlPlaneViewFor(
+  material: ControlPlaneMaterial,
+): ControlPlaneView {
+  return viewFor(
+    material,
+    material.root,
+    material.rootEpoch,
+    material.controlPk,
+  );
+}
+
 function viewFor(
-  community: Community,
+  community: ControlPlaneMaterial,
   root: Uint8Array,
   epoch: bigint,
   controlPk: string | undefined,
