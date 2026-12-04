@@ -829,7 +829,9 @@ export async function sweepControl(
  * them. A cursor minted then would never re-read them, so every install
  * re-reads its Guestbook once under the new prefix.
  */
-const GUESTBOOK_CURSOR_PREFIX = "guestbook-cursor-v2:";
+// v3: one full re-read records which epoch's address each stored Guestbook
+// rumor arrived at (`queryLiveGuestbook`); rows stored before that carry none.
+const GUESTBOOK_CURSOR_PREFIX = "guestbook-cursor-v3:";
 
 /**
  * The scope key for one community's Guestbook on one relay.

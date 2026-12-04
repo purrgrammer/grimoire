@@ -64,6 +64,8 @@ import {
 import { mentionsPubkey } from "@/lib/chat/mentions";
 import type { OpenedEvent, OpenedWireEvent } from "@/lib/concord/stream";
 import { resolveMs } from "@/lib/concord/stream";
+import { guestbookGroupKey } from "@/lib/concord/derive";
+import type { Community } from "@/lib/concord/types";
 import db, { type ConcordRumorRow } from "@/services/db";
 
 /** The chat plane's channel binding (CORD-03 §3) — the tag chat reads index. */
@@ -200,9 +202,9 @@ export async function readControlSnapshot(
 /**
  * Record which control stream each fresh rumor arrived on.
  *
- * Read-modify-write per address, last-writer-wins: a lost update costs nothing,
- * because the control plane is swept in COMPLETE mode and the next sweep
- * re-offers the whole plane.
+ * Read-modify-write per address, inside one transaction so concurrent sweeps
+ * (one per relay) never lose each other's ids. The Guestbook needs that: it
+ * reads forward of a cursor, so an id lost here is never offered again.
  *
  * Only worth keeping for a REFOUNDED community — one that has never rotated has
  * no compaction to distinguish, and writing it anyway grows an id list nothing
@@ -221,21 +223,22 @@ export async function noteControlSnapshot(
     if (list) list.push(o.rumorId);
     else byPk.set(o.streamPk, [o.rumorId]);
   }
-  await Promise.all(
-    [...byPk].map(async ([controlPk, ids]) => {
+  if (byPk.size === 0) return;
+  await db.transaction("rw", db.concordSnapshots, async () => {
+    for (const [controlPk, ids] of byPk) {
       const existing = await db.concordSnapshots.get([communityId, controlPk]);
       const merged = new Set(existing?.rumorIds ?? []);
       const before = merged.size;
       for (const id of ids) merged.add(id);
-      if (merged.size === before) return;
+      if (merged.size === before) continue;
       await db.concordSnapshots.put({
         communityId,
         controlPk,
         rumorIds: [...merged],
         updatedAt: Date.now(),
       });
-    }),
-  );
+    }
+  });
 }
 
 /**
@@ -301,7 +304,13 @@ export async function writeOpened(
   if (allowed.length === 0 || !communityId) return { ok: true, wrapIds: [] };
   try {
     await db.concordRumors.bulkPut(allowed.map((o) => toRow(communityId, o)));
-    if (plane === "control" && (opts.refounded ?? true)) {
+    // The Guestbook records arrival too: after a Refounding only the live
+    // epoch's Nicknames and Timeouts count (CORD-04 §8, §10), and a re-issued
+    // rumor is the identical rumor, so only the address tells them apart.
+    if (
+      (plane === "control" || plane === "guestbook") &&
+      (opts.refounded ?? true)
+    ) {
       await noteControlSnapshot(communityId, allowed);
     }
     return { ok: true, wrapIds: acceptedWrapIds(allowed) };
@@ -388,6 +397,34 @@ export async function queryPlane(
     .anyOf(kinds.map((kind) => [communityId, kind]))
     .toArray();
   return rows.map(rowToOpened);
+}
+
+/**
+ * The Guestbook rumors that count for Nicknames and Timeouts: the live
+ * epoch's only. "A Refounding starts a fresh Guestbook, and only the live
+ * epoch's Nicknames count" (CORD-04 §10); a running Timeout is re-issued into
+ * the new epoch by its Refounder, "the rest lapse for anyone reading only the
+ * new one" (§8). Joins, Leaves, Kicks and snapshots still read across every
+ * held epoch — that is the membership coalesce, not this.
+ *
+ * A Community that never Refounded has one Guestbook, all of it live. After a
+ * Refounding a row counts only if it arrived at the live epoch's address,
+ * which `writeOpened` records; one never seen there counts nothing.
+ */
+export async function queryLiveGuestbook(
+  community: Community,
+): Promise<OpenedEvent[]> {
+  const rows = await queryPlane(community.idHex, "guestbook");
+  if (community.rootEpoch === 0n) return rows;
+  const live = community.heldRoots.find(
+    (held) => held.epoch === community.rootEpoch,
+  );
+  if (!live) return [];
+  const arrived = await readControlSnapshot(
+    community.idHex,
+    guestbookGroupKey(live.key, community.id, live.epoch).pk,
+  );
+  return arrived ? rows.filter((row) => arrived.has(row.rumorId)) : [];
 }
 
 /**

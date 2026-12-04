@@ -134,7 +134,7 @@ import {
   channelAuthors,
   channelUnreadSummary,
   queryChannelRumors,
-  queryPlane,
+  queryLiveGuestbook,
   readChannelRumor,
   writeChatRumors,
 } from "@/services/concord-rumor-store";
@@ -285,7 +285,8 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     const roster = await readStoredRoster(community, folded);
     void syncRoster(community, folded).catch(() => undefined);
 
-    const guestbook = await queryPlane(community.idHex, "guestbook");
+    // Only the live epoch's Nicknames and Timeouts count (CORD-04 §8, §10).
+    const guestbook = await queryLiveGuestbook(community);
     const nicknames = nicknamesOf(
       folded,
       guestbook,
@@ -1155,7 +1156,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     folded: FoldedControl,
   ): Promise<Map<string, MemberTimeout>> {
     if (!folded.rolesV2) return new Map();
-    return timeoutsOf(folded, await queryPlane(community.idHex, "guestbook"));
+    return timeoutsOf(folded, await queryLiveGuestbook(community));
   }
 
   private async prepareSend(

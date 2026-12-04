@@ -37,9 +37,9 @@ to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 369 |
+| implemented | 370 |
 | partial | 76 |
-| missing | 52 |
+| missing | 51 |
 | divergent | 21 |
 | n/a | 60 |
 
@@ -51,7 +51,7 @@ Per section:
 | 02 Communities | 121 | 90 | 12 | 6 | 3 | 10 | Community List fragment split on overflow |
 | 03 Channels | 66 | 28 | 16 | 12 | 6 | 4 | the Community held-post budget; conversion key fetch; Categories; access plane |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
-| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 46 | 12 | 6 | 1 | 13 | role mentions, call moderation, live-epoch Nicknames |
+| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 47 | 12 | 5 | 1 | 13 | role mentions, call moderation |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
 | 06 Rekeys | 57 | 36 | 7 | 4 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
 | 07 + 08 Calls, Disappearing | 74 | 44 | 4 | 15 | 4 | 7 | call moderation (SPEAK/VIDEO, directives); iroh presence; mute/deafen tags |
@@ -815,7 +815,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §10 | Newest by `ms` per target among permitted signers, lower id tiebreak; 1h horizon; "a banned signer's names nobody" | MUST | implemented | `src/lib/concord/roles-v2.ts` (`nicknamesOf`) | Newest by ms among permitted signers, lower id; horizon; banned signer names nobody (`nicknames.test.ts`) |
 | §10 | Judged against Roster as it stands; own stops showing on losing `CHANGE_NICKNAME` | MUST | implemented | `src/lib/concord/roles-v2.ts` (`nicknamesOf`) | Re-judged at every channel open against the current fold (`nicknames.test.ts`) |
 | §10 | "While a Timeout of theirs runs… a member's own Nicknames name nobody"; writer refuses | MUST | implemented | `src/lib/concord/roles-v2.ts` (`nicknamesOf`) | Reader half: own Nicknames ignored while a Timeout runs (the library's fold lacks this) (`nicknames.test.ts`) |
-| §10 | Refounding: "only the live epoch's Nicknames count"; Refounder/member re-issue | MUST | missing | — | Guestbook read across held epochs, so an old epoch's Nickname can still stand; re-issue is writer-side |
+| §10 | Refounding: "only the live epoch's Nicknames count"; Refounder/member re-issue | MUST | implemented | `concord-rumor-store.ts` (`queryLiveGuestbook`, `writeOpened`); `concord-adapter.ts`; `concord-live-guestbook.test.ts` | After a Refounding, Nicknames and Timeouts (CORD-04 §8: "the rest lapse for anyone reading only the new one") are folded only from rumors that arrived at the live epoch's Guestbook address, recorded per address as the Control snapshot sets are; a re-issued rumor, identical in both epochs, counts. Membership still reads every held epoch. The Guestbook cursor moved to `v3` so one full re-read records arrival for rows stored before. Re-issue is writer-side (n/a) |
 | §10 | Client shows Nickname wherever the Community names them, profile name beside on lookup | MUST | partial | `src/components/nostr/NicknameProvider.tsx`; `UserName.tsx` | Shown inside the community's chat view (messages, members, mentions), profile name and key on hover; sidebar and notifications show profile names |
 
 ## CORD-05 Invites
