@@ -121,14 +121,14 @@ describe("stream-key NIP-42", () => {
     expect(served[0].pubkey).toBe(streamPk);
   });
 
-  it("deadlocks without waitForAuth:false, even fully authenticated", async () => {
-    // The guard for the option above. Once a REQ has been refused,
-    // applesauce latches `authRequiredForRead$` and gates every later read on
-    // `authenticated$` — which our stream AUTHs never set, by design. So the
-    // read hangs until the caller's own timeout despite the relay being
-    // perfectly willing to serve it. Dropping `waitForAuth: false` anywhere in
-    // the Concord read path reintroduces this, and it reads as "the relay
-    // returned nothing", not as a bug.
+  it("no longer deadlocks a default read once the stream is authenticated", async () => {
+    // applesauce v6 latched `authRequiredForRead$` after one refusal and gated
+    // every later read on the socket on `authenticated$` — which stream AUTHs
+    // never set — so a default read hung despite the relay being willing to
+    // serve it. v7 removed that relay-wide pre-block: auth is handled per
+    // operation, after the operation's own refusal. Pinned so the comments in
+    // plane-request.ts stay honest about which hazard is still live (the
+    // re-auth-as-the-user loop, below) and which is gone.
     const streamSk = generateSecretKey();
     const streamPk = getPublicKey(streamSk);
     const r = await relay({
@@ -148,18 +148,17 @@ describe("stream-key NIP-42", () => {
     await firstValueFrom(rel.challenge$.pipe(filter(Boolean), timeout(2000)));
     expect(await authenticateStreams(rel)).toEqual([streamPk]);
 
-    // Authenticated as the stream, and the relay would serve it — but the
-    // default read strategy never lets the REQ out.
-    const gated = await requestEvents(
+    // Authenticated as the stream, and the relay serves the default read.
+    const served = await requestEvents(
       [r.url],
       [{ kinds: [1059], authors: [streamPk] }],
       {
         pool: p,
         eventStore: null,
-        timeout: 300,
+        timeout: 2000,
       },
     );
-    expect(gated).toEqual([]);
+    expect(served).toHaveLength(1);
   });
 
   it("does not flood a gating relay when some other key is authenticated", async () => {

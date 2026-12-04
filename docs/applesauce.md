@@ -1,6 +1,6 @@
-# Applesauce Reference (v6)
+# Applesauce Reference (v7)
 
-Grimoire is built on applesauce v6. For anything not covered here, use the
+Grimoire is built on applesauce v7 (the v6 notes below still hold unless a v7 note says otherwise). For anything not covered here, use the
 official `applesauce` skill (`.claude/skills/applesauce`) or the applesauce MCP
 server configured in `.mcp.json` — both are authoritative and version-current.
 
@@ -100,9 +100,18 @@ export function MyAction(options: Options) {
 - `markFromRelay`, `toEventStore`, and the `IRelay`/`IPool`/`IGroup` interfaces
   were removed — use the concrete `Relay` class type
 
-Grimoire uses the **high-level** `.request()` / `.subscription()` methods, which
-still emit `NostrEvent | "EOSE"`. The low-level `.req()` emits structured
-`{ type: "OPEN" | "EVENT" | "EOSE" | "NOTICE" | "CLOSED" }` messages.
+Grimoire uses the **high-level** `.request()` / `.subscription()` methods. On a
+single `Relay`, `.subscription()` emits `NostrEvent | "EOSE"`; on a pool or
+group it emits `NostrEvent` only. The low-level `.req()` emits structured
+`{ type: "OPEN" | "EVENT" | "EOSE" | "CLOSED" }` messages.
+
+**v7:** `.req()` is a raw, single-attempt REQ — no auth wait, reconnect or
+resubscribe, and a prefixed CLOSED (including `auth-required:`) is thrown as a
+typed error (`AuthRequiredError`, `RelayClosedError`). Group `request()` now
+completes via `RelayGroup.completeAfterIdle()`, fails relays that never answer
+(`firstResponseTimeout`, 10s), and errors with `RelayGroupError` when every
+relay failed. See CLAUDE.md "applesauce relay gotchas" for how grimoire keeps
+v6's live-subscription behaviour.
 
 ## Event loading (`src/services/loaders.ts`)
 
@@ -110,7 +119,7 @@ still emit `NostrEvent | "EOSE"`. The low-level `.req()` emits structured
   or `eventStore.replaceable()`
 - Custom `eventLoader()` merges relay hints for explicit loading with context
 - `addressLoader` / `profileLoader` batch replaceable events
-- `createTimelineLoader` for paginated feeds
+- `createTimelineLoader` (v7) loads explicit time windows; grimoire does not use it — a single page is a one-shot `pool.request()`
 
 ## Helpers cache internally — do not `useMemo` them
 

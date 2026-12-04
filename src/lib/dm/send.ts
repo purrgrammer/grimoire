@@ -18,6 +18,7 @@ import {
 } from "applesauce-common/factories";
 import type { Rumor } from "applesauce-common/helpers/gift-wrap";
 import type { EventSigner } from "applesauce-core";
+import { repairNostrLinks } from "applesauce-core/operations/content";
 import { getEventHash } from "nostr-tools";
 import { publishEventToRelays } from "@/services/hub";
 import {
@@ -418,7 +419,12 @@ export async function sendDirectMessage({
   // still a reply.
   if (others.length === 0) {
     const stamped = withRecipients(
-      await WrappedMessageFactory.create([viewer], content).as(signer).stamp(),
+      await WrappedMessageFactory.create(
+        [viewer],
+        await withNostrLinks(content),
+      )
+        .as(signer)
+        .stamp(),
       [viewer],
     );
     if (replyTo) stamped.tags.push(...threadTags(replyTo));
@@ -433,7 +439,9 @@ export async function sendDirectMessage({
   // fails rather than sends. `withRecipients` fixes the first; the `e` tag is
   // added here rather than through `.replyTo()` for the second.
   const stamped = withRecipients(
-    await WrappedMessageFactory.create(others, content).as(signer).stamp(),
+    await WrappedMessageFactory.create(others, await withNostrLinks(content))
+      .as(signer)
+      .stamp(),
     others,
   );
   if (replyTo) stamped.tags.push(...threadTags(replyTo));
@@ -448,11 +456,28 @@ export async function sendDirectMessage({
 }
 
 /**
+ * The body with bare NIP-19 references (`npub1…`, `nevent1…`) written as
+ * `nostr:` links. applesauce v6's `WrappedMessageFactory` did this as part of
+ * its content pipeline; v7 keeps the body verbatim. Only the text — the p tag
+ * v6 also added is what {@link withRecipients} exists to keep out.
+ */
+async function withNostrLinks(content: string): Promise<string> {
+  const draft = await repairNostrLinks()({
+    kind: 14, // NIP-17 chat message
+    content,
+    tags: [],
+    created_at: 0,
+  });
+  return draft.content;
+}
+
+/**
  * Force a rumor's `p` tags to exactly the conversation's participants.
  *
- * `WrappedMessageFactory` runs the ordinary short-text content pipeline, which
- * turns a bare `npub1…` in the body into a `nostr:` mention AND adds a `p` tag
- * for it. In a public note that is correct. In a NIP-17 message the `p` tags
+ * `WrappedMessageFactory` in applesauce v6 ran the ordinary short-text content
+ * pipeline, which turns a bare `npub1…` in the body into a `nostr:` mention AND
+ * adds a `p` tag for it (v7 adds neither; `repairNostrLinks()` restores the
+ * first, and this stays as the guarantee for the second). In a public note that is correct. In a NIP-17 message the `p` tags
  * ARE the recipient list and the conversation's identity, so mentioning someone
  * silently rewrote which conversation the message belonged to: the local echo
  * vanished from the thread, the peer's copy filed the same way on their side,

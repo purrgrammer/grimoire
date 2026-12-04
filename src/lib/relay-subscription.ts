@@ -1,11 +1,26 @@
-import { firstValueFrom, Observable, of, Subscription, timer } from "rxjs";
+import {
+  combineLatest,
+  defer,
+  EMPTY,
+  firstValueFrom,
+  Observable,
+  of,
+  repeat,
+  Subscription,
+  timer,
+} from "rxjs";
 import { isEventValid } from "@/lib/event-validity";
 import { catchError, take, takeUntil, tap, toArray } from "rxjs/operators";
 import type { Filter, NostrEvent } from "nostr-tools";
+import {
+  AuthHandlerError,
+  AuthRequiredError,
+  AuthTimeoutError,
+} from "applesauce-relay";
 import type {
   GroupRequestOptions,
   RelayPool,
-  RelayReqOptions,
+  RelaySubscriptionOptions,
 } from "applesauce-relay";
 import { normalizeURL } from "applesauce-core/helpers";
 import {
@@ -15,6 +30,7 @@ import {
 } from "@/services/blocked-relays";
 import defaultPool from "@/services/relay-pool";
 import defaultEventStore from "@/services/event-store";
+import { authRequiredForRead$ } from "@/services/relay-auth-required";
 import { LIVE_RECONNECT } from "./relay-reconnect";
 import { createResumeCursor } from "./resume-cursor";
 
@@ -257,14 +273,14 @@ export interface RelayLoadState {
  * Stream events and signal end-of-stored-events, for callers that genuinely
  * need the boundary (WASM scroll programs, REQ state tracking).
  *
- * v6 dropped the virtual `"EOSE"` string from pool subscriptions, so this reads
- * the structured `pool.req()` messages instead. A relay counts as settled on
- * EOSE, CLOSED, ERROR or an auth wait — a refused REQ must not stall the batch.
+ * Pool subscriptions do not emit `"EOSE"` (gone since v6), so this opens one
+ * `relay.subscription()` per relay, which does. A relay counts as settled on
+ * EOSE, CLOSED, an error or an auth wait — a refused REQ must not stall the batch.
  * A timeout backstop bounds relays that go silent. onStatus distinguishes a
  * real EOSE from these incomplete outcomes; onEose remains a loading gate.
  *
- * Unlike `pool.subscription()`, `pool.req()` does not deduplicate across
- * relays, so events are deduped by id here.
+ * Per-relay streams do not deduplicate across relays, so events are deduped by
+ * id here.
  */
 export function streamWithEose(
   relays: string[],
@@ -279,18 +295,19 @@ export function streamWithEose(
     /** Backstop for relays that connect but never EOSE. Default 15s. */
     eoseTimeout?: number;
     /**
-     * Reopen after a clean CLOSED. Defaults to reopening after a delay.
-     * Never pass `true`: applesauce turns that into `repeat({ delay: of(null) })`,
-     * a synchronous loop — measured at >20k REQ frames per second against a
-     * relay that CLOSEs after EOSE.
+     * Reopen after a clean CLOSED, after `delay` ms, or `false` never to.
+     * Defaults to reopening after a delay. There is deliberately no `true`:
+     * applesauce turns that into `repeat({ delay: of(null) })`, a synchronous
+     * loop — measured at >20k REQ frames per second against a relay that
+     * CLOSEs after EOSE.
      */
-    resubscribe?: RelayReqOptions["resubscribe"];
+    resubscribe?: false | { delay: number };
     /**
      * Retry connection errors. Defaults to retrying for as long as the stream
      * is subscribed (`LIVE_RECONNECT`); a re-issued REQ resumes from where
      * that relay had got to rather than replaying its stored events.
      */
-    reconnect?: RelayReqOptions["reconnect"];
+    reconnect?: RelaySubscriptionOptions["reconnect"];
   },
 ): Observable<NostrEvent> {
   const {
@@ -372,31 +389,41 @@ export function streamWithEose(
     };
     report();
 
-    // req() swallows AuthRequiredError while waiting for authenticated$.
-    // The pool's status stream exposes the missing signal even if the relay
-    // never sends an AUTH challenge. Do not opt out of waitForAuth: that would
-    // tear down the read and prevent late authentication from repairing it.
+    // The relays the pool will actually open: `group()` applies the blocklist
+    // (already reflected in `targets`) and registers each `Relay`.
+    const relays = pool.group(targets).relays;
+
+    // A relay that refused the REQ with `auth-required` is not going to EOSE
+    // until someone authenticates, and applesauce now holds the read inside its
+    // auth phase without telling us. Settle it as "auth-required" from the
+    // relay-wide refusal flag (relay-auth-required.ts) so the gate does not
+    // run out the backstop. Do not opt out of waitForAuth: that would tear
+    // down the read and prevent late authentication from repairing it.
     //
-    // `authRequiredForRead` is sticky: applesauce clears it only when the
-    // socket resets, not when AUTH succeeds. An authenticated relay is not
-    // blocking reads, so a later REQ on the same connection must wait for its
-    // real EOSE instead of releasing the chat gate at once as "auth-required".
-    const authSub = pool.status$.subscribe((statuses) => {
-      let changed = false;
-      for (const [url, result] of results) {
-        const status = statuses[url];
-        if (!status || result === "eose") continue;
-        const blocked = status.authRequiredForRead && !status.authenticated;
-        if (blocked && result !== "auth-required") {
-          results.set(url, "auth-required");
-          changed = true;
-        } else if (!blocked && result === "auth-required") {
-          results.set(url, "pending");
-          changed = true;
-        }
-      }
-      if (changed) report();
-    });
+    // The flag is sticky until the socket resets, not cleared on AUTH. An
+    // authenticated relay is not blocking reads, so a later REQ on the same
+    // connection must wait for its real EOSE instead of releasing the chat
+    // gate at once as "auth-required".
+    const authSub = new Subscription();
+    for (const relay of relays) {
+      authSub.add(
+        combineLatest([
+          authRequiredForRead$(relay),
+          relay.authenticated$,
+        ]).subscribe(([refused, authenticated]) => {
+          const result = results.get(relay.url);
+          if (result === undefined || result === "eose") return;
+          const blocked = refused && !authenticated;
+          if (blocked && result !== "auth-required") {
+            results.set(relay.url, "auth-required");
+            report();
+          } else if (!blocked && result === "auth-required") {
+            results.set(relay.url, "pending");
+            report();
+          }
+        }),
+      );
+    }
 
     // Filtering at subscribe time only covers relays already blocked. A cold
     // load opens subscriptions BEFORE the kind-10006 event arrives over the
@@ -415,98 +442,127 @@ export function streamWithEose(
       if (dropped) report();
     });
 
-    const sub = pool
-      .req(targets, (relay) => cursors.get(relay.url)?.filters ?? filters, {
-        resubscribe,
-        reconnect,
-      })
-      .subscribe({
-        next: (message) => {
-          switch (message.type) {
-            case "EVENT": {
-              cursors.get(message.from)?.seen(message.event);
-              // Mirrors what pool.subscription({ eventStore }) did via
-              // mapEventsToStore: add every copy, emit the instance the store
-              // retained, and drop what the store rejects.
-              let event = message.event;
+    const settle = (url: string, result: RelayLoadResult) => {
+      // This outcome describes the initial history read. A relay may close
+      // its live tail AFTER a real EOSE without invalidating it.
+      if (!results.has(url) || results.get(url) === "eose") return;
+      results.set(url, result);
+      report();
+    };
 
-              // Verified here, not only by the store: a caller may pass
-              // `store: null` (a scroll run keeps its events out of the
-              // shared store), and the catch below emits the relay's copy
-              // when `add()` throws. Neither may be a way for an unsigned
-              // event to reach a subscriber. The store's own check reuses
-              // this verdict, so nothing is verified twice.
-              if (!isEventValid(event)) break;
+    const handleEvent = (url: string, incoming: NostrEvent) => {
+      cursors.get(url)?.seen(incoming);
+      // Mirrors what pool.subscription({ eventStore }) did via
+      // mapEventsToStore: add every copy, emit the instance the store
+      // retained, and drop what the store rejects.
+      let event = incoming;
 
-              if (store) {
-                let retained: NostrEvent | null;
-                try {
-                  // Every relay's copy is added, not just the first: each
-                  // carries its own seen-relay symbol and add() merges them
-                  // onto the retained event. Deduping first would leave events
-                  // looking like they came from one relay, thinning the relay
-                  // hints built from getSeenRelays().
-                  retained = store.add(event);
-                } catch (error) {
-                  console.error("[relay] failed to store event:", error);
-                  retained = event;
-                }
+      // Verified here, not only by the store: a caller may pass `store: null`
+      // (a scroll run keeps its events out of the shared store), and the catch
+      // below emits the relay's copy when `add()` throws. Neither may be a way
+      // for an unsigned event to reach a subscriber. The store's own check
+      // reuses this verdict, so nothing is verified twice.
+      if (!isEventValid(event)) return;
 
-                // null means the store refused it (e.g. expired). Upstream
-                // filtered these out, so don't emit them.
-                if (retained === null) break;
-                event = retained;
-              }
+      if (store) {
+        let retained: NostrEvent | null;
+        try {
+          // Every relay's copy is added, not just the first: each carries its
+          // own seen-relay symbol and add() merges them onto the retained
+          // event. Deduping first would leave events looking like they came
+          // from one relay, thinning the relay hints built from
+          // getSeenRelays().
+          retained = store.add(event);
+        } catch (error) {
+          console.error("[relay] failed to store event:", error);
+          retained = event;
+        }
 
-              // Emit once per event; pool.req() delivers one copy per relay,
-              // unlike pool.subscription().
-              if (seen.has(event.id)) break;
-              seen.add(event.id);
-              // Bounded so a long-lived stream can't grow without limit. Sets
-              // keep insertion order, so this evicts the oldest id.
-              if (seen.size > MAX_SEEN_IDS) {
-                seen.delete(seen.values().next().value as string);
-              }
-              subscriber.next(event);
-              break;
+        // null means the store refused it (e.g. expired). Upstream filtered
+        // these out, so don't emit them.
+        if (retained === null) return;
+        event = retained;
+      }
+
+      // Emit once per event; each relay delivers its own copy.
+      if (seen.has(event.id)) return;
+      seen.add(event.id);
+      // Bounded so a long-lived stream can't grow without limit. Sets keep
+      // insertion order, so this evicts the oldest id.
+      if (seen.size > MAX_SEEN_IDS) {
+        seen.delete(seen.values().next().value as string);
+      }
+      subscriber.next(event);
+    };
+
+    // One stream per relay. v7's `pool.req()` is a raw REQ with no auth wait,
+    // reconnect or resubscribe; `Relay.subscription()` carries that policy and
+    // still reports EOSE per relay. Resubscribing is done here rather than by
+    // applesauce so a clean CLOSED is visible: it settles the relay as
+    // "closed" before the REQ is reopened, as v6's CLOSED message did.
+    let open = relays.length;
+    const sub = new Subscription();
+    const finished = () => {
+      open--;
+      if (open > 0) return;
+      for (const [url, result] of results) {
+        if (result === "pending") results.set(url, "closed");
+      }
+      report();
+      subscriber.complete();
+    };
+    if (open === 0) {
+      open = 1;
+      finished();
+    }
+
+    for (const relay of relays) {
+      const url = relay.url;
+      const stream = defer(() =>
+        relay.subscription(() => cursors.get(url)?.filters ?? filters, {
+          reconnect,
+          resubscribe: false,
+          // v6 waited for authentication indefinitely; v7 gives up after
+          // 30s. Late authentication must still be able to repair a read.
+          authTimeout: false,
+        }),
+      ).pipe(
+        repeat({
+          delay: () => {
+            settle(url, "closed");
+            return resubscribe ? timer(resubscribe.delay) : EMPTY;
+          },
+        }),
+      );
+
+      sub.add(
+        stream.subscribe({
+          next: (response) => {
+            if (response === "EOSE") {
+              cursors.get(url)?.eose();
+              settle(url, "eose");
+            } else {
+              handleEvent(url, response);
             }
-            case "EOSE":
-            case "CLOSED":
-            case "ERROR":
-              if (message.type === "EOSE") cursors.get(message.from)?.eose();
-              // This outcome describes the initial history read. A relay may
-              // close its live tail AFTER a real EOSE without invalidating it.
-              if (
-                results.has(message.from) &&
-                results.get(message.from) !== "eose"
-              ) {
-                results.set(
-                  message.from,
-                  message.type === "EOSE"
-                    ? "eose"
-                    : message.type === "ERROR"
-                      ? "error"
-                      : "closed",
-                );
-                report();
-              }
-              break;
-            default:
-              break;
-          }
-        },
-        error: (error) => {
-          clearTimeout(eoseTimer);
-          subscriber.error(error);
-        },
-        complete: () => {
-          for (const [url, result] of results) {
-            if (result === "pending") results.set(url, "closed");
-          }
-          report();
-          subscriber.complete();
-        },
-      });
+          },
+          error: (error: unknown) => {
+            // A prefixed CLOSED (`error:`, `blocked:`, …) or a connection that
+            // ran out of retries. An auth phase that ended without access is
+            // reported as what it is.
+            settle(
+              url,
+              error instanceof AuthRequiredError ||
+                error instanceof AuthTimeoutError ||
+                error instanceof AuthHandlerError
+                ? "auth-required"
+                : "error",
+            );
+            finished();
+          },
+          complete: finished,
+        }),
+      );
+    }
 
     return () => {
       clearTimeout(eoseTimer);

@@ -7,17 +7,14 @@
  *
  * Two applesauce behaviours shape this:
  *
- * - `Relay.event()` wraps the EVENT in `waitForAuth(authRequiredForPublish$)`,
- *   and `receivedAuthRequiredForEvent` LATCHES for the whole `Relay` instance
- *   once a relay answers `auth-required` to any publish. Nothing authenticates
- *   on this pool, so after that latch every publish to that relay waits out its
- *   full timeout before failing. Hence `refusedRelays`: a relay that demanded
- *   auth once is skipped for the rest of the session rather than paid for
- *   again. (`resetState()` clears the latch on reconnect, so this memo is the
- *   only thing keeping the cost down.)
- * - `Relay.publish()` turns an `auth-required` OK into an `AuthRequiredError`
- *   and hands it to a retry operator. Retries are disabled here: retrying is
- *   what an app does when it intends to authenticate, and this one never will.
+ * - `Relay.publish()` answers an `auth-required` OK by entering an auth phase:
+ *   it waits (30s by default) for someone to authenticate and then resends.
+ *   Nothing authenticates on this pool, so that wait is pure cost —
+ *   `waitForAuth: false` ends the publish at the refusal instead, as an
+ *   `AuthRequiredError`. `refusedRelays` still skips a relay that demanded
+ *   auth once for the rest of the session rather than asking it again.
+ * - Retries are disabled: retrying is what an app does when it intends to
+ *   authenticate, and this one never will.
  */
 
 import { AuthRequiredError } from "applesauce-relay";
@@ -104,9 +101,12 @@ export async function publishGiftWrap(
         // A gift wrap is published one relay at a time so the sender can be
         // told which relays took it; blocked relays are rejected above.
         // eslint-disable-next-line no-restricted-syntax
-        const response = await dmPublishPool
-          .relay(relay)
-          .publish(wrap, { retries: 0, timeout: PUBLISH_TIMEOUT_MS });
+        const response = await dmPublishPool.relay(relay).publish(wrap, {
+          retries: 0,
+          timeout: PUBLISH_TIMEOUT_MS,
+          // Never wait for an authentication this pool will not perform.
+          waitForAuth: false,
+        });
 
         if (response.ok) return { relay, ok: true, authRequired: false };
 

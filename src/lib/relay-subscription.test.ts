@@ -17,6 +17,7 @@ import {
   type MockRelay,
 } from "@/test/mock-relay";
 import { setBlockedRelays } from "@/services/blocked-relays";
+import { authRequiredForRead$ } from "@/services/relay-auth-required";
 
 const OWNER = "a".repeat(64);
 
@@ -402,8 +403,9 @@ describe("streamWithEose load outcomes (#273)", () => {
   });
 
   it("does not flag a later read on an already-authenticated relay", async () => {
-    // applesauce clears authRequiredForRead only on socket reset, so it is
-    // still set after AUTH succeeds. A second read on that connection is not
+    // The auth-required flag (relay-auth-required.ts, v6's
+    // authRequiredForRead) clears only on socket reset, so it is still set
+    // after AUTH succeeds. A second read on that connection is not
     // blocked and must not release the EOSE gate before its real EOSE.
     const key = generateSecretKey();
     const event = signedEvent({}, key);
@@ -428,11 +430,9 @@ describe("streamWithEose load outcomes (#273)", () => {
         expect(firstStates.at(-1)?.status).toBe("complete"),
       );
       // The precondition this test exists for: the flag outlives the AUTH.
-      const statuses = await firstValueFrom(p.status$);
-      expect(statuses[`${r.url}/`]).toMatchObject({
-        authRequiredForRead: true,
-        authenticated: true,
-      });
+      const authed = p.relays.get(`${r.url}/`)!;
+      expect(await firstValueFrom(authRequiredForRead$(authed))).toBe(true);
+      expect(authed.authenticated).toBe(true);
 
       const states: RelayLoadState[] = [];
       const events: string[] = [];

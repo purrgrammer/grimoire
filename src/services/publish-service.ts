@@ -17,6 +17,7 @@ import {
   Subject,
   Observable,
   NEVER,
+  combineLatest,
   firstValueFrom,
   from,
   race,
@@ -34,6 +35,7 @@ import type { RelayStatus } from "applesauce-relay";
 import { normalizeURL } from "applesauce-core/helpers";
 import pool from "./relay-pool";
 import { isRelayBlocked } from "./blocked-relays";
+import { authRequiredForPublish$ } from "./relay-auth-required";
 import eventStore from "./event-store";
 
 // ============================================================================
@@ -115,8 +117,14 @@ export function isAuthRequiredPublishError(error: string | undefined): boolean {
   return !!error?.startsWith("auth-required:");
 }
 
-function isPublishBlockedOnAuth(status: RelayStatus | undefined): boolean {
-  return !!status?.authRequiredForPublish && !status.authenticated;
+interface PublishAuthState {
+  status: RelayStatus;
+  /** The relay answered an EVENT `OK false auth-required:` on this socket. */
+  refused: boolean;
+}
+
+function isPublishBlockedOnAuth(state: PublishAuthState | undefined): boolean {
+  return !!state?.refused && !state.status.authenticated;
 }
 
 // ============================================================================
@@ -226,8 +234,14 @@ class PublishService {
         // pool.publish returns array of { from: string, ok: boolean, message?: string }
         const publishing = pool.publish([relay], event);
         // group() registered the relay synchronously, so its status is here.
-        const status$ = pool.relays.get(normalizeURL(relay))?.status$;
-        let latest: RelayStatus | undefined;
+        const relayInstance = pool.relays.get(normalizeURL(relay));
+        const status$ = relayInstance
+          ? combineLatest([
+              relayInstance.status$,
+              authRequiredForPublish$(relayInstance),
+            ]).pipe(map(([status, refused]) => ({ status, refused })))
+          : undefined;
+        let latest: PublishAuthState | undefined;
         const responses = await firstValueFrom(
           race(
             from(publishing),
@@ -235,7 +249,9 @@ class PublishService {
               ? status$.pipe(
                   map((status) => {
                     latest = status;
-                    return isPublishBlockedOnAuth(status) && !status.challenge;
+                    return (
+                      isPublishBlockedOnAuth(status) && !status.status.challenge
+                    );
                   }),
                   distinctUntilChanged(),
                   // applesauce holds a refused EVENT until authenticated$ and

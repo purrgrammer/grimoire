@@ -1,7 +1,6 @@
 import {
   createEventLoader,
   createAddressLoader,
-  createTimelineLoader,
   createEventLoaderForStore,
 } from "applesauce-loaders/loaders";
 import type { EventPointer } from "nostr-tools/nip19";
@@ -523,9 +522,6 @@ function resolveOutboxRelays(pubkey: string): Observable<string[]> {
     }),
   );
 }
-
-// Timeline loader factory - creates loader for event feeds
-export { createTimelineLoader };
 
 /**
  * Setup unified event loader for automatic missing event loading

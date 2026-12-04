@@ -19,7 +19,8 @@
  * "these authors are authenticated here" instead of a settle timer.
  */
 
-import { firstValueFrom } from "rxjs";
+import { defer, EMPTY, firstValueFrom, merge } from "rxjs";
+import { filter, map, take, timeout } from "rxjs/operators";
 import type { Observable } from "rxjs";
 import { finalizeEvent } from "nostr-tools/pure";
 import type { NostrEvent } from "nostr-tools/pure";
@@ -361,22 +362,52 @@ export function streamAuthsSettled(
 export interface AuthableRelay {
   url: string;
   challenge: string | null;
-  /**
-   * Send a raw frame and resolve with the relay's `OK`.
-   *
-   * NOTE the verb, and do NOT reach for `relay.auth()` instead. Applesauce
-   * models NIP-42 as ONE identity per socket: `auth()` calls
-   * `authentication$.next(event)`, so every stream frame would overwrite the
-   * relay's record of who it is authenticated as — leaving `authenticatedAs$`
-   * reporting a derived stream address, and `relay-auth-manager` reading
-   * `authenticated$` as proof the USER authenticated when they never did.
-   * `event(evt, "AUTH")` sends the same frame and returns the same `OK`
-   * without touching that state.
-   */
-  event(
-    event: NostrEvent,
-    verb: "AUTH",
-  ): Observable<{ ok: boolean; message?: string }>;
+  /** Every frame the relay sends (applesauce `Relay.message$`). */
+  message$: Observable<unknown>;
+  /** Write one raw frame to the socket (applesauce `Relay.send`). */
+  send(message: unknown): void;
+}
+
+/** How long to wait for the relay's `OK` to one stream AUTH frame. */
+export const STREAM_AUTH_OK_TIMEOUT_MS = 10_000;
+
+/**
+ * Send one kind-22242 frame and resolve with the relay's `OK`.
+ *
+ * Do NOT reach for `relay.auth()`/`relay.authenticate()` instead. Since v7
+ * applesauce does model several identities per socket, but it does so in the
+ * state the rest of grimoire reads as "the user": `authenticated$` turns true
+ * when ANY pubkey is accepted, `authenticatedAs$` reports the most recent one,
+ * and `auth()` also writes the deprecated single-identity `authentication$`.
+ * A stream frame through it would leave `relay-auth-manager` believing the
+ * USER authenticated when they never did. A raw frame (v6 had a public
+ * `event(evt, "AUTH")` for this; v7 made it private) gets the same `OK`
+ * without touching that state.
+ */
+function sendAuthFrame(
+  relay: AuthableRelay,
+  event: NostrEvent,
+): Promise<{ ok: boolean; message?: string }> {
+  return firstValueFrom(
+    defer(() => {
+      // Listen before writing, so a fast OK cannot slip past.
+      const reply = relay.message$.pipe(
+        filter(
+          (m): m is [string, string, boolean, string?] =>
+            Array.isArray(m) && m[0] === "OK" && m[1] === event.id,
+        ),
+        take(1),
+        map(([, , ok, message]) => ({ ok: ok === true, message })),
+      );
+      return merge(
+        reply,
+        defer(() => {
+          relay.send(["AUTH", event]);
+          return EMPTY;
+        }),
+      );
+    }).pipe(timeout(STREAM_AUTH_OK_TIMEOUT_MS)),
+  );
 }
 
 /**
@@ -404,7 +435,7 @@ export async function authenticateStreams(
     const results = await Promise.all(
       chunk.map(async (event) => {
         try {
-          const res = await firstValueFrom(relay.event(event, "AUTH"));
+          const res = await sendAuthFrame(relay, event);
           return { pubkey: event.pubkey, ok: res.ok };
         } catch {
           return { pubkey: event.pubkey, ok: false };

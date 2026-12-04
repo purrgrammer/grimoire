@@ -5,12 +5,14 @@
  * by keys the client derived, never by the user. That makes it unlike every
  * other read in grimoire, in two ways that both bite:
  *
- * 1. **`waitForAuth` must be off.** applesauce holds a REQ until the relay
- *    reports the USER authenticated, and re-authenticates as the user when a
- *    REQ is refused. Neither ever satisfies a stream-authored filter. Left on,
- *    the read either deadlocks (`authenticated$` false) or resubscribes at
- *    round-trip speed — measured at ~17k REQ/s, which floods a third party's
- *    relay. Both failure modes are silent.
+ * 1. **No auth wait.** applesauce's high-level reads answer a refusal with an
+ *    auth phase that waits for (and asks for) the USER's authentication, which
+ *    never satisfies a stream-authored filter. Under v6 that either deadlocked
+ *    (`authenticated$` false) or resubscribed at round-trip speed — measured at
+ *    ~17k REQ/s, flooding a third party's relay. v7 bounds the phase (one
+ *    retry, 30s), but a refused plane read would still sit out the whole wait
+ *    and then be indistinguishable from a timeout. Both failure modes are
+ *    silent.
  * 2. **Refused must be distinguishable from empty.** `requestEvents()` swallows
  *    an `auth-required` CLOSED into an empty array, so the sweep cannot tell "no
  *    plane here" from "you may not read this plane" — and those call for
@@ -100,15 +102,14 @@ export async function planeRequest(
     };
   }
 
+  // `req()` is applesauce v7's raw REQ: one attempt, no auth wait, no
+  // reconnect, no resubscribe — exactly the policy the module docstring
+  // demands (v6 needed `waitForAuth`/`resubscribe`/`reconnect: false` for it).
+  // Never swap in `subscription()`/`request()`: those add the auth phase back.
+  //
   // a plane read is single-relay by design; guarded by isRelayBlocked() above.
   // eslint-disable-next-line no-restricted-syntax
-  const messages = pool.relay(relayUrl).req([filter], {
-    // See the module docstring. Changing either of these reintroduces a
-    // silent-failure mode that has already been measured.
-    waitForAuth: false,
-    resubscribe: false,
-    reconnect: false,
-  });
+  const messages = pool.relay(relayUrl).req([filter]);
 
   await firstValueFrom(
     messages.pipe(
@@ -204,15 +205,10 @@ export function planeStream(
       return;
     }
 
+    // Raw v7 REQ — no auth wait, reconnect or resubscribe; see planeRequest.
     // see planeRequest; guarded by isRelayBlocked() above.
     // eslint-disable-next-line no-restricted-syntax
-    const messages = pool.relay(relayUrl).req(filters, {
-      // See the module docstring. Changing any of these reintroduces a
-      // silent-failure mode that has already been measured.
-      waitForAuth: false,
-      resubscribe: false,
-      reconnect: false,
-    });
+    const messages = pool.relay(relayUrl).req(filters);
 
     const inner = messages.subscribe({
       next: (message) => {
