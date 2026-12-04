@@ -92,6 +92,8 @@ export interface EditionSpec {
 export interface V2Community {
   owner: Actor;
   cid: Uint8Array;
+  /** The epoch-0 `community_root`; throwaway. */
+  root: Uint8Array;
   cidHex: string;
   everyone: Uint8Array;
   binding: string;
@@ -117,6 +119,7 @@ export function v2Community(
   return {
     owner,
     cid,
+    root: random32(),
     cidHex: bytesToHex(cid),
     everyone,
     binding,

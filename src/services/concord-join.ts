@@ -387,7 +387,15 @@ export async function authenticateRoot(
   // link is no different from a Direct Invite here: the keys would seat a
   // member every honest client drops.
   await prepareControlFold(editions, material.id);
-  const folded = foldControlState(editions, material.id, owner);
+  const folded = foldControlState(
+    editions,
+    material.id,
+    owner,
+    undefined,
+    undefined,
+    false,
+    material,
+  );
   if (folded.banned.has(pubkey.toLowerCase())) return { outcome: "banned" };
   return { outcome: "anchored" };
 }

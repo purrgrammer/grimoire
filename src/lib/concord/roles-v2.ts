@@ -149,18 +149,34 @@ function toDecoded(p: ParsedEdition): DecodedEvent {
 }
 
 /**
- * The identity the fold needs. The library reads `community_id` and `owner`
- * for authority, and `root_epoch` only for the genesis-anchor shape; channel
- * keys open sealed private-channel metadata (CORD-03 §2), which this slice
- * does not hand over, so a sealed v2 channel definition reads as unopened.
+ * The keys the fold reads besides identity. `community_root` and `root_epoch`
+ * are not only the genesis-anchor shape: a Writers ledger (vsk 18) makes the
+ * library derive the Control address from them, and an empty root throws.
  */
-function materialOf(communityId: Uint8Array, ownerHex: string): JoinMaterial {
+export interface RolesV2Keys {
+  root: Uint8Array;
+  rootEpoch: bigint;
+  /** The split Control address; absent on a legacy pre-split epoch. */
+  controlPk?: string;
+}
+
+/**
+ * The material the fold needs. Channel keys open sealed private-channel
+ * metadata (CORD-03 §2), which this slice does not hand over, so a sealed v2
+ * channel definition reads as unopened.
+ */
+function materialOf(
+  communityId: Uint8Array,
+  ownerHex: string,
+  keys: RolesV2Keys | undefined,
+): JoinMaterial {
   return {
     community_id: bytesToHex(communityId),
     owner: ownerHex,
     owner_salt: "",
-    community_root: "",
-    root_epoch: 0,
+    community_root: keys ? bytesToHex(keys.root) : "",
+    root_epoch: keys ? Number(keys.rootEpoch) : 0,
+    ...(keys?.controlPk ? { control_pk: keys.controlPk.toLowerCase() } : {}),
     channels: [],
     relays: [],
     name: "",
@@ -363,6 +379,7 @@ export function foldRolesV2(
   communityId: Uint8Array,
   ownerHex: string,
   tracking: boolean,
+  keys?: RolesV2Keys,
 ): FoldedControl | undefined {
   const cidHex = bytesToHex(communityId);
   const previous = tracking ? continuity.get(cidHex) : undefined;
@@ -374,11 +391,23 @@ export function foldRolesV2(
     // would be the flag-day failure this module exists to fix, silently.
     throw new Error("Roles v2 fold requested before the library was loaded");
   }
-  const state = engine.foldControl(
-    editions.map(toDecoded),
-    materialOf(communityId, ownerHex),
-    previous,
-  );
+  let state: CommunityState;
+  try {
+    state = engine.foldControl(
+      editions.map(toDecoded),
+      materialOf(communityId, ownerHex, keys),
+      previous,
+    );
+  } catch (err) {
+    // The library's folds are meant to be total; one that throws must not
+    // take the Community down with it. The legacy fold is what `main` did
+    // for every Community, so it is the floor: never worse than before.
+    console.warn(
+      `[concord] ${cidHex.slice(0, 8)}: Roles v2 fold failed, folding the legacy Roster`,
+      err,
+    );
+    return undefined;
+  }
   if (!state.everyone && !state.controlVerification?.activation) {
     return undefined;
   }

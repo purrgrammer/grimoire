@@ -76,7 +76,12 @@ import {
   type ChannelMetadata,
   type CommunityMetadata,
 } from "@/lib/concord/types";
-import { foldRolesV2, loadRolesV2, needsRolesV2 } from "@/lib/concord/roles-v2";
+import {
+  foldRolesV2,
+  loadRolesV2,
+  needsRolesV2,
+  type RolesV2Keys,
+} from "@/lib/concord/roles-v2";
 import { bootstrapHead, fold, type Edition } from "@/lib/concord/version";
 
 // ── Parsing ──────────────────────────────────────────────────────────────────
@@ -677,6 +682,7 @@ export function foldControlState(
   priorHeads?: Map<string, EntityHead>,
   snapshotIds?: Set<string>,
   tracking = false,
+  keys?: RolesV2Keys,
 ): FoldedControl {
   const cidHex = bytesToHex(communityId);
   const floorSig = priorHeads
@@ -688,7 +694,7 @@ export function foldControlState(
   // snapshotIds is part of the key: attribution can change (a re-wrap arriving)
   // without the edition set changing, and must not serve a stale fold.
   const snapSig = snapshotIds ? [...snapshotIds].sort().join(",") : "";
-  const memoKey = `${cidHex}:${ownerHex}:${floorSig}:${snapSig}:${editions
+  const memoKey = `${cidHex}:${ownerHex}:${floorSig}:${snapSig}:${tracking ? "t" : ""}:${editions
     .map((e) => e.opened.rumorId)
     .sort()
     .join(",")}`;
@@ -699,7 +705,19 @@ export function foldControlState(
   // the move changes who is authorized for every entity, not just the Roles,
   // so a mixed fold would have no single answer. The legacy Roster below stays
   // grimoire's own for every Community that never published `@everyone`.
-  const v2 = foldRolesV2(editions, communityId, ownerHex, tracking);
+  // A Refounded Community folds its current-epoch snapshot, as the legacy
+  // fold's snapshot arm does: older epochs' fragments would anchor a chain
+  // the compaction left dangling, seat a stale head and report it incomplete
+  // on every sweep (CORD-06 §3).
+  const v2 = foldRolesV2(
+    snapshotIds
+      ? editions.filter((e) => snapshotIds.has(e.opened.rumorId))
+      : editions,
+    communityId,
+    ownerHex,
+    tracking,
+    keys,
+  );
   if (v2) {
     for (const k of foldMemo.keys())
       if (k.startsWith(`${cidHex}:`)) foldMemo.delete(k);

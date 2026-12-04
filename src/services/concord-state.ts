@@ -155,6 +155,7 @@ export async function foldStoredControl(
     floors.get(key),
     snapshotIds,
     true,
+    community,
   );
 
   // Raise the floor from this fold's accepted heads — upward only. See the

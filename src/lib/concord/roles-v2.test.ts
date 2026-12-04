@@ -62,14 +62,20 @@ const ADMIN_BITS =
   Permissions.BAN |
   Permissions.MANAGE_MESSAGES;
 
-function fold(c: V2Community, events: OpenedEvent[], tracking = false) {
+function fold(
+  c: V2Community,
+  events: OpenedEvent[],
+  tracking = false,
+  snapshot?: OpenedEvent[],
+) {
   return foldControlState(
     openControlEditions(events),
     c.cid,
     c.owner.pk,
     undefined,
-    undefined,
+    snapshot ? new Set(snapshot.map((e) => e.rumorId)) : undefined,
     tracking,
+    { root: c.root, rootEpoch: snapshot ? 1n : 0n },
   );
 }
 
@@ -628,3 +634,107 @@ function markedHashOf(e: OpenedEvent): Uint8Array {
     e.author,
   );
 }
+
+describe("inputs the adapter must hand over (review of #476)", () => {
+  /** A Writers ledger (vsk 18): the library derives the Control address for it. */
+  function writers(c: V2Community, by: { sk: Uint8Array; pk: string }) {
+    const channel = random32();
+    return c.edition({
+      vsk: "18",
+      eid: coordinate(c.cid, "concord/writers", channel),
+      content: {
+        channel: bytesToHex(channel),
+        ledger: [{ at: 1_800_000_000_000, open: true }],
+      },
+      by,
+      // The library reads a ledger entry only within ten minutes of its rumor.
+      createdAt: 1_800_000_000,
+    }).event;
+  }
+
+  it("folds a v2 Community whose plane carries a Writers ledger", () => {
+    const c = v2Community();
+    const { admin, events } = activated(c);
+    const folded = fold(c, [...events, writers(c, c.owner)]);
+    expect(folded.rolesV2).toBe(true);
+    expect(hasPermission(folded.roster, admin.pk, Permissions.BAN)).toBe(true);
+  });
+
+  it("keeps a legacy Community on its own fold when a key holder plants @everyone and a ledger", () => {
+    const c = v2Community();
+    const mallory = actor();
+    const roleId = random32();
+    const member = actor();
+    const legacy = [
+      c.edition({
+        vsk: "1",
+        eid: roleId,
+        content: {
+          role_id: bytesToHex(roleId),
+          name: "Mods",
+          position: 1,
+          permissions: Permissions.KICK.toString(),
+          scope: { kind: "server" },
+          color: 0,
+        },
+        by: c.owner,
+        marked: false,
+      }).event,
+      c.edition({
+        vsk: "3",
+        eid: c.grantEid(member.pk),
+        content: { member: member.pk, role_ids: [bytesToHex(roleId)] },
+        by: c.owner,
+        marked: false,
+      }).event,
+    ];
+    const planted = [
+      c.edition({
+        vsk: "13",
+        eid: c.everyone,
+        content: { permissions: ADMIN_BITS.toString() },
+        by: mallory,
+      }).event,
+      writers(c, mallory),
+    ];
+    const folded = fold(c, [...legacy, ...planted]);
+    expect(folded.rolesV2).toBeUndefined();
+    expect(hasPermission(folded.roster, member.pk, Permissions.KICK)).toBe(
+      true,
+    );
+  });
+
+  it("folds a Refounded v2 Community from its snapshot, not older fragments", () => {
+    // Old epoch: metadata v1 → v2. The compaction carries v4, whose
+    // predecessor v3 nobody serves any more, plus the Roster.
+    const c = v2Community();
+    const { events } = activated(c);
+    const m1 = c.edition({
+      vsk: "0",
+      eid: c.cid,
+      content: { name: "old1", relays: [] },
+      by: c.owner,
+    });
+    const m2 = c.edition({
+      vsk: "0",
+      eid: c.cid,
+      content: { name: "old2", relays: [] },
+      by: c.owner,
+      version: 2n,
+      prev: m1.hash,
+    });
+    const m4 = c.edition({
+      vsk: "0",
+      eid: c.cid,
+      content: { name: "NEW4", relays: [] },
+      by: c.owner,
+      version: 4n,
+      prev: random32(),
+    });
+    const snapshot = [...events, m4.event];
+    const folded = fold(c, [m1.event, m2.event, ...snapshot], true, snapshot);
+    expect(folded.rolesV2).toBe(true);
+    expect(folded.metadata?.name).toBe("NEW4");
+    expect(folded.incomplete).toEqual([]);
+  });
+});
