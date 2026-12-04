@@ -26,6 +26,8 @@ export function timelineSignature(messages: readonly Message[]): string {
  *   did not go.
  * - `deleted`: a moderator's removal keeps the same id and timestamp, so a
  *   signature blind to it leaves the withheld content on screen.
+ * - `collapsed`: a Channel policy change (CORD-04 §8) collapses or restores a
+ *   post without touching its id or content.
  * - reaction ids: Concord's reactions are sealed inside wraps and folded into
  *   the message rather than arriving as their own row, so a reaction — anyone's,
  *   not just the viewer's — changes nothing else about the timeline. The ids
@@ -37,5 +39,5 @@ function fieldsOf(message: Message): string {
   const reacted = reactions?.map((r) => r.id).join("+") ?? "";
   return `${message.id}:${message.delivery ?? ""}:${
     message.metadata?.deleted ? "x" : ""
-  }:${reacted}`;
+  }:${message.metadata?.collapsed ? "c" : ""}:${reacted}`;
 }

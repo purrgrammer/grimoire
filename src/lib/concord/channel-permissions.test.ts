@@ -374,3 +374,56 @@ describe("Tenure (CORD-04 §9)", () => {
     );
   });
 });
+
+describe("where §8 must not judge (review of #478)", () => {
+  it("judges nothing in a Private Channel whose sealed creator this client can't read", () => {
+    const c = v2Community();
+    const b = base(c);
+    const channel = random32();
+    // Plain private form: the library reads no creator from it, exactly as
+    // for a seal it can't open, and would resolve the creator to nothing.
+    const sealed = c.edition({
+      vsk: "2",
+      eid: channel,
+      content: { name: "mods", private: true },
+      by: c.owner,
+    }).event;
+    const folded = fold(c, [...b.events, sealed]);
+    const ch = bytesToHex(channel);
+    expect(channelPermissionsOf(folded, ch, actor().pk)).toBeUndefined();
+    const m = chatModerationOf(folded, c.cid, ch);
+    expect(m.canPost?.(actor().pk) ?? true).toBe(true);
+    expect(m.canReact?.(actor().pk) ?? true).toBe(true);
+  });
+
+  it("doesn't collapse posts where a Writers ledger routes them", () => {
+    const c = v2Community();
+    const a = announcements(c);
+    // Dated now: the fold authorizes no ledger entry over an hour ahead.
+    const createdAt = Math.floor(Date.now() / 1000) - 60;
+    const ledger = c.edition({
+      vsk: "18",
+      eid: coordinate(c.cid, "concord/writers", a.channel),
+      content: {
+        channel: bytesToHex(a.channel),
+        ledger: [
+          {
+            at: createdAt * 1000,
+            epoch: 1,
+            writer: actor().pk,
+            root: 0,
+            by: c.owner.pk,
+            certifier: c.owner.pk,
+          },
+        ],
+      },
+      by: c.owner,
+      createdAt,
+    }).event;
+    const folded = fold(c, [...a.events, ledger]);
+    const m = chatModerationOf(folded, c.cid, bytesToHex(a.channel));
+    expect(m.canPost).toBeUndefined();
+    // Reactions are judged in any Channel.
+    expect(m.canReact).toBeDefined();
+  });
+});

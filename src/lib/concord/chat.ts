@@ -44,7 +44,7 @@ import {
   Permissions,
   permsContain,
 } from "@/lib/concord/roles";
-import { channelPermissionsOf } from "@/lib/concord/roles-v2";
+import { channelPermissionsOf, collapsesPostsIn } from "@/lib/concord/roles-v2";
 import {
   KIND_CALENDAR_DATE,
   KIND_CALENDAR_TIME,
@@ -361,7 +361,11 @@ function channelGates(
     return p === undefined || permsContain(p, bit);
   };
   return {
-    canPost: (author) => holds(author, Permissions.SEND_MESSAGES),
+    ...(collapsesPostsIn(folded, channelIdHex)
+      ? {
+          canPost: (author: string) => holds(author, Permissions.SEND_MESSAGES),
+        }
+      : {}),
     canReact: (author) => holds(author, Permissions.ADD_REACTIONS),
   };
 }

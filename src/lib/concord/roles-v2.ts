@@ -116,6 +116,22 @@ let engine:
 const states = new WeakMap<FoldedControl, CommunityState>();
 
 /**
+ * Whether a reader collapses posts here by SEND_MESSAGES (CORD-04 §8): only in
+ * an OPEN Channel. Where a Writers ledger routes posts (a restricted Channel,
+ * CORD-03 §1) the writer key decides at posting time, so a later demotion must
+ * not reach back over what was posted — the library's own reader
+ * (`messageCollapseReason`) skips the check there too.
+ */
+export function collapsesPostsIn(
+  folded: FoldedControl,
+  channelIdHex: string,
+): boolean {
+  const state = states.get(folded);
+  const ledgers = state?.controlVerification?.writerLedgers;
+  return !!state && !ledgers?.has(channelIdHex.toLowerCase());
+}
+
+/**
  * A member's resolved permissions IN one Channel (CORD-04 §8), or undefined
  * when this fold cannot say: not on Roles v2, rehydrated without its state,
  * or the Channel's policy is unsettled. Undefined is never a deny.
@@ -127,10 +143,16 @@ export function channelPermissionsOf(
 ): bigint | undefined {
   const state = states.get(folded);
   if (!state || !engine) return undefined;
+  const id = channelIdHex.toLowerCase();
+  const channel = state.channels.find((c) => c.channel_id === id);
+  // A Private Channel opens to its sealed `creator` (CORD-04 §8), and this
+  // slice hands the library no channel keys to open the seal: the creator
+  // reads as nobody and the library would deny them. Unknown, not a deny.
+  if (!channel || channel.private) return undefined;
   try {
     return engine.communityChannelPermissions(
       state,
-      channelIdHex.toLowerCase(),
+      id,
       memberHex.toLowerCase(),
     );
   } catch {
