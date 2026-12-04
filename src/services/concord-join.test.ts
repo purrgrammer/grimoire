@@ -1,4 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { nip44 } from "nostr-tools";
 import {
   finalizeEvent,
@@ -6,30 +15,49 @@ import {
   getPublicKey,
 } from "nostr-tools/pure";
 import type { EventTemplate, NostrEvent } from "nostr-tools/pure";
+import { RelayPool } from "applesauce-relay";
 
 import {
+  banlistLocator,
   bytesToHex,
   communityIdOf,
+  controlGroupKey,
   hex32,
   random32,
 } from "@/lib/concord/derive";
+import { buildEditionRumor } from "@/lib/concord/edition";
 import {
   KIND_COMMUNITY_LIST,
   KIND_COMMUNITY_LIST_LEGACY,
   KIND_JOIN_LEAVE,
   KIND_SEAL_ENCRYPTED,
+  KIND_SEAL_PLAINTEXT,
   KIND_WRAP,
+  VSK_BANLIST,
+  VSK_CHANNEL,
+  VSK_METADATA,
 } from "@/lib/concord/kinds";
 import type { InviteBundle } from "@/lib/concord/invite";
+import { sealRumor, wrapSeal } from "@/lib/concord/stream";
+import type { Community } from "@/lib/concord/types";
+import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 
 const readListSlotsForWrite = vi.hoisted(() => vi.fn());
 const mirroredMembershipCount = vi.hoisted(() => vi.fn(async () => 0));
 const syncCommunities = vi.hoisted(() => vi.fn(async () => ({})));
+const loadStoredCommunities = vi.hoisted(() =>
+  vi.fn(async (): Promise<Community[]> => []),
+);
 vi.mock("@/services/concord-communities", () => ({
   readListSlotsForWrite,
   mirroredMembershipCount,
   syncCommunities,
+  loadStoredCommunities,
 }));
+const dissolvedAt = vi.hoisted(() =>
+  vi.fn(async (): Promise<number | undefined> => undefined),
+);
+vi.mock("@/services/concord-dissolution", () => ({ dissolvedAt }));
 const publishEvent = vi.hoisted(() =>
   vi.fn(async (_event: NostrEvent) => undefined),
 );
@@ -59,20 +87,92 @@ const signer = {
 const ownerSk = generateSecretKey();
 const OWNER = getPublicKey(ownerSk);
 const SALT = random32();
+const CID = communityIdOf(hex32(OWNER), SALT);
+/** The Community's real root: what its Control Plane is wrapped under. */
+const ROOT = random32();
+
+const ownerSigner = {
+  signEvent: async (template: EventTemplate) =>
+    finalizeEvent(template, ownerSk) as NostrEvent,
+};
+
+/**
+ * One Control edition as the relay holds it: a plaintext-sealed kind-3308
+ * rumor, wrapped at the LEGACY control address of `root` (no `control_pk`, so
+ * the root-derived key is address, signer and read key at once).
+ */
+async function controlWrap(opts: {
+  root?: Uint8Array;
+  communityId?: Uint8Array;
+  epoch?: bigint;
+  vsk: string;
+  entityId: Uint8Array;
+  content: unknown;
+  actor?: {
+    pubkey: string;
+    signEvent: (t: EventTemplate) => Promise<NostrEvent>;
+  };
+  createdAtSecs?: number;
+}): Promise<NostrEvent> {
+  const actor = opts.actor ?? {
+    pubkey: OWNER,
+    signEvent: ownerSigner.signEvent,
+  };
+  const group = controlGroupKey(
+    opts.root ?? ROOT,
+    opts.communityId ?? CID,
+    opts.epoch ?? 0n,
+  );
+  const rumor = buildEditionRumor({
+    vsk: opts.vsk,
+    entityId: opts.entityId,
+    version: 1n,
+    content: JSON.stringify(opts.content),
+    actorPubkey: actor.pubkey,
+    createdAtSecs: opts.createdAtSecs ?? 1_700_000_000,
+  });
+  const seal = await sealRumor(rumor, KIND_SEAL_PLAINTEXT, group, actor);
+  return wrapSeal(seal, group);
+}
+
+/** The owner's genesis metadata edition (CORD-02 §1), the epoch-0 anchor. */
+const genesis = () =>
+  controlWrap({ vsk: VSK_METADATA, entityId: CID, content: { name: "Test" } });
+
+let relay: MockRelay;
+let pool: RelayPool;
+
+/** Serve this plane from the mock relay the default bundle points at. */
+async function serve(events: NostrEvent[]) {
+  await relay?.close();
+  relay = await startMockRelay({ kind: "normal", events });
+}
+
+beforeAll(async () => {
+  pool = new RelayPool();
+  await serve([await genesis()]);
+});
+afterAll(async () => {
+  await relay?.close();
+  pool.close();
+});
 
 function bundleOf(over: Partial<InviteBundle> = {}): InviteBundle {
   return {
-    community_id: bytesToHex(communityIdOf(hex32(OWNER), SALT)),
+    community_id: bytesToHex(CID),
     owner: OWNER,
     owner_salt: bytesToHex(SALT),
-    community_root: bytesToHex(random32()),
+    community_root: bytesToHex(ROOT),
     root_epoch: 0,
     channels: [],
-    relays: ["wss://community.example"],
+    relays: [relay.url],
     name: "Test",
     ...over,
   };
 }
+
+const join = (bundle: InviteBundle) =>
+  joinFromInvite(bundle, pubkey, signer, { pool });
 
 /** 32 bytes of hex as the unpadded base64url a fragment is written in. */
 function b64(hex: string): string {
@@ -96,6 +196,10 @@ beforeEach(() => {
   readListSlotsForWrite.mockResolvedValue({ slots: [], unreadable: 0 });
   mirroredMembershipCount.mockReset();
   mirroredMembershipCount.mockResolvedValue(0);
+  loadStoredCommunities.mockReset();
+  loadStoredCommunities.mockResolvedValue([]);
+  dissolvedAt.mockReset();
+  dissolvedAt.mockResolvedValue(undefined);
   publishEvent.mockClear();
   publishWrap.mockClear();
   syncCommunities.mockClear();
@@ -117,7 +221,7 @@ describe("joinFromInvite", () => {
       unreadable: 0,
     });
     const bundle = bundleOf();
-    const outcome = await joinFromInvite(bundle, pubkey, signer);
+    const outcome = await join(bundle);
 
     expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
     const list = publishedList();
@@ -135,9 +239,7 @@ describe("joinFromInvite", () => {
     // The write replaces the coordinate, so publishing over a slot this client
     // cannot read destroys every membership in it — keys included.
     readListSlotsForWrite.mockResolvedValue({ slots: [], unreadable: 1 });
-    await expect(joinFromInvite(bundleOf(), pubkey, signer)).rejects.toThrow(
-      JoinError,
-    );
+    await expect(join(bundleOf())).rejects.toThrow(JoinError);
     expect(publishEvent).not.toHaveBeenCalled();
     expect(publishWrap).not.toHaveBeenCalled();
   });
@@ -145,14 +247,12 @@ describe("joinFromInvite", () => {
   it("REFUSES to write when no relay served a List the vault says exists", async () => {
     readListSlotsForWrite.mockResolvedValue({ slots: [], unreadable: 0 });
     mirroredMembershipCount.mockResolvedValue(3);
-    await expect(joinFromInvite(bundleOf(), pubkey, signer)).rejects.toThrow(
-      /could not be read/,
-    );
+    await expect(join(bundleOf())).rejects.toThrow(/could not be read/);
     expect(publishEvent).not.toHaveBeenCalled();
   });
 
   it("writes a first List when the member genuinely has none", async () => {
-    await joinFromInvite(bundleOf(), pubkey, signer);
+    await join(bundleOf());
     const event = publishEvent.mock.calls[0][0];
     expect(event.kind).toBe(KIND_COMMUNITY_LIST_LEGACY);
     expect(publishedList().entries).toHaveLength(1);
@@ -171,7 +271,7 @@ describe("joinFromInvite", () => {
       ],
       unreadable: 0,
     });
-    await joinFromInvite(bundleOf(), pubkey, signer);
+    await join(bundleOf());
     const event = publishEvent.mock.calls[0][0];
     expect(event.kind).toBe(KIND_COMMUNITY_LIST);
     expect(event.tags).toEqual([["d", "1"]]);
@@ -209,7 +309,7 @@ describe("joinFromInvite", () => {
       unreadable: 0,
     });
     const bundle = bundleOf();
-    const outcome = await joinFromInvite(bundle, pubkey, signer);
+    const outcome = await join(bundle);
 
     expect(outcome.listKinds).toEqual([
       KIND_COMMUNITY_LIST_LEGACY,
@@ -264,7 +364,7 @@ describe("joinFromInvite", () => {
       ],
       unreadable: 0,
     });
-    await joinFromInvite(bundleOf(), pubkey, signer);
+    await join(bundleOf());
     expect(publishEvent.mock.calls).toHaveLength(1);
     expect(publishEvent.mock.calls[0][0].tags).toEqual([["d", "0"]]);
   });
@@ -295,7 +395,7 @@ describe("joinFromInvite", () => {
     publishEvent.mockImplementationOnce(async () => {
       throw new Error("every relay refused it");
     });
-    const outcome = await joinFromInvite(bundleOf(), pubkey, signer);
+    const outcome = await join(bundleOf());
     expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
   });
 
@@ -328,7 +428,7 @@ describe("joinFromInvite", () => {
       unreadable: 0,
     });
     const bundle = bundleOf();
-    const outcome = await joinFromInvite(bundle, pubkey, signer);
+    const outcome = await join(bundle);
 
     // The retired List still lands — with its own contents plus the join, and
     // without the oversized membership the union would have carried across.
@@ -363,24 +463,20 @@ describe("joinFromInvite", () => {
       ],
       unreadable: 0,
     });
-    await expect(joinFromInvite(bundleOf(), pubkey, signer)).rejects.toThrow(
-      /too large/,
-    );
+    await expect(join(bundleOf())).rejects.toThrow(/too large/);
     expect(publishEvent).not.toHaveBeenCalled();
   });
 
   it("refuses an expired invite, before anything is signed", async () => {
     const stale = bundleOf({ expires_at: Date.now() - 1000 });
-    await expect(joinFromInvite(stale, pubkey, signer)).rejects.toThrow(
-      /expired/,
-    );
+    await expect(join(stale)).rejects.toThrow(/expired/);
     expect(publishEvent).not.toHaveBeenCalled();
   });
 
   it("announces the join at the guestbook, sealed and wrapped", async () => {
-    await joinFromInvite(bundleOf(), pubkey, signer);
+    await join(bundleOf());
     const [relays, wrap] = publishWrap.mock.calls[0];
-    expect(relays).toEqual(["wss://community.example"]);
+    expect(relays).toEqual([relay.url]);
     expect(wrap.kind).toBe(KIND_WRAP);
     // The rumor is sealed ENCRYPTED (CORD-02 §5) — only the Control Plane is
     // plaintext — so the wrap opens to a 20013 seal, never a bare rumor.
@@ -393,8 +489,176 @@ describe("joinFromInvite", () => {
     // The Guestbook is off-consensus: a failure costs a row in a members list,
     // never access.
     publishWrap.mockRejectedValueOnce(new Error("every relay refused"));
-    const outcome = await joinFromInvite(bundleOf(), pubkey, signer);
+    const outcome = await join(bundleOf());
     expect(outcome.guestbook).toBe("failed");
     expect(publishEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("joinFromInvite — authenticating the root (CORD-05 §1, §6)", () => {
+  /** A held membership, as the vault rehydrates it. */
+  function heldCommunity(over: Partial<Community> = {}): Community {
+    return {
+      id: CID,
+      idHex: bytesToHex(CID),
+      owner: OWNER,
+      ownerSalt: SALT,
+      root: ROOT,
+      rootEpoch: 0n,
+      heldRoots: [],
+      privateChannels: [],
+      relays: [relay.url],
+      name: "Test",
+      ...over,
+    };
+  }
+
+  afterEach(async () => {
+    // Most cases swap the served plane; put the anchored one back.
+    await serve([await genesis()]);
+  });
+
+  it("accepts when the owner's genesis metadata opens under the delivered keys", async () => {
+    const outcome = await join(bundleOf());
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
+  });
+
+  it("writes NOTHING when the plane read whole holds no anchor", async () => {
+    // "The verdict is drawn from absence, so it trusts only a complete read: an
+    // empty or unreachable plane defers the join, never waves it through."
+    await serve([]);
+    await expect(join(bundleOf())).rejects.toThrow(/not accepted/);
+    expect(publishEvent).not.toHaveBeenCalled();
+    expect(publishWrap).not.toHaveBeenCalled();
+    expect(readListSlotsForWrite).not.toHaveBeenCalled();
+  });
+
+  it("defers, rather than refuses, when no relay could be read", async () => {
+    await expect(
+      join(bundleOf({ relays: ["ws://127.0.0.1:1"] })),
+    ).rejects.toThrow(/could not be read/);
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a real Community's identity paired with an attacker's root", async () => {
+    // The owner proof passes — community_id, owner and salt are the real ones,
+    // riding in every bundle — but the genesis lives under ROOT, and the plane
+    // this root addresses is empty.
+    const forged = bundleOf({ community_root: bytesToHex(random32()) });
+    await expect(join(forged)).rejects.toThrow(/not accepted/);
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it("refuses another Community's genesis re-wrapped under the attacker's root", async () => {
+    // The attacker owns a Community too, and re-wraps ITS genesis (the owner's
+    // genuine signature) at the address the forged root derives: the eid names
+    // the other Community, so it anchors nothing here.
+    const attackerRoot = random32();
+    const otherSalt = random32();
+    const otherCid = communityIdOf(hex32(OWNER), otherSalt);
+    await serve([
+      await controlWrap({
+        root: attackerRoot,
+        communityId: CID,
+        vsk: VSK_METADATA,
+        entityId: otherCid,
+        content: { name: "Other" },
+      }),
+    ]);
+    await expect(
+      join(bundleOf({ community_root: bytesToHex(attackerRoot) })),
+    ).rejects.toThrow(/not accepted/);
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it("on a rotated plane wants the Community's metadata head AND an owner-signed edition", async () => {
+    // Compaction re-wraps current heads: the metadata head may be an admin's,
+    // and the owner's signature can be on anything that survived.
+    const adminSk = generateSecretKey();
+    const admin = {
+      pubkey: getPublicKey(adminSk),
+      signEvent: async (t: EventTemplate) =>
+        finalizeEvent(t, adminSk) as NostrEvent,
+    };
+    const rotated = random32();
+    const at = { root: rotated, epoch: 2n };
+    const metadataHead = await controlWrap({
+      ...at,
+      vsk: VSK_METADATA,
+      entityId: CID,
+      content: { name: "Renamed" },
+      actor: admin,
+    });
+    const ownerChannel = await controlWrap({
+      ...at,
+      vsk: VSK_CHANNEL,
+      entityId: random32(),
+      content: { name: "general", private: false },
+    });
+    // `serve` restarts the relay on a fresh port, so the bundle is built after
+    // each serve to point at the live one.
+    const bundle = () =>
+      bundleOf({ community_root: bytesToHex(rotated), root_epoch: 2 });
+
+    await serve([metadataHead]);
+    await expect(join(bundle())).rejects.toThrow(/not accepted/);
+
+    await serve([metadataHead, ownerChannel]);
+    const outcome = await join(bundle());
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
+  });
+
+  it("refuses a Community whose Banlist names the joiner", async () => {
+    await serve([
+      await genesis(),
+      await controlWrap({
+        vsk: VSK_BANLIST,
+        entityId: banlistLocator(CID),
+        content: [pubkey],
+        createdAtSecs: 1_700_000_001,
+      }),
+    ]);
+    await expect(join(bundleOf())).rejects.toThrow(/banned/);
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a Community this client holds as dissolved, without a relay read", async () => {
+    dissolvedAt.mockResolvedValue(7_000);
+    await expect(
+      join(bundleOf({ relays: ["ws://127.0.0.1:1"] })),
+    ).rejects.toThrow(/dissolved/);
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a bundle whose base differs from the membership already held", async () => {
+    loadStoredCommunities.mockResolvedValue([heldCommunity()]);
+    for (const over of [
+      { community_root: bytesToHex(random32()) },
+      { root_epoch: 1 },
+      { control_pk: "ab".repeat(32) },
+    ]) {
+      await expect(join(bundleOf(over))).rejects.toThrow(/do not match/);
+    }
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it("lets a matching bundle fill gaps without re-reading the plane", async () => {
+    // The held root was authenticated when first accepted; a bundle that only
+    // vends a Channel key needs no anchor read — even with its relays dark.
+    loadStoredCommunities.mockResolvedValue([heldCommunity()]);
+    const outcome = await join(
+      bundleOf({
+        relays: ["ws://127.0.0.1:1"],
+        channels: [
+          {
+            id: "cd".repeat(32),
+            key: "ef".repeat(32),
+            epoch: 1,
+            name: "staff",
+          },
+        ],
+      }),
+    );
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
   });
 });

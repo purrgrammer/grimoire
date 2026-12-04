@@ -32,6 +32,7 @@ import {
   KIND_INVITE_BUNDLE,
   KIND_WRAP,
 } from "@/lib/concord/kinds";
+import { expirationOf } from "@/lib/concord/disappearing";
 import { capRelays } from "@/lib/concord/types";
 import { requestEvents } from "@/lib/relay-subscription";
 import { loadStoredCommunities } from "@/services/concord-communities";
@@ -163,6 +164,17 @@ export async function readDirectInvites(
       unwrapped.rumor.content,
     );
     if (!bundle) continue;
+    // CORD-05 §6: a Direct Invite's shelf life is "the earlier of the bundle's
+    // `expires_at` and a NIP-40 `expiration` on the rumor". The rumor's tag is
+    // seconds; the bundle's field is milliseconds.
+    const rumorExpiry = expirationOf(unwrapped.rumor.tags);
+    if (rumorExpiry !== undefined) {
+      const ms = rumorExpiry * 1000;
+      bundle.expires_at =
+        typeof bundle.expires_at === "number"
+          ? Math.min(bundle.expires_at, ms)
+          : ms;
+    }
     const invite: PendingInvite = {
       id: wrap.id,
       bundle,

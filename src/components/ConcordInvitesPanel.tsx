@@ -183,10 +183,17 @@ function InviteRow({
   // It stays listed — an invite you were sent is a fact — but it stops being
   // dressed as something waiting.
   const held = invite.standing === "held";
+  // CORD-05 §1: a bundle for a community you hold may only fill gaps, never
+  // steer. One whose root, control key or epoch differs from what you hold is
+  // refused outright — the base moves by a rekey, not by arriving bytes.
+  const mismatch = invite.standing === "mismatch";
 
   return (
     <div
-      className={cn("border-b px-3 py-2 last:border-b-0", held && "opacity-60")}
+      className={cn(
+        "border-b px-3 py-2 last:border-b-0",
+        (held || mismatch) && "opacity-60",
+      )}
     >
       <div className="flex items-center gap-2">
         {icon ? (
@@ -220,16 +227,18 @@ function InviteRow({
         <Button
           size="sm"
           variant={invite.standing === "new" ? "default" : "outline"}
-          disabled={busy || blocked || invite.expired || held}
+          disabled={busy || blocked || invite.expired || held || mismatch}
           onClick={() => onJoin(invite)}
           title={
             invite.expired
               ? "This invite has expired — its preview still renders, but joining refuses."
               : held
                 ? "You already hold everything this invite carries."
-                : invite.standing === "catch-up"
-                  ? "You are in this community, and this bundle carries something you lack — a fresher epoch, or a private channel you were granted since."
-                  : "Keep these keys and announce yourself in the community's guestbook."
+                : mismatch
+                  ? "This invite's keys do not match the community you already hold, so it is refused: a membership's base moves only by a rekey, never by a bundle."
+                  : invite.standing === "catch-up"
+                    ? "You are in this community, and this bundle carries a private channel key you lack."
+                    : "Verify these keys against the community's own records, keep them, and announce yourself in its guestbook."
           }
         >
           {busy && <Loader2 className="size-3 animate-spin" />}
@@ -237,9 +246,11 @@ function InviteRow({
             ? "expired"
             : held
               ? "joined"
-              : invite.standing === "catch-up"
-                ? "Take keys"
-                : "Join"}
+              : mismatch
+                ? "keys differ"
+                : invite.standing === "catch-up"
+                  ? "Take keys"
+                  : "Join"}
         </Button>
       </div>
       <button

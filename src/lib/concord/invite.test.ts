@@ -301,29 +301,74 @@ describe("serializeCommunityList", () => {
 });
 
 describe("inviteStanding", () => {
-  const heldOf = (epoch: number, channels: Array<[string, number]> = []) => ({
+  const ROOT = random32();
+  const heldOf = (
+    epoch: number,
+    channels: Array<[string, number]> = [],
+    over: { root?: Uint8Array; controlPk?: string } = {},
+  ) => ({
+    root: over.root ?? ROOT,
     rootEpoch: BigInt(epoch),
+    ...(over.controlPk ? { controlPk: over.controlPk } : {}),
     privateChannels: channels.map(([id, ep]) => ({
       id: hex32(id),
       epoch: BigInt(ep),
     })),
   });
+  /** A bundle for the held membership: same root, same epoch. */
+  const matching = (over: Partial<InviteBundle> = {}) =>
+    bundleOf({ community_root: bytesToHex(ROOT), ...over });
 
   it("is new when the vault does not hold the community", () => {
     expect(inviteStanding(bundleOf(), undefined, bytesToHex)).toBe("new");
   });
 
   it("is held when the bundle carries nothing the member lacks", () => {
-    expect(inviteStanding(bundleOf(), heldOf(0), bytesToHex)).toBe("held");
+    expect(inviteStanding(matching(), heldOf(0), bytesToHex)).toBe("held");
   });
 
-  it("is a catch-up at a fresher root epoch — the stranded-member heal", () => {
-    const fresher = bundleOf({ root_epoch: 3 });
-    expect(inviteStanding(fresher, heldOf(1), bytesToHex)).toBe("catch-up");
+  it("is a MISMATCH at another root epoch, fresher or stale (CORD-05 §1)", () => {
+    // "its community_root, control_pk, and root_epoch MUST match the held
+    // entry, or the bundle is refused" — the base advances by a rekey whose
+    // prevcommit proves it extends the key held, never by a bundle. A fresher
+    // epoch used to read as a "catch-up"; it is exactly the steer the rule
+    // refuses.
+    expect(
+      inviteStanding(matching({ root_epoch: 3 }), heldOf(1), bytesToHex),
+    ).toBe("mismatch");
+    expect(
+      inviteStanding(matching({ root_epoch: 1 }), heldOf(4), bytesToHex),
+    ).toBe("mismatch");
+  });
+
+  it("is a MISMATCH when the root or the control key differs at the same epoch", () => {
+    expect(inviteStanding(bundleOf(), heldOf(0), bytesToHex)).toBe("mismatch");
+    expect(
+      inviteStanding(
+        matching({ control_pk: "ab".repeat(32) }),
+        heldOf(0),
+        bytesToHex,
+      ),
+    ).toBe("mismatch");
+    expect(
+      inviteStanding(
+        matching(),
+        heldOf(0, [], { controlPk: "ab".repeat(32) }),
+        bytesToHex,
+      ),
+    ).toBe("mismatch");
+    // Matching control keys, in either case.
+    expect(
+      inviteStanding(
+        matching({ control_pk: "AB".repeat(32) }),
+        heldOf(0, [], { controlPk: "ab".repeat(32) }),
+        bytesToHex,
+      ),
+    ).toBe("held");
   });
 
   it("is a catch-up when it grants a channel key not held", () => {
-    const granted = bundleOf({
+    const granted = matching({
       channels: [
         { id: "aa".repeat(32), key: "11".repeat(32), epoch: 0, name: "c" },
       ],
@@ -336,7 +381,7 @@ describe("inviteStanding", () => {
     // A newer channel epoch is a rotation the member has not caught up with.
     expect(
       inviteStanding(
-        bundleOf({
+        matching({
           channels: [
             { id: "aa".repeat(32), key: "22".repeat(32), epoch: 2, name: "c" },
           ],
@@ -346,14 +391,62 @@ describe("inviteStanding", () => {
       ),
     ).toBe("catch-up");
   });
+});
 
-  it("never treats a stale bundle as a catch-up, whatever it names", () => {
-    const stale = bundleOf({
-      root_epoch: 1,
-      channels: [
-        { id: "aa".repeat(32), key: "11".repeat(32), epoch: 0, name: "c" },
-      ],
-    });
-    expect(inviteStanding(stale, heldOf(4), bytesToHex)).toBe("held");
+describe("validateBundle — field shapes (CORD-05 §1)", () => {
+  it("refuses a bundle without a 32-byte community_root", () => {
+    expect(() => validateBundle(bundleOf({ community_root: "abc" }))).toThrow(
+      InviteError,
+    );
+    expect(() =>
+      validateBundle(
+        bundleOf({ community_root: undefined as unknown as string }),
+      ),
+    ).toThrow(/community_root/);
+  });
+
+  it("refuses a bundle whose root_epoch is not an epoch", () => {
+    for (const root_epoch of [-1, 1.5, "2", undefined]) {
+      expect(() =>
+        validateBundle(
+          bundleOf({ root_epoch: root_epoch as unknown as number }),
+        ),
+      ).toThrow(/root_epoch/);
+    }
+  });
+
+  it("lowercases the hex it keeps", () => {
+    const b = bundleOf();
+    const loud = validateBundle(
+      bundleOf({
+        community_root: b.community_root.toUpperCase(),
+        owner: b.owner.toUpperCase(),
+      }),
+    );
+    expect(loud.community_root).toBe(b.community_root.toLowerCase());
+    expect(loud.owner).toBe(b.owner.toLowerCase());
+  });
+
+  it("reads a control_pk that is not 64 hex characters as absent — and does not keep it", () => {
+    const b = validateBundle(bundleOf({ control_pk: "not-a-key" }));
+    expect("control_pk" in b).toBe(false);
+    const ok = validateBundle(bundleOf({ control_pk: "AB".repeat(32) }));
+    expect(ok.control_pk).toBe("ab".repeat(32));
+  });
+
+  it("echoes a label over 64 bytes, or a malformed creator, as absent", () => {
+    // "so a hostile link can't make its joiners' Joins too large for a relay"
+    const b = validateBundle(
+      bundleOf({ label: "x".repeat(65), creator_npub: "npub1notheX" }),
+    );
+    expect(b.label).toBeUndefined();
+    expect(b.creator_npub).toBeUndefined();
+    const utf8 = validateBundle(bundleOf({ label: "é".repeat(33) })); // 66 bytes
+    expect(utf8.label).toBeUndefined();
+    const kept = validateBundle(
+      bundleOf({ label: "é".repeat(32), creator_npub: "ab".repeat(32) }),
+    );
+    expect(kept.label).toBe("é".repeat(32));
+    expect(kept.creator_npub).toBe("ab".repeat(32));
   });
 });

@@ -33,7 +33,7 @@ import {
   VSK_INVITE_LIVE,
   VSK_INVITE_REVOKED,
 } from "@/lib/concord/kinds";
-import { capRelays, type ImagePointer } from "@/lib/concord/types";
+import { capRelays, utf8Len, type ImagePointer } from "@/lib/concord/types";
 
 /** The link's unlock token: 16 random bytes (CORD-05 §2). */
 export const TOKEN_BYTES = 16;
@@ -43,6 +43,9 @@ export const MAX_BOOTSTRAP_RELAYS = 3;
 export const FRAGMENT_VERSION = 4;
 /** A hostile link must not become an unbounded allocation (CORD-05 §1). */
 export const MAX_BUNDLE_CHANNELS = 256;
+/** A link's human label "caps at 64 bytes, like every name" (CORD-05 §1). */
+export const LABEL_MAX_BYTES = 64;
+const HEX32 = /^[0-9a-f]{64}$/i;
 
 /** The keys an invite delivers (CORD-05 §1). */
 export interface InviteBundle {
@@ -110,6 +113,68 @@ function boundBundle(bundle: InviteBundle): InviteBundle {
  */
 export function validateBundle(bundle: InviteBundle): InviteBundle {
   boundBundle(bundle);
+  // CORD-05 §1: `community_id`, `owner`, `owner_salt`, `community_root`,
+  // `root_epoch` and `name` are required. The first three are proven by the
+  // commitment below; the root and epoch have no proof of their own, so the
+  // least a reader owes itself is that they are the SHAPE of a key and an
+  // epoch — a root that is not 32 bytes would otherwise reach `hex32()` deep
+  // inside the join and fail there, after the member has clicked Join.
+  for (const field of [
+    "community_id",
+    "owner",
+    "owner_salt",
+    "community_root",
+  ]) {
+    const value = bundle[field];
+    if (typeof value !== "string" || !HEX32.test(value)) {
+      throw new InviteError(
+        "bad-bundle",
+        `bundle ${field} is not a 32-byte hex key`,
+      );
+    }
+    bundle[field] = value.toLowerCase();
+  }
+  if (
+    typeof bundle.root_epoch !== "number" ||
+    !Number.isSafeInteger(bundle.root_epoch) ||
+    bundle.root_epoch < 0
+  ) {
+    throw new InviteError("bad-bundle", "bundle root_epoch is not an epoch");
+  }
+  if (typeof bundle.name !== "string") {
+    throw new InviteError("bad-bundle", "bundle name is not a string");
+  }
+  // "A `control_pk` that isn't 64 hex characters reads as absent" — and absent
+  // means a legacy, pre-split Community (CORD-06 §3), so it must not be
+  // persisted either, or the List would carry a value every reader discards.
+  if (bundle.control_pk !== undefined) {
+    if (
+      typeof bundle.control_pk === "string" &&
+      HEX32.test(bundle.control_pk)
+    ) {
+      bundle.control_pk = bundle.control_pk.toLowerCase();
+    } else {
+      delete bundle.control_pk;
+    }
+  }
+  // Attribution: "a joiner echoes a longer label, or a `creator_npub` that
+  // isn't a 64-hex key, as absent, so a hostile link can't make its joiners'
+  // Joins too large for a relay." Dropped here so every consumer — the Join
+  // rumor, the List entry, the panel — reads the same bundle.
+  if (
+    bundle.label !== undefined &&
+    (typeof bundle.label !== "string" ||
+      utf8Len(bundle.label) > LABEL_MAX_BYTES)
+  ) {
+    delete bundle.label;
+  }
+  if (
+    bundle.creator_npub !== undefined &&
+    (typeof bundle.creator_npub !== "string" ||
+      !HEX32.test(bundle.creator_npub))
+  ) {
+    delete bundle.creator_npub;
+  }
   if (
     !verifyCommunityId(bundle.community_id, bundle.owner, bundle.owner_salt)
   ) {
@@ -369,27 +434,57 @@ export function parseInviteLink(input: string): ParsedInviteLink | undefined {
  * A LOWER root epoch is never a catch-up whatever channels it names: it is a
  * stale bundle, and accepting could only move the membership backwards.
  */
-export type InviteStanding = "new" | "catch-up" | "held";
+export type InviteStanding = "new" | "catch-up" | "held" | "mismatch";
+
+/**
+ * CORD-05 §1: "A bundle for a Community the client already holds may only fill
+ * gaps, never steer: its `community_root`, `control_pk`, and `root_epoch` MUST
+ * match the held entry, or the bundle is refused for that Community." The base
+ * advances by exactly one route — a CORD-06 rekey whose `prevcommit` proves it
+ * extends the very key held — so a bundle at ANOTHER epoch, higher or lower, is
+ * a mismatch rather than a catch-up: an admin healing a stranded member does it
+ * with a rotation, and a bundle that could move the root could seat the member
+ * on an attacker's planes.
+ */
+export function bundleMatchesHeld(
+  bundle: InviteBundle,
+  held: { root: Uint8Array; rootEpoch: bigint; controlPk?: string },
+  toHex: (bytes: Uint8Array) => string,
+): boolean {
+  let bundleEpoch: bigint;
+  try {
+    bundleEpoch = BigInt(bundle.root_epoch);
+  } catch {
+    return false;
+  }
+  if (bundleEpoch !== held.rootEpoch) return false;
+  if (
+    typeof bundle.community_root !== "string" ||
+    bundle.community_root.toLowerCase() !== toHex(held.root).toLowerCase()
+  ) {
+    return false;
+  }
+  const offered =
+    typeof bundle.control_pk === "string"
+      ? bundle.control_pk.toLowerCase()
+      : undefined;
+  return offered === held.controlPk?.toLowerCase();
+}
 
 export function inviteStanding(
   bundle: InviteBundle,
   held:
     | {
+        root: Uint8Array;
         rootEpoch: bigint;
+        controlPk?: string;
         privateChannels: ReadonlyArray<{ id: Uint8Array; epoch: bigint }>;
       }
     | undefined,
   toHex: (bytes: Uint8Array) => string,
 ): InviteStanding {
   if (!held) return "new";
-  let bundleEpoch: bigint;
-  try {
-    bundleEpoch = BigInt(bundle.root_epoch);
-  } catch {
-    return "held";
-  }
-  if (bundleEpoch > held.rootEpoch) return "catch-up";
-  if (bundleEpoch < held.rootEpoch) return "held";
+  if (!bundleMatchesHeld(bundle, held, toHex)) return "mismatch";
 
   const heldChannels = new Map(
     held.privateChannels.map((ch) => [toHex(ch.id).toLowerCase(), ch.epoch]),
