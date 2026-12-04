@@ -71,11 +71,13 @@ export async function buildWireInputs(
 
   for (const community of communities) {
     if (community.relays.length === 0) continue;
-    if ((await dissolvedAt(community.idHex)) !== undefined) continue;
+    // Its keys are still registered, below: a history page at a NIP-42
+    // relay authenticates as the stream it reads.
+    const dissolved = (await dissolvedAt(community.idHex)) !== undefined;
 
     const held = heldControlPlanes(community);
     const current = held.find((plane) => plane.epoch === community.rootEpoch);
-    if (current) {
+    if (current && !dissolved) {
       inputs.control.push({
         relays: community.relays,
         idHex: community.idHex,
@@ -83,8 +85,10 @@ export async function buildWireInputs(
         groups: held.map((plane) => plane.group),
         refounded: community.rootEpoch > 0n,
       });
-      // Scoped per community: a relay's NIP-42 challenge must only ever be
-      // answered with the stream keys that relay actually hosts.
+    }
+    // Scoped per community: a relay's NIP-42 challenge must only ever be
+    // answered with the stream keys that relay actually hosts.
+    if (current) {
       registerStreamKeys(
         held.map((plane) => plane.group),
         community.relays,
@@ -93,11 +97,13 @@ export async function buildWireInputs(
 
     const state = await readStoredState(community);
     for (const channel of state?.channels ?? []) {
-      inputs.channels.push({
-        relays: community.relays,
-        channel,
-        communityIdHex: community.idHex,
-      });
+      if (!dissolved) {
+        inputs.channels.push({
+          relays: community.relays,
+          channel,
+          communityIdHex: community.idHex,
+        });
+      }
       registerStreamKeys(
         channel.streams.map((stream) => stream.group),
         community.relays,

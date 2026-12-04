@@ -12,7 +12,6 @@
  * why rotating a key appears to erase the conversation.
  */
 
-import { dissolvedAt } from "@/services/concord-dissolution";
 import { openChatBatch, type OpenedChat } from "@/lib/concord/chat";
 import { KIND_WRAP } from "@/lib/concord/kinds";
 import { planeRequest } from "@/lib/concord/plane-request";
@@ -63,17 +62,6 @@ export async function syncChannel(
   } = {},
 ): Promise<ChannelSyncResult> {
   const limit = opts.limit ?? PAGE_LIMIT;
-  // A dissolved Community's history is still paged in (held keys open it),
-  // but never past the tombstone: nothing there is honored (CORD-02 §9).
-  const dead = await dissolvedAt(community.idHex).catch(() => undefined);
-  if (dead !== undefined) {
-    const graveSecs = Math.floor(dead / 1000);
-    opts = {
-      ...opts,
-      until:
-        opts.until === undefined ? graveSecs : Math.min(opts.until, graveSecs),
-    };
-  }
   const fresh: OpenedChat[] = [];
   let answered = false;
   let refused = false;

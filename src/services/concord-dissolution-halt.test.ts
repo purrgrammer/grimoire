@@ -22,6 +22,10 @@ import type { Channel, Community } from "@/lib/concord/types";
 import { controlScope, onWireScopes } from "@/lib/concord/wire-bus";
 import { syncChannel } from "@/services/concord-channel-sync";
 import {
+  _resetStreamAuthRegistry,
+  streamPubkeysForRelay,
+} from "@/lib/concord/stream-auth";
+import {
   _resetDissolutionForTests,
   resetDissolutionMemory,
   syncDissolved,
@@ -166,21 +170,26 @@ describe("a dissolved Community subscribes to nothing (CORD-02 §9)", () => {
     expect(relay.reqCount()).toBe(0);
   });
 
-  it("still pages history, never past the tombstone", async () => {
+  it("still registers its stream keys, so a history page can answer a NIP-42 challenge after a relaunch", async () => {
+    _resetStreamAuthRegistry();
+    const dead = communityOf(["wss://relay.example"]);
+    await bury(dead);
+
+    await buildWireInputs([dead]);
+    expect(streamPubkeysForRelay("wss://relay.example").length).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it("pages history without a ceiling at the grave, so a self-delete wrapped after it still arrives", async () => {
     relay = await startMockRelay({ kind: "normal" });
     pool = new RelayPool();
     const community = communityOf([relay.url]);
     await bury(community);
 
     await syncChannel(community, channelOf(), { pool });
-    await syncChannel(community, channelOf(), {
-      pool,
-      until: Math.floor(GRAVE_MS / 1000) + 3600,
-    });
     const filters = relay.reqFilters();
     expect(filters.length).toBeGreaterThan(0);
-    for (const f of filters) {
-      expect(f.until).toBe(Math.floor(GRAVE_MS / 1000));
-    }
+    for (const f of filters) expect(f.until).toBeUndefined();
   });
 });
