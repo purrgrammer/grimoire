@@ -29,6 +29,24 @@ export const Permissions = {
   MENTION_EVERYONE: 1n << 9n,
   PIN_MESSAGES: 1n << 11n,
   // Reserved: MANAGE_EMOJI=1<<10, MANAGE_EVENTS=1<<12.
+  // Channel permissions (CORD-04 §3, §8): what a member may do IN a Channel.
+  VIEW_CHANNEL: 1n << 13n,
+  SEND_MESSAGES: 1n << 14n,
+  SEND_IN_THREADS: 1n << 15n,
+  ATTACH_FILES: 1n << 16n,
+  ADD_REACTIONS: 1n << 17n,
+  READ_MESSAGE_HISTORY: 1n << 18n,
+  CONNECT: 1n << 19n,
+  SPEAK: 1n << 20n,
+  VIDEO: 1n << 21n,
+  PRIORITY_SPEAKER: 1n << 22n,
+  MUTE_MEMBERS: 1n << 23n,
+  DEAFEN_MEMBERS: 1n << 24n,
+  MOVE_MEMBERS: 1n << 25n,
+  MODERATE_MEMBERS: 1n << 26n,
+  // Reserved: BYPASS_SLOWMODE=1<<27.
+  MANAGE_NICKNAMES: 1n << 28n,
+  CHANGE_NICKNAME: 1n << 29n,
 } as const;
 
 /**

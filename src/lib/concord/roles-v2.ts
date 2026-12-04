@@ -99,7 +99,44 @@ export function mayBeRolesV2(
  * ~76 kB that only a Community on Roles v2 needs — keeping it out of the
  * entry chunk is what `main.eager-imports.test.ts` pins.
  */
-let engine: Pick<typeof ConcordHelpers, "foldControl"> | undefined;
+let engine:
+  | Pick<typeof ConcordHelpers, "foldControl" | "communityChannelPermissions">
+  | undefined;
+
+/**
+ * The library's own state for each Roles v2 fold, beside the `FoldedControl`
+ * grimoire's readers consume. Channel permissions (CORD-04 §8) resolve
+ * against it, since they read the overwrites, sync and verified support the
+ * mapping does not carry.
+ *
+ * In memory only, keyed by the fold's identity: a fold rehydrated from Dexie
+ * has none until the next replay, and every reader treats that as "policy
+ * unknown" — reads never block (CORD-04 §5).
+ */
+const states = new WeakMap<FoldedControl, CommunityState>();
+
+/**
+ * A member's resolved permissions IN one Channel (CORD-04 §8), or undefined
+ * when this fold cannot say: not on Roles v2, rehydrated without its state,
+ * or the Channel's policy is unsettled. Undefined is never a deny.
+ */
+export function channelPermissionsOf(
+  folded: FoldedControl,
+  channelIdHex: string,
+  memberHex: string,
+): bigint | undefined {
+  const state = states.get(folded);
+  if (!state || !engine) return undefined;
+  try {
+    return engine.communityChannelPermissions(
+      state,
+      channelIdHex.toLowerCase(),
+      memberHex.toLowerCase(),
+    );
+  } catch {
+    return undefined;
+  }
+}
 
 /** Load the library's fold. Idempotent; cheap once loaded. */
 export async function loadRolesV2(): Promise<void> {
@@ -414,5 +451,7 @@ export function foldRolesV2(
   if (tracking && state.controlVerification) {
     continuity.set(cidHex, state.controlVerification);
   }
-  return toFoldedControl(state, communityId, ownerHex);
+  const folded = toFoldedControl(state, communityId, ownerHex);
+  states.set(folded, state);
+  return folded;
 }

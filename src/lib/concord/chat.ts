@@ -38,7 +38,13 @@ import {
 import { citationSatisfied, type FoldedControl } from "@/lib/concord/control";
 import { isHeldMessage } from "@/lib/concord/clock";
 import { isExpired, timerNoticeSeconds } from "@/lib/concord/disappearing";
-import { canActOnMember, isAuthorized, Permissions } from "@/lib/concord/roles";
+import {
+  canActOnMember,
+  isAuthorized,
+  Permissions,
+  permsContain,
+} from "@/lib/concord/roles";
+import { channelPermissionsOf } from "@/lib/concord/roles-v2";
 import {
   KIND_CALENDAR_DATE,
   KIND_CALENDAR_TIME,
@@ -265,6 +271,30 @@ export interface ChatModeration {
    * like an authority claim, or anyone could spell the tag.
    */
   canSetTimer?: (author: string) => boolean;
+  /**
+   * Whether `author` could make a post here (CORD-04 §8: SEND_MESSAGES in this
+   * Channel, by the Roster as it stands). A post that fails is COLLAPSED,
+   * never dropped: it stays in `messages`, flagged in `collapsed`, and the
+   * reader can expand it. Absent means nothing is judged.
+   */
+  canPost?: (author: string) => boolean;
+  /**
+   * Whether `author` could react here (CORD-04 §8: ADD_REACTIONS). A reaction
+   * that fails is not counted, shown or listed — ignored, never deleted, so a
+   * Roster that gives the bit back counts it again.
+   */
+  canReact?: (author: string) => boolean;
+}
+
+/** The kinds that become a timeline row: what CORD-04 §8 calls a post. */
+export function isTimelinePostKind(kind: number): boolean {
+  return (
+    kind === KIND_MESSAGE ||
+    kind === KIND_COMMENT ||
+    kind === KIND_POLL ||
+    kind === KIND_CALENDAR_DATE ||
+    kind === KIND_CALENDAR_TIME
+  );
 }
 
 /**
@@ -277,11 +307,9 @@ export interface ChatModeration {
  * reviewer would spot.
  */
 export function chatModerationOf(
-  folded: Pick<
-    FoldedControl,
-    "banned" | "roster" | "ownerHex" | "heads" | "bannedAt" | "incomplete"
-  >,
+  folded: FoldedControl,
   communityId: Uint8Array,
+  channelIdHex?: string,
 ): ChatModeration {
   return {
     banned: folded.banned,
@@ -302,6 +330,39 @@ export function chatModerationOf(
         folded.ownerHex,
         Permissions.MANAGE_METADATA,
       ),
+    ...(channelIdHex && folded.rolesV2
+      ? channelGates(folded, channelIdHex)
+      : {}),
+  };
+}
+
+/**
+ * CORD-04 §8's two reader rules for one Channel of a Community on Roles v2.
+ *
+ * Resolution is per author and memoized for the life of the moderation
+ * object, which is one fold of one Channel. A permission this client cannot
+ * resolve (a fold rehydrated without its library state, policy still
+ * settling) judges nothing: an unknown is never a deny.
+ */
+function channelGates(
+  folded: FoldedControl,
+  channelIdHex: string,
+): Pick<ChatModeration, "canPost" | "canReact"> {
+  const memo = new Map<string, bigint | undefined>();
+  const perms = (author: string) => {
+    if (!memo.has(author)) {
+      memo.set(author, channelPermissionsOf(folded, channelIdHex, author));
+    }
+    return memo.get(author);
+  };
+  const holds = (author: string, bit: bigint) => {
+    if (author === folded.ownerHex) return true;
+    const p = perms(author);
+    return p === undefined || permsContain(p, bit);
+  };
+  return {
+    canPost: (author) => holds(author, Permissions.SEND_MESSAGES),
+    canReact: (author) => holds(author, Permissions.ADD_REACTIONS),
   };
 }
 
@@ -372,6 +433,11 @@ export interface FoldedTimeline {
    * the message then shows, counts and announces as if it had arrived then.
    */
   heldUntil?: number;
+  /**
+   * Rumor ids of messages in `messages` whose author couldn't post them here
+   * (CORD-04 §8). Collapsed by default, expandable, never removed.
+   */
+  collapsed: Set<string>;
 }
 
 /**
@@ -531,6 +597,7 @@ export function foldTimeline(
       const target = eTargetOf(ev);
       if (!target || !ev.content) continue;
       if (deletedReactionIds.has(ev.rumorId)) continue;
+      if (moderation?.canReact && !moderation.canReact(ev.author)) continue;
       const key = reactionContentKey(ev.content);
       const url = ev.tags.find((t) => t[0] === "emoji")?.[2];
       let byEmoji = reactions.get(target);
@@ -591,15 +658,7 @@ export function foldTimeline(
     // in the timeline pool, where the kind registry renders them. Side events
     // that reference another rumor — votes, RSVPs, zap receipts — are skipped
     // above by omission: a vote is not a timeline row.
-    if (
-      ev.kind === KIND_MESSAGE ||
-      ev.kind === KIND_COMMENT ||
-      ev.kind === KIND_POLL ||
-      ev.kind === KIND_CALENDAR_DATE ||
-      ev.kind === KIND_CALENDAR_TIME
-    ) {
-      byId.set(ev.rumorId, ev);
-    }
+    if (isTimelinePostKind(ev.kind)) byId.set(ev.rumorId, ev);
   }
 
   // Edits: only the original author may edit; their latest (by ms) wins.
@@ -642,6 +701,14 @@ export function foldTimeline(
     if (!actor) continue;
     byId.delete(id);
     removed.push({ target: msg, deleter: actor.deleter, ms: msg.ms });
+  }
+
+  // Posts their author couldn't make here: collapsed, never dropped (§8).
+  const collapsed = new Set<string>();
+  if (moderation?.canPost) {
+    for (const [id, msg] of byId) {
+      if (!moderation.canPost(msg.author)) collapsed.add(id);
+    }
   }
 
   // In-batch reaction deletes: a kind-5 targeting a reaction rumor removes that
@@ -700,6 +767,7 @@ export function foldTimeline(
     onchainZaps,
     timerNotices: timerNotices.sort((a, b) => a.ms - b.ms),
     removed: removed.sort((a, b) => a.ms - b.ms),
+    collapsed,
     ...(heldUntil !== undefined ? { heldUntil } : {}),
   };
 }
