@@ -177,10 +177,10 @@ export function useKeyboardShortcuts({
           break;
         case "close-window": {
           if (!focused) return;
-          // Press the window's own close button rather than closing: the
-          // first press arms its inline confirmation and moves focus onto
-          // it, so `k` again or Enter confirms, and Escape, moving away or
-          // its timeout cancels — one confirmation, however it was started.
+          // Press the window's own close button rather than closing, so the
+          // "Confirm before closing a window" setting applies the same way
+          // it does to a click: off, the window closes now; on, its confirm
+          // dialog opens (and owns the keys until Enter or Escape).
           const button = visibleWindows()
             .find((w) => w.id === focused.id)
             ?.handle.closest(TILE_SELECTOR)

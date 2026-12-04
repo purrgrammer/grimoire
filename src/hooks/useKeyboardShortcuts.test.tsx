@@ -20,10 +20,8 @@ import { CURRENT_VERSION } from "@/lib/migrations";
 import { makeBinarySplit } from "@/lib/layout-tree";
 import type { GrimoireState, WindowInstance } from "@/types/app";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
-import {
-  CLOSE_CONFIRM_TIMEOUT_MS,
-  CloseWindowButton,
-} from "@/components/CloseWindowButton";
+import { CloseWindowButton } from "@/components/CloseWindowButton";
+import { settingsManager } from "@/services/settings";
 
 const win = (id: string, commandString: string) =>
   ({ id, appId: "nip", props: {}, commandString }) as unknown as WindowInstance;
@@ -113,6 +111,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   localStorage.removeItem("grimoire_v6");
+  settingsManager.reset();
+  localStorage.removeItem("grimoire-settings-v2");
 });
 
 describe("useKeyboardShortcuts", () => {
@@ -282,40 +282,41 @@ describe("useKeyboardShortcuts", () => {
   });
 
   describe("k: close the focused window", () => {
-    const closeButton = (id: string) =>
-      screen
-        .getByTestId(`handle-${id}`)
-        .parentElement!.querySelector<HTMLElement>("[data-close-window]")!;
     const pressK = () => press("k", {}, document.activeElement ?? undefined);
+    const dialog = () => screen.queryByRole("dialog");
+    const confirmOn = () =>
+      act(() => settingsManager.updateSetting("windows", "confirmClose", true));
 
-    it("arms the window's own confirmation and does not close", () => {
+    it("closes the window at once by default", () => {
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of right"));
+
+      expect(pressK()).toBe(false);
+
+      expect(onCloseWindow).toHaveBeenCalledTimes(1);
+      expect(onCloseWindow).toHaveBeenCalledWith("right");
+      expect(dialog()).toBeNull();
+    });
+
+    it("opens the window's confirm dialog instead when the setting is on", () => {
+      confirmOn();
       mount();
       fireEvent.pointerDown(screen.getByText("body of right"));
 
       expect(pressK()).toBe(false);
 
       expect(onCloseWindow).not.toHaveBeenCalled();
-      const button = closeButton("right");
-      expect(button.getAttribute("aria-label")).toBe("Confirm close window");
-      expect(document.activeElement).toBe(button);
-      // The other window's button is untouched.
-      expect(closeButton("left").getAttribute("aria-label")).toBe(
-        "Close window",
+      expect(dialog()).not.toBeNull();
+      expect(screen.getByRole("heading").textContent).toBe(
+        "Close this window?",
+      );
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Close window" }),
       );
     });
 
-    it("closes on a second k", () => {
-      mount();
-      fireEvent.pointerDown(screen.getByText("body of right"));
-
-      pressK();
-      pressK();
-
-      expect(onCloseWindow).toHaveBeenCalledTimes(1);
-      expect(onCloseWindow).toHaveBeenCalledWith("right");
-    });
-
-    it("closes on Enter, which is the focused button's own activation", () => {
+    it("closes on Enter, which is the focused Close button's own activation", () => {
+      confirmOn();
       mount();
       fireEvent.pointerDown(screen.getByText("body of left"));
 
@@ -323,63 +324,48 @@ describe("useKeyboardShortcuts", () => {
       // A browser turns Enter on a focused button into a click.
       fireEvent.click(document.activeElement!);
 
+      expect(onCloseWindow).toHaveBeenCalledTimes(1);
       expect(onCloseWindow).toHaveBeenCalledWith("left");
     });
 
-    it("cancels on Escape; the next k arms again rather than closing", () => {
-      mount();
-      fireEvent.pointerDown(screen.getByText("body of right"));
-
-      pressK();
-      press("Escape", {}, closeButton("right"));
-      expect(closeButton("right").getAttribute("aria-label")).toBe(
-        "Close window",
-      );
-
-      pressK();
-      expect(onCloseWindow).not.toHaveBeenCalled();
-      expect(closeButton("right").getAttribute("aria-label")).toBe(
-        "Confirm close window",
-      );
-    });
-
-    it("cancels on its own after the timeout", () => {
-      vi.useFakeTimers();
-      try {
-        mount();
-        fireEvent.pointerDown(screen.getByText("body of right"));
-        pressK();
-
-        act(() => {
-          vi.advanceTimersByTime(CLOSE_CONFIRM_TIMEOUT_MS);
-        });
-        expect(closeButton("right").getAttribute("aria-label")).toBe(
-          "Close window",
-        );
-
-        pressK();
-        expect(onCloseWindow).not.toHaveBeenCalled();
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it("cancels when focus moves to another window", () => {
+    it("gives the dialog the keyboard: no single key fires while it is open", () => {
+      confirmOn();
       mount();
       fireEvent.pointerDown(screen.getByText("body of right"));
       pressK();
 
-      press("ArrowLeft", { metaKey: true }, document.activeElement!);
-      expect(closeButton("right").getAttribute("aria-label")).toBe(
-        "Close window",
-      );
+      // Not prevented, not acted on: k, n, e, d, ? all belong to the dialog.
+      expect(pressK()).toBe(true);
+      expect(press("n", {}, document.activeElement!)).toBe(true);
+      press("e", {}, document.activeElement!);
+      press("?", { shiftKey: true }, document.activeElement!);
 
-      // k now concerns the left window, and only arms it.
-      pressK();
       expect(onCloseWindow).not.toHaveBeenCalled();
-      expect(closeButton("left").getAttribute("aria-label")).toBe(
-        "Confirm close window",
+      expect(openCommandLauncher).not.toHaveBeenCalled();
+      expect(openHelp).not.toHaveBeenCalled();
+      expect(dialog()).not.toBeNull();
+    });
+
+    it("cancels on Escape, returns focus to the window, and asks again on the next k", async () => {
+      confirmOn();
+      mount();
+      fireEvent.pointerDown(screen.getByText("body of right"));
+
+      pressK();
+      press("Escape", {}, document.activeElement!);
+      await vi.waitFor(() => expect(dialog()).toBeNull());
+      expect(onCloseWindow).not.toHaveBeenCalled();
+      // Focus came back to the X of the same window, so it stays focused.
+      await vi.waitFor(() =>
+        expect(document.activeElement?.closest(".mosaic-window")).toBe(
+          screen.getByText("body of right").closest(".mosaic-window"),
+        ),
       );
+      expect(store.get(focusedWindowIdAtom)).toBe("right");
+
+      pressK();
+      expect(dialog()).not.toBeNull();
+      expect(onCloseWindow).not.toHaveBeenCalled();
     });
 
     it("does nothing with no focused window, in a field, or with Cmd/Ctrl", () => {
@@ -393,9 +379,6 @@ describe("useKeyboardShortcuts", () => {
       press("k", { ctrlKey: true }, screen.getByText("body of right"));
 
       expect(onCloseWindow).not.toHaveBeenCalled();
-      for (const id of ["left", "right"]) {
-        expect(closeButton(id).getAttribute("aria-label")).toBe("Close window");
-      }
     });
   });
 

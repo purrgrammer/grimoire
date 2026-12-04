@@ -115,3 +115,39 @@ describe("big emoji", () => {
     expect((await loadManager()).value.appearance.bigEmoji).toBe(true);
   });
 });
+
+describe("confirm before closing a window", () => {
+  it("is off with nothing stored", async () => {
+    const manager = await loadManager();
+    expect(manager.value.windows.confirmClose).toBe(false);
+  });
+
+  it("is off for a blob stored before the setting existed, keeping the rest", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        __version: 1,
+        post: { includeClientTag: false },
+        appearance: { loadMedia: false },
+        notifications: { enabled: true, defaultLevel: "all" },
+      }),
+    );
+
+    const manager = await loadManager();
+    expect(manager.value.windows).toEqual({ confirmClose: false });
+    expect(manager.value.post.includeClientTag).toBe(false);
+    expect(manager.value.appearance.loadMedia).toBe(false);
+    expect(manager.value.notifications.enabled).toBe(true);
+  });
+
+  it("stays on across a reload once switched on, and goes back off", async () => {
+    const manager = await loadManager();
+    manager.updateSetting("windows", "confirmClose", true);
+
+    const reloaded = await loadManager();
+    expect(reloaded.value.windows.confirmClose).toBe(true);
+
+    reloaded.updateSetting("windows", "confirmClose", false);
+    expect((await loadManager()).value.windows.confirmClose).toBe(false);
+  });
+});

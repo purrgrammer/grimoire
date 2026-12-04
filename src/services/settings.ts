@@ -63,6 +63,21 @@ export interface NotificationSettings {
 }
 
 /**
+ * Window settings.
+ */
+export interface WindowSettings {
+  /**
+   * Ask before closing a window.
+   *
+   * Off, the toolbar X and the `k` shortcut close the window at once. On, both
+   * open a confirm dialog first (`CloseWindowButton`). Off by default — also
+   * for a settings blob stored before this existed, since `validateSettings`
+   * merges each section onto its defaults.
+   */
+  confirmClose: boolean;
+}
+
+/**
  * Complete application settings structure
  */
 export interface AppSettings {
@@ -70,6 +85,7 @@ export interface AppSettings {
   post: PostSettings;
   appearance: AppearanceSettings;
   notifications: NotificationSettings;
+  windows: WindowSettings;
 }
 
 // ============================================================================
@@ -98,11 +114,16 @@ const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   defaultLevel: "mentions",
 };
 
+const DEFAULT_WINDOW_SETTINGS: WindowSettings = {
+  confirmClose: false,
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   __version: 1,
   post: DEFAULT_POST_SETTINGS,
   appearance: DEFAULT_APPEARANCE_SETTINGS,
   notifications: DEFAULT_NOTIFICATION_SETTINGS,
+  windows: DEFAULT_WINDOW_SETTINGS,
 };
 
 // ============================================================================
@@ -139,6 +160,10 @@ function validateSettings(settings: unknown): AppSettings {
     notifications: {
       ...DEFAULT_NOTIFICATION_SETTINGS,
       ...((s.notifications as object) || {}),
+    },
+    windows: {
+      ...DEFAULT_WINDOW_SETTINGS,
+      ...((s.windows as object) || {}),
     },
   };
 }

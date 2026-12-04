@@ -35,12 +35,15 @@ import { useGrimoire } from "@/core/state";
 
 interface WindowToolbarProps {
   window?: WindowInstance;
+  /** What the window is called, for the close confirmation to name it. */
+  windowName?: string;
   onClose?: () => void;
   onEditCommand?: () => void; // Callback to open CommandLauncher
 }
 
 export function WindowToolbar({
   window,
+  windowName,
   onClose,
   onEditCommand,
 }: WindowToolbarProps) {
@@ -250,7 +253,9 @@ export function WindowToolbar({
           )}
         </>
       )}
-      {onClose && <CloseWindowButton onClose={onClose} />}
+      {onClose && (
+        <CloseWindowButton onClose={onClose} windowName={windowName} />
+      )}
     </>
   );
 }
