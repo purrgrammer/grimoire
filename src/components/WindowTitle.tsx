@@ -41,6 +41,9 @@ export function WindowTile({
         // The handle keyboard shortcuts find this window by, and focus when
         // moving between windows (issue #21).
         {...{ [WINDOW_ID_ATTRIBUTE]: id }}
+        // State only: nothing styles it. The focused window draws no marker
+        // (the inset top line #414 added was removed at the owner's request);
+        // keyboard focus keeps the ordinary focus-visible outline.
         data-focused={isFocused || undefined}
         tabIndex={-1}
       >
