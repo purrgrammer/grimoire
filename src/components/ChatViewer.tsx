@@ -693,7 +693,9 @@ const MessageItem = memo(function MessageItem({
           <UserName pubkey={message.author} className="text-xs not-italic" />{" "}
           {message.metadata.collapsed === "timed-out"
             ? "collapsed: posted while timed out"
-            : "collapsed: they can't post in this channel"}{" "}
+            : message.metadata.collapsed === "unauthorized"
+              ? "held: not an authorized poster here"
+              : "collapsed: they can't post in this channel"}{" "}
           · <Timestamp timestamp={message.timestamp} />
         </span>
         <button

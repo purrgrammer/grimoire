@@ -208,9 +208,11 @@ export interface MessageMetadata {
    * Shown collapsed by default, expandable, never removed: a Concord post its
    * author couldn't make in this Channel by the Roster as it stands, or made
    * while a Timeout of theirs ran (CORD-04 §8). Not a removal, so nobody is
-   * named.
+   * named. `unauthorized`: a restricted Channel's post its Writers ledger
+   * doesn't stand behind, shown only to a reader who manages the Channel
+   * (CORD-03 §1 "Held posts").
    */
-  collapsed?: "no-permission" | "timed-out";
+  collapsed?: "no-permission" | "timed-out" | "unauthorized";
   // Zap-specific metadata (for type: "zap" messages)
   zapAmount?: number; // Amount in sats
   zapRecipient?: string; // Pubkey of zap recipient

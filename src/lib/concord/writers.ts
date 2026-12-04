@@ -9,9 +9,9 @@
  *
  * Ported from `@applesauce/concord` (MIT, hzrd149), whose `/helpers` entry
  * does not export these: `writerCertificateId`, `verifyWriterCertificate` and
- * `readWriterCertificate` from `src/helpers/writers.ts`, and `effectiveEnd`
- * and `judgeChannelChat` from `src/helpers/channel-chat.ts`, at commit
- * `c2eb843` (0.3.0). Adapted to grimoire's opened-rumor shape and its fold.
+ * `readWriterCertificate` from `src/helpers/writers.ts`, and `effectiveEnd`,
+ * `judgeChannelChat`, `foldWriterDepartures` and `departureCuts` from
+ * `src/helpers/channel-chat.ts`, at commit `c2eb843` (0.3.0). Adapted to grimoire's opened-rumor shape and its fold.
  * Where the library departs from the spec text at `7e4eb23`, the spec is
  * followed and the difference is listed in `docs/concord-compliance.md`
  * ("Library vs spec"):
@@ -32,9 +32,14 @@ import { getEventHash } from "nostr-tools/pure";
 import {
   KIND_COMMENT,
   KIND_DELETE,
+  KIND_JOIN_LEAVE,
+  KIND_KICK,
+  KIND_MESSAGE,
   KIND_REACTION,
+  KIND_SNAPSHOT,
   KIND_VOICE_PRESENCE,
 } from "@/lib/concord/kinds";
+import type { OpenedEvent } from "@/lib/concord/stream";
 
 const HEX32 = /^[0-9a-f]{64}$/;
 const LOWER_SIGNATURE = /^[0-9a-f]{128}$/;
@@ -202,6 +207,148 @@ export function writerEpochOf(tags: readonly string[][]): number | undefined {
   return Number.isSafeInteger(n) && n >= 1 ? n : undefined;
 }
 
+// ── Departures (CORD-03 §1) ──────────────────────────────────────────────────
+
+/**
+ * A span a member spent away from the Community, for posting: opened by a
+ * Leave or an authorized Kick, closed (`to`) by their next Join or a snapshot
+ * chunk listing them. `kicks` are the authorized Kicks inside it, each of
+ * which closes the writer window it fell in for good.
+ */
+export interface WriterDepartureSpan {
+  from: number;
+  to?: number;
+  kicks?: number[];
+}
+
+/** What only the Roster can say about a Guestbook entry. */
+export interface DepartureAuthority {
+  owner: string;
+  nowMs: number;
+  isBanned: (member: string) => boolean;
+  /** An authorized Kick of `target` (KICK or BAN, strict outrank, `vac`). */
+  authorizesKick: (ev: OpenedEvent, target: string) => boolean;
+  /** A snapshot chunk from the epoch's refounder. */
+  authorizesSnapshot: (ev: OpenedEvent) => boolean;
+}
+
+const GUESTBOOK_HORIZON_MS = 3_600_000;
+
+/**
+ * Every member's spans away, from the stored Guestbook (CORD-03 §1
+ * "Departures"). Activity and Grants never close a span; only a self-signed
+ * Join or an authorized snapshot listing them does. Entries at one
+ * millisecond are ordered as the Guestbook coalesce orders them: weakest
+ * first, so its winner (firsthand over snapshot, then the lower rumor id)
+ * acts last. The owner is always a member.
+ */
+export function foldWriterDepartures(
+  guestbook: readonly OpenedEvent[],
+  authority: DepartureAuthority,
+): Map<string, WriterDepartureSpan[]> {
+  type Motion = {
+    verb: "join" | "leave" | "kick" | "snapshot";
+    ms: number;
+    id: string;
+  };
+  const byMember = new Map<string, Motion[]>();
+  const consider = (member: unknown, verb: Motion["verb"], ev: OpenedEvent) => {
+    if (typeof member !== "string" || !/^[0-9a-f]{64}$/i.test(member)) return;
+    const pk = member.toLowerCase();
+    if (pk === authority.owner) return;
+    const motions = byMember.get(pk) ?? [];
+    motions.push({ verb, ms: ev.ms, id: ev.rumorId });
+    byMember.set(pk, motions);
+  };
+  for (const ev of guestbook) {
+    if (!Number.isSafeInteger(ev.ms) || ev.ms < 0) continue;
+    if (ev.ms > authority.nowMs + GUESTBOOK_HORIZON_MS) continue;
+    if (ev.author !== authority.owner && authority.isBanned(ev.author))
+      continue;
+    if (ev.kind === KIND_JOIN_LEAVE) {
+      const verb = typeof ev.content === "string" ? ev.content.trim() : "";
+      if (verb === "join" || verb === "leave") consider(ev.author, verb, ev);
+    } else if (ev.kind === KIND_KICK) {
+      const ps = ev.tags.filter((t) => t[0] === "p");
+      const target =
+        ps.length === 1 && ps[0].length === 2 ? ps[0][1]?.toLowerCase() : "";
+      if (target && authority.authorizesKick(ev, target)) {
+        consider(target, "kick", ev);
+      }
+    } else if (ev.kind === KIND_SNAPSHOT && authority.authorizesSnapshot(ev)) {
+      let members: unknown;
+      try {
+        members = JSON.parse(ev.content);
+      } catch {
+        continue; // a malformed snapshot carries no membership facts
+      }
+      if (!Array.isArray(members)) continue;
+      if (!members.every((m) => typeof m === "string")) continue;
+      for (const m of members) consider(m, "snapshot", ev);
+    }
+  }
+  const out = new Map<string, WriterDepartureSpan[]>();
+  for (const [member, motions] of byMember) {
+    motions.sort(
+      (a, b) =>
+        a.ms - b.ms ||
+        Number(b.verb === "snapshot") - Number(a.verb === "snapshot") ||
+        (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+    );
+    const spans: WriterDepartureSpan[] = [];
+    let away: WriterDepartureSpan | undefined;
+    for (const { ms, verb } of motions) {
+      if (verb === "join" || verb === "snapshot") {
+        if (away && (away.from < ms || away.kicks))
+          spans.push({ ...away, to: ms });
+        away = undefined;
+      } else if (!away) {
+        away = { from: ms, ...(verb === "kick" ? { kicks: [ms] } : {}) };
+      } else if (verb === "kick" && !away.kicks?.includes(ms)) {
+        away = { ...away, kicks: [...(away.kicks ?? []), ms] };
+      }
+    }
+    if (away) spans.push(away);
+    if (spans.length) out.set(member, spans);
+  }
+  return out;
+}
+
+/**
+ * Whether a member's time away voids their post at `ms` in `window` (ending
+ * `end`): a Leave while it lasts; an authorized Kick inside the window from
+ * the Kick on, "whatever Join follows". Never from before the window.
+ */
+export function departureCuts(
+  window: Pick<WriterWindowView, "from">,
+  ms: number,
+  end: number,
+  departures: readonly WriterDepartureSpan[],
+): boolean {
+  for (const { from, to = Infinity, kicks = [] } of departures) {
+    if (from >= end || ms < Math.max(window.from, from)) continue;
+    if (
+      kicks.some(
+        (at) => at >= Math.max(window.from, from) && at < end && at <= to,
+      ) ||
+      (to > window.from && ms < to)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether `member` is away now (an open span), so no writer or manager. */
+export function awayNow(departures: readonly WriterDepartureSpan[]): boolean {
+  return departures.some((s) => s.to === undefined);
+}
+
+/** The held posts a manager reviews: messages and threaded replies only. */
+export function reviewableHeld(kind: number): boolean {
+  return kind === KIND_MESSAGE || kind === KIND_COMMENT;
+}
+
 // ── Judging ──────────────────────────────────────────────────────────────────
 
 /** What moves to a writer address (CORD-03 §1 "What moves"). */
@@ -237,6 +384,8 @@ export interface WriterJudgment {
   canSend: (member: string, kind: number) => boolean;
   /** Whether `member` is a member for posting (CORD-03 §1 "Departures"). */
   isMember: (member: string) => boolean;
+  /** `member`'s spans away (see {@link foldWriterDepartures}). */
+  departures?: (member: string) => readonly WriterDepartureSpan[];
 }
 
 /**
@@ -282,6 +431,7 @@ export function judgeWrite(
   j: WriterJudgment,
 ): WriterVerdict {
   const { author, kind, ms, tags } = write;
+  const away = j.departures?.(author) ?? [];
   const writerEpoch = writerEpochOf(tags);
   const windows = j.ledger.windows;
   // "A post that came to a writer address the ledger it holds no longer
@@ -336,9 +486,11 @@ export function judgeWrite(
   if (addressed) {
     const end = effectiveEnd(addressed, j);
     const stop = addressed.stops.get(author) ?? Infinity;
+    const departed = departureCuts(addressed, ms, end, away);
     if (
       ms < end &&
       ms < stop &&
+      !departed &&
       (!addressed.certifier ||
         verifyWriterCertificate(
           readWriterCertificate(tags),
@@ -351,7 +503,7 @@ export function judgeWrite(
     ) {
       return "stands";
     }
-    if (ms >= stop) return "held";
+    if (ms >= stop || departed) return "held";
   }
   // "… and one by a member the restricted Channel lets post dated less than
   // ten minutes past the entry that moved its address, since their client may
@@ -364,6 +516,7 @@ export function judgeWrite(
     ms >= move.from &&
     ms < move.from + TEN_MINUTES &&
     ms < (move.stops.get(author) ?? Infinity) &&
+    !departureCuts(move, ms, effectiveEnd(move, j), away) &&
     j.isMember(author) &&
     j.canSend(author, kind)
   ) {

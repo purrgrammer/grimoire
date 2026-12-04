@@ -19,6 +19,7 @@
  * No relay is involved anywhere in here.
  */
 
+import { readWriterDepartures } from "@/services/concord-members";
 import {
   chatModerationOf,
   writerContextOf,
@@ -84,6 +85,11 @@ export async function searchConcordMessages(
   if (scope.length === 0) return [];
 
   const moderation = chatModerationOf(folded, community.id);
+  // No reader here: a held post is never a search hit, a manager's included.
+  const writerContext = {
+    ...writerContextOf(community),
+    departures: await readWriterDepartures(community, folded),
+  };
   const hits: ConcordSearchHit[] = [];
 
   for (let i = 0; i < scope.length; i++) {
@@ -111,7 +117,7 @@ export async function searchConcordMessages(
             channel.idHex,
             undefined,
             undefined,
-            writerContextOf(community),
+            writerContext,
           )
         : moderation,
     );
