@@ -36,7 +36,11 @@ import {
   isRemoteMediaGranted,
 } from "@/services/napplet-acl";
 import { getGrantedOrigins } from "@/services/napplet-origins";
-import { injectNappletTap } from "@/services/napplet-messages";
+import {
+  buildShieldDocument,
+  assertFramePolicy,
+  FramePolicyError,
+} from "@/lib/napplet-frame-shield";
 import {
   capabilitiesForDomains,
   unenforceableDomains,
@@ -49,8 +53,11 @@ import {
   getNappletEnvironment,
   injectCspMeta,
   injectNappletNamespacePrelude,
+  denyNappletReferrer,
   destroyNappletWindow,
-  resyncNappletTap,
+  attachNappletHelloListener,
+  observeNappletFrame,
+  subscribeNappletRevocation,
   originRegistry,
   publishNappletTheme,
   toNapTheme,
@@ -94,6 +101,26 @@ const INTEGRITY_CODES = new Set([
   "blob-hash-mismatch",
   "pointer-mismatch",
 ]);
+
+/**
+ * Why the shell revoked a running napplet, in the user's terms. Every reason is
+ * evidence that the verified document was replaced or misbehaved at the
+ * protocol level, so all of them are integrity failures and none offers Retry.
+ */
+function explainRevocation(reason: string, detail: string): string {
+  switch (reason) {
+    case "second-load":
+      return "The napplet replaced its own document after it was verified, so it was stopped.";
+    case "window-message":
+    case "second-hello":
+    case "invalid-hello":
+      return "The napplet broke the NIP-5D handshake, so it was stopped.";
+    case "port-closed":
+      return "The napplet's connection to grimoire closed, so it was stopped.";
+    default:
+      return detail || "The napplet's sandbox binding was revoked.";
+  }
+}
 
 /**
  * Say whose problem a manifest error is.
@@ -151,9 +178,10 @@ function pointerKey(pointer: EventPointer | AddressPointer): string {
  * CSP. `injectCspMeta` reparses its output and throws if the policy did not
  * land, which is why this is built before any frame exists.
  *
- * Both injected scripts are inline, which `script-src 'unsafe-inline'` allows.
- * The tap remains last in the body, so it still observes the finished document,
- * and stays dormant until a drawer switches it on.
+ * The prelude is inline, which `script-src 'unsafe-inline'` allows. It opens
+ * the NIP-5D `MessageChannel` and posts the one `napplet.hello` before any
+ * napplet code runs; there is no longer a traffic tap in the document, because
+ * the host logs both directions itself (see napplet-messages).
  */
 function buildNappletDocument(
   view: ResolvedNappletView,
@@ -165,9 +193,7 @@ function buildNappletDocument(
   // store the moment a grant surface exists.
   const { dTag, aggregateHash } = view.identity;
   return injectCspMeta(
-    injectNappletTap(
-      injectNappletNamespacePrelude(view.indexHtml, environment.capabilities),
-    ),
+    injectNappletNamespacePrelude(view.indexHtml, environment.capabilities),
     getGrantedOrigins(dTag, aggregateHash),
     { remoteMedia: isRemoteMediaGranted(dTag, aggregateHash) },
   );
@@ -263,15 +289,29 @@ function NappletFrame({
 
   useEffect(() => {
     const cancelled = { current: false };
-    let frame: HTMLIFrameElement | null = null;
-    let onLoad: (() => void) | null = null;
+    let shield: HTMLIFrameElement | null = null;
+    let detachHello: (() => void) | null = null;
+    let stopObserving: (() => void) | null = null;
+    let unsubscribeRevocation: (() => void) | null = null;
+
+    const teardownFrames = () => {
+      stopObserving?.();
+      stopObserving = null;
+      detachHello?.();
+      detachHello = null;
+      if (shield) {
+        shield.srcdoc = "";
+        shield.remove();
+        shield = null;
+      }
+    };
 
     (async () => {
       let manifest: NostrEvent;
       let view: ResolvedNappletView;
       try {
         // Create the bridge before any frame exists so the message listener is
-        // installed by the time a napplet posts shell.ready.
+        // installed by the time a napplet posts napplet.hello.
         getNappletBridge();
         startNappletConsent();
         manifest = await fetchManifestEvent(pointer);
@@ -372,28 +412,7 @@ function NappletFrame({
       setResolved(view);
       setStage("ready");
 
-      // Steps below are synchronous and uninterrupted: the Window must be in
-      // originRegistry before srcdoc runs any napplet code, or the napplet's
-      // first message arrives from an unregistered source and is dropped. This
-      // is also why the iframe cannot be JSX with a srcDoc prop.
-      frame = document.createElement("iframe");
-      frame.sandbox.add("allow-scripts");
-      // `allow-scripts` alone, always — never `allow-same-origin`, which would
-      // hand the napplet grimoire's origin and every credential in it.
-      //
-      // The permissions policy delegates exactly one feature. `clipboard-write`
-      // requires a user gesture, so a napplet cannot write unprompted, and
-      // without it every copy button inside a napplet fails: Chrome denies both
-      // `navigator.clipboard.writeText` and the `execCommand("copy")` fallback.
-      // The residual hazard is clipboard hijacking — a napplet writing something
-      // other than what the user thought they copied — which is the same risk
-      // any web page carries.
-      frame.setAttribute("allow", "clipboard-write");
-      // Match the host surface: a napplet with no background of its own should not
-      // punch a white hole through a dark theme.
-      frame.className = "w-full h-full border-0 bg-background";
-      frame.title = view.title ?? view.identity.dTag ?? "Napplet";
-      container.appendChild(frame);
+      const title = view.title ?? view.identity.dTag ?? "Napplet";
 
       // Only after verification and consent, so the launcher can never list a
       // napplet that failed its checks.
@@ -414,40 +433,120 @@ function NappletFrame({
         pubkey: view.manifestEvent.pubkey,
       });
 
-      const register = () => {
-        if (!frame?.contentWindow) return;
-        setWindowCatalogId(windowId, getNappletCatalogId(view.manifestEvent));
-        originRegistry.register(frame.contentWindow, windowId, view.identity);
-        originRegistry.setEnvironment(frame.contentWindow, environment);
-      };
-      register();
+      // The shell revokes a binding on any evidence that the verified document
+      // was replaced (second load, second hello, a window-level message, the
+      // port closing). NIP-5D then requires the host to remove the iframe and
+      // never reuse it — so the frames go, and the panel says why.
+      unsubscribeRevocation = subscribeNappletRevocation((revocation) => {
+        if (revocation.windowId !== windowId || cancelled.current) return;
+        console.warn("[napplet] revoked", revocation);
+        teardownFrames();
+        setError({
+          code: `revoked:${revocation.reason}`,
+          message: explainRevocation(revocation.reason, revocation.detail),
+          integrity: true,
+        });
+        setStage("error");
+      });
 
-      // srcdoc can swap contentWindow, which would orphan the registration.
-      onLoad = () => {
-        if (
-          frame?.contentWindow &&
-          originRegistry.getWindowId(frame.contentWindow) !== windowId
-        ) {
-          register();
-        }
-        // The document is new, so its message tap booted dormant.
-        resyncNappletTap(windowId);
-      };
-      frame.addEventListener("load", onLoad);
+      // The shield: a same-origin, script-free document carrying the
+      // `frame-src 'none'` policy that stops the napplet navigating its own
+      // frame out of its CSP. It cannot go on grimoire's page, which embeds real
+      // cross-origin frames (nsites) on purpose — see napplet-frame-shield.
+      shield = document.createElement("iframe");
+      shield.className = "w-full h-full border-0 bg-background";
+      // Permissions policy has to be delegated through both frames. Exactly
+      // one feature: `clipboard-write` requires a user gesture, so a napplet
+      // cannot write unprompted, and without it every copy button inside a
+      // napplet fails. The residual hazard is clipboard hijacking, which any
+      // web page carries.
+      shield.setAttribute("allow", "clipboard-write");
+      shield.title = title;
+      shield.srcdoc = buildShieldDocument();
 
-      frame.srcdoc = srcdoc;
+      shield.addEventListener(
+        "load",
+        () => {
+          if (cancelled.current || !shield) return;
+          const doc = shield.contentDocument;
+          const shieldWindow = shield.contentWindow;
+
+          // Fail closed: a shield that lost its policy must not hold a napplet.
+          try {
+            assertFramePolicy(doc);
+            if (!doc || !shieldWindow) {
+              throw new FramePolicyError("the napplet shield did not load");
+            }
+          } catch (caught) {
+            console.warn(
+              "[napplet] refusing to run without frame policy",
+              caught,
+            );
+            teardownFrames();
+            setError({
+              code: "frame-policy-missing",
+              message:
+                "Grimoire could not establish the frame policy that keeps this napplet in its sandbox, so it was not run.",
+              integrity: true,
+            });
+            setStage("error");
+            return;
+          }
+
+          // The napplet's `napplet.hello` is posted to `window.parent`, which
+          // is the shield window, so that is where the host has to listen.
+          detachHello = attachNappletHelloListener(shieldWindow);
+
+          // Steps below are synchronous and uninterrupted: the Window must be in
+          // originRegistry before srcdoc runs any napplet code, or the hello
+          // arrives from an unregistered source and is dropped. This is also
+          // why the iframe cannot be JSX with a srcDoc prop.
+          const frame = doc.createElement("iframe");
+          frame.sandbox.add("allow-scripts");
+          // `allow-scripts` alone, always — never `allow-same-origin`, which
+          // would hand the napplet grimoire's origin and every credential in it.
+          frame.setAttribute("allow", "clipboard-write");
+          // `about:srcdoc` would otherwise tell the napplet where it is running.
+          denyNappletReferrer(frame);
+          frame.title = title;
+          doc.body.appendChild(frame);
+
+          const target = frame.contentWindow;
+          if (!target) {
+            teardownFrames();
+            setError({
+              code: "frame-unavailable",
+              message: "The napplet frame could not be created.",
+              integrity: false,
+            });
+            setStage("error");
+            return;
+          }
+
+          // NIP-5D: one identity, one Window, one port. The registration below
+          // is the only time this frame's identity is written; the shell binds
+          // it to the port the hello carries and revokes on any replacement.
+          // A reload is a fresh mount and so a fresh frame — never a re-bind.
+          setWindowCatalogId(windowId, getNappletCatalogId(view.manifestEvent));
+          originRegistry.register(target, windowId, view.identity);
+          originRegistry.setEnvironment(target, environment);
+          stopObserving = observeNappletFrame(frame, windowId);
+
+          frame.srcdoc = srcdoc;
+        },
+        { once: true },
+      );
+
+      container.appendChild(shield);
     })();
 
     return () => {
       cancelled.current = true;
+      unsubscribeRevocation?.();
       unregisterNappletIdentity(windowId);
       clearWindowCatalogId(windowId);
       destroyNappletWindow(windowId);
-      if (frame) {
-        if (onLoad) frame.removeEventListener("load", onLoad);
-        frame.src = "about:blank";
-        frame.remove();
-      }
+      teardownFrames();
     };
     // Runs once per mount; the parent remounts on pointer or reload change.
     // eslint-disable-next-line react-hooks/exhaustive-deps

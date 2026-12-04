@@ -262,19 +262,23 @@ async function dispatch(
     throw new Error(readinessFailure(handler, windowId));
   }
 
-  frame.postMessage(
-    {
-      type: "intent.deliver",
-      delivery: {
-        sender,
-        archetype,
-        action,
-        convention,
-        ...(payload === undefined ? {} : { payload }),
-      },
+  // NIP-5D: over the port the target bound with its `napplet.hello`, never the
+  // iframe Window. A window-level post would not reach the napplet's listener,
+  // and the registry refuses to send when no port is bound — which means the
+  // session above exists but the document behind it is gone.
+  const delivered = originRegistry.postToNapplet(windowId, {
+    type: "intent.deliver",
+    delivery: {
+      sender,
+      archetype,
+      action,
+      convention,
+      ...(payload === undefined ? {} : { payload }),
     },
-    "*",
-  );
+  });
+  if (!delivered) {
+    throw new Error(`"${handler}" has no bound port to deliver to`);
+  }
 
   return { windowId };
 }

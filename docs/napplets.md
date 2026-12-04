@@ -24,10 +24,12 @@ shield, and both render `NappletDecisions` so they cannot drift.
 `--debug` opens the host↔napplet traffic drawer. It is for the person *writing*
 a napplet, so it is off unless asked for.
 
-Current npm integration: `@kehto/nip` 0.7.0, `@kehto/services` 0.25.1,
-`@kehto/shell` 0.24.4, and `@napplet/core` / `@napplet/nap` 0.34.0.
-Transitive runtime 0.26.0, ACL 0.19.1 and firewall 0.6.1 share the compatible
-Napplet peer range `>=0.32.0 <0.35.0`.
+Current npm integration: `@kehto/nip` 0.8.1, `@kehto/services` 0.36.0,
+`@kehto/shell` 0.36.0, `@kehto/rate-limit` 0.2.0 (the `legacy` subpath), and
+`@napplet/core` / `@napplet/nap` 0.45.0. Transitive runtime 0.31.1, ACL 0.20.7
+and firewall 0.11.0. The 0.24 → 0.36 shell move was a migration, not a bump —
+see "Port-bound identity" and "The firewall is ours to construct" below for what
+it changed.
 
 Current manifests use `R` for required domains and independent `z` / `i` tags
 for roles and queryless intent contracts, including ordered parameter names.
@@ -40,6 +42,7 @@ Legacy `requires` / `archetype` tags remain supported.
 | **The only place `@kehto/*` / `@napplet/*` values may be imported** | `src/services/kehto.ts` |
 | Adapter, bridge, manifest resolution | `src/services/napplet-host.ts` |
 | The iframe, and its lifecycle | `src/components/NappletViewer.tsx` |
+| The shield frame that carries `frame-src 'none'` | `src/lib/napplet-frame-shield.ts` |
 | Manifest kinds and parsing, off the startup path | `src/lib/napplet-parser.ts` |
 | The srcdoc CSP | `src/lib/napplet-csp.ts` |
 | Manifest `requires` → ACL capabilities | `src/services/napplet-capabilities.ts` |
@@ -54,6 +57,7 @@ Legacy `requires` / `archetype` tags remain supported.
 | Which napplet is asking the signer to sign | `src/services/napplet-attribution.ts` |
 | The napplets a user has run | `src/services/napplet-library.ts` |
 | Host↔napplet traffic log (`app --debug`) | `src/services/napplet-messages.ts` |
+| The sandbox guarantees, run against the real bridge | `src/services/napplet-sandbox.test.ts` |
 
 `kehto.ts` is a re-export module — no logic, no state, nothing importing back
 into `src/services/` — and `no-restricted-imports` in `eslint.config.js` blocks
@@ -78,19 +82,85 @@ escalation is `narrowEnvironment`, which removes `relay` from the napplet's
 advertised domains when it was not declared. **Both halves are required. Neither
 is sufficient alone.**
 
-**Kehto's ACL store is never the source of truth.** Three of its behaviours are
+**Port-bound identity (NIP-5D, `@kehto/shell` ≥ 0.27).** A napplet's identity
+is bound to the `MessagePort` it hands over in its single window-level
+`napplet.hello`, not to its iframe `Window` — a Window survives same-frame
+navigation, so the old scheme let a napplet replace itself with unverified
+content that kept its grants. Consequences the host has to honour, each pinned
+by `napplet-sandbox.test.ts` against the real bridge:
+
+- The identity comes from `originRegistry.register(contentWindow, …)`, written
+  by the viewer from verified bytes before `srcdoc`. Nothing in any envelope
+  names it, so one frame cannot claim another's grants, and a hello from an
+  unregistered Window is dropped.
+- Every other window-level message from a registered frame — a second hello, a
+  NAP envelope posted the pre-0.27 way, a hello without exactly one port — is a
+  bootstrap fault that **revokes** the frame: port closed, sessions and grants
+  gone. The shell then requires the host to remove the iframe and never reuse
+  it. `NappletViewer` subscribes to the revocation, tears the frames down and
+  shows an integrity error with no Retry. A reload is a fresh mount and so a
+  fresh iframe; `originRegistry.register` throws on a spent Window.
+- `bridge.observeFrame(frame, windowId)` watches for a second `load` — the
+  verified document being replaced — and revokes on it. Call it after
+  registering and before assigning `srcdoc`.
+- All shell → napplet traffic goes over the port (`originRegistry.postToNapplet`).
+  Intent delivery in `napplet-targets.ts` uses it and fails loudly when no port
+  is bound; a `contentWindow.postMessage` would not reach the napplet.
+- Inbound envelopes are observed through `ShellAdapter.onNappletMessage`, which
+  is where readiness tracking and the inbound half of the traffic log live now.
+
+**The shield frame carries `frame-src 'none'`.** NIP-5D's replacement evidence
+cannot see a napplet that navigates its own frame *before* its first `load`, and
+such a navigation sheds the srcdoc CSP — `location = "data:…"` with the stolen
+data in the URL is an exfiltration past `connect-src 'none'`. What stops it is
+the *embedding* page's `frame-src`, which browsers check for every child-frame
+navigation (including self-initiated ones) while an unfetched `srcdoc` still
+loads. That policy cannot go on grimoire's page: `NsiteViewer` embeds real
+cross-origin frames on purpose, and an allowlist for the nsite origin would let
+a napplet navigate to a confederate nsite instead. So the napplet frame is
+created *inside* a same-origin, script-free `srcdoc` shield whose `<meta>` CSP
+is exactly `frame-src 'none'` (`napplet-frame-shield.ts`). The hello lands on
+the shield window, which is where the host listens. The viewer asserts the
+loaded shield carries the policy and refuses to create the napplet frame
+otherwise; `hasNappletFramePolicy` is Kehto's own check, so its once-per-page
+warning and our refusal agree.
+
+**Kehto's ACL store is never the source of truth.** Two of its behaviours are
 worked around rather than accepted, and each is load-bearing:
 
-- `createRuntime` hardcodes `createAclState(persistence, 'permissive')` and
-  never exposes the policy argument. Seeding the persisted store *before* the
-  bridge is built brings the container up restrictive without forking the shell.
+- The policy for unknown identities is stated as `aclDefaultPolicy:
+  "restrictive"` on the adapter (available since shell 0.32) *and* the
+  persisted store is seeded restrictive before the bridge is built, *and* the
+  live container is probed afterwards. `deserialize` fails open to permissive on
+  any parse error, so a stated policy that did not take must be loud, not
+  silent; the probe is what makes it loud.
 - `aclState.persist()` serializes the whole live state, and `runtime.destroy()`
   calls it unconditionally — so a grant made for one operation would land on
   disk and outlive the session, making "Remember my choice" decorative. We keep
   our own record, wipe Kehto's blob every boot, and replay only what was
   actually remembered.
-- `adaptHooks` never supplies `firewallPersistence`, so the firewall's
-  `persist()`/`load()` are no-ops. We drive the container's setters directly.
+
+**The firewall is ours to construct.** `@kehto/runtime` 0.30 removed
+`runtime.firewallState`: a host either adopts the `permissions` approval
+coordinator or builds the legacy container from `@kehto/rate-limit/legacy` and
+passes it as `ShellAdapter.legacyFirewall`. Grimoire does the latter. The
+coordinator is a per-operation, per-destination prompt model with its own
+grant store and UI (`createBrowserApprovalUi`); adopting it means redesigning
+the consent surface this host already runs, not swapping an import. What the
+choice costs today, all logged once by the runtime as `FW-*-LEGACY-*`:
+
+- Napplet-supplied relay hints (`relay.subscribe` with `options.relay`,
+  `relay.query` with `relay`) are refused — the runtime says "relay hints require
+  RuntimeAdapter.permissions" and closes the subscription. Host-selected relays
+  work as before.
+- `createResourceService` lost `isOriginGranted` / `getConnectGrants` /
+  `resolveIdentity` and names the authenticated window on each `fetch` instead.
+  `napplet-devices.ts` rebuilds the gate from that window: unknown or missing
+  window → refused; otherwise that version's origin grants and `media:remote`
+  decision. `init.authorizeNetwork` is honoured when present so adopting the
+  coordinator later adds a check rather than moving one.
+- Rate limits still apply through the legacy container; `setBurstGuard` is now
+  a real setter, so `relaxInitBurst` no longer mutates the config object.
 
 **Consent cannot suspend the call it is about.** `aclState.check()` is
 synchronous and `onAclCheck` is observe-only, so unlike a relay AUTH challenge
@@ -128,15 +198,19 @@ what the host does on its behalf.
 
 **Signing is gated here, not by the runtime.** `ConsentRequest` documents a
 `'destructive-signing'` type and its JSDoc claims kinds 0, 3, 5 and 10002 are
-gated, but that string does not appear in `@kehto/runtime@0.21.0`'s dist. The
-only consent the runtime fires is `'firewall-policy'`; both `relay.publish` and
-`relay.publishEncrypted` reach `signEvent` with no prompt at all.
+gated, but that string does not appear in the runtime's dist. The only consent
+the runtime fires is `'firewall-policy'`; both `relay.publish` and
+`relay.publishEncrypted` reach `signEvent` with no prompt at all. What the
+runtime does gate is the ACL: without `relay:write` for that exact
+`(dTag, aggregateHash)` a publish is answered `ok: false` and the signer is
+never called — `napplet-sandbox.test.ts` proves it against the real bridge.
 
-**Attribution is exact, not a heuristic.** `getSigner()` takes no window
-context, so the signer cannot know its caller — but the runtime's dispatch is
-synchronous: the ACL check, `handleRelayPublish` and `signEvent` all run in one
-turn, and both the wrapper and the prompt read the slot before their first
-`await`. A synchronous record taken at the ACL check therefore cannot be raced.
+**Attribution is exact, not a heuristic.** `auth.getSigner(windowId)` receives
+the requesting window (shell ≥ 0.27), so the host hands each frame a signer
+bound to the identity it registered for that Window; the prompt names the right
+napplet by construction. The older slot — written synchronously at the
+`relay:write` ACL check, read before the first `await` — remains for the outbox
+router, whose `signEvent` carries no window.
 
 ## NAP-INTENT
 
@@ -186,6 +260,10 @@ from `@kehto/nip/5d`, so the eager command registry does not drag the
 verification runtime and its hash libraries into startup. `napplet-parser.test.ts`
 asserts they stay in sync.
 
-The outbound half of the traffic log is reconstructed, not tapped — Kehto posts
-to frames from eight places with no hook — so treat inbound as ground truth and
-outbound as a best effort.
+Both halves of the traffic log are recorded in the host realm: inbound from
+`onNappletMessage`, outbound by wrapping `originRegistry.postToNapplet`, the one
+function every shell → napplet post now goes through. The wrap is verified by a
+read-back and degrades to inbound-only with a warning; it is a debugging aid and
+must never decide whether a napplet runs. There is no tap inside the napplet
+document any more — its echo was a window-level message, which now revokes the
+frame.

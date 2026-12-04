@@ -17,12 +17,14 @@
  *     record of remembered decisions, wipe Kehto's blob on every boot, and
  *     replay only what the user actually chose to remember.
  *
- *  3. `adaptHooks` never supplies `firewallPersistence`, so the runtime's
- *     firewall `persist()`/`load()` are no-ops. The container's setters are
- *     reachable via `bridge.runtime.firewallState`, so we drive them ourselves.
+ *  3. The runtime no longer owns a firewall. `@kehto/runtime` 0.30 moved the
+ *     behavioural rate-limit gate to `@kehto/rate-limit/legacy`; the host
+ *     constructs the container and hands it over as `legacyFirewall`. Its
+ *     `persist()`/`load()` only act when given a persistence adapter, and we
+ *     keep our own snapshot format instead, so the setters are driven directly.
  */
 
-import type { AclStateContainer, FirewallStateContainer } from "@kehto/runtime";
+import type { AclStateContainer, FirewallStateContainer } from "./kehto";
 import type { Capability } from "@kehto/shell";
 
 import {
@@ -311,22 +313,16 @@ const INIT_BURST_MAX_OPS = 200;
 /**
  * Widen the init-burst allowance.
  *
- * `burstGuard` is the one part of `FirewallConfig` with no container setter and
- * no entry in `RuntimeConfigOverrides`, and `adaptHooks` supplies no
- * `firewallPersistence`, so `load()` — the only path that would replace the
- * whole config — is a no-op. That leaves mutating the live object `getConfig()`
- * hands back. It survives the setters because each one shallow-spreads the
- * config and so keeps the same `burstGuard` reference.
- *
- * Reaching into a library's state deserves a check that it worked, so the result
- * is read back: on a future version that freezes the config this warns instead of
- * silently leaving image-heavy napplets broken. Worth an upstream ask to make
- * `burstGuard` configurable.
+ * `setBurstGuard` arrived in `@kehto/firewall` 0.7 — before it this reached into
+ * the live config object and mutated it, with a read-back to notice when a
+ * future version froze it. The read-back stays: a range error or a container
+ * that silently ignores the call must warn rather than leave image-heavy
+ * napplets throttled at startup.
  */
 export function relaxInitBurst(firewall: FirewallStateContainer): void {
   try {
-    const guard = firewall.getConfig().burstGuard as { maxOps: number };
-    guard.maxOps = INIT_BURST_MAX_OPS;
+    const guard = firewall.getConfig().burstGuard;
+    firewall.setBurstGuard({ ...guard, maxOps: INIT_BURST_MAX_OPS });
     if (firewall.getConfig().burstGuard.maxOps !== INIT_BURST_MAX_OPS) {
       console.warn(
         "[napplet] could not widen the init-burst guard; media-heavy napplets may be throttled at startup",

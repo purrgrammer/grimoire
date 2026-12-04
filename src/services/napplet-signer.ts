@@ -16,6 +16,7 @@
 import type { EventTemplate, NostrEvent } from "nostr-tools";
 import accountManager from "./accounts";
 import { requestSigningConsent } from "./napplet-consent";
+import { setCurrentWriter, type NappletWriter } from "./napplet-attribution";
 
 /**
  * Kinds that overwrite or destroy existing user state, rather than adding to
@@ -33,18 +34,35 @@ export function isDestructiveKind(kind: number): boolean {
   return DESTRUCTIVE_KINDS.has(kind);
 }
 
+export type NappletSigner = ReturnType<typeof createNappletSigner>;
+
 /**
  * A signer for napplet-originated operations only.
  *
  * `relay:write` is the standing grant to publish as the user; it is asked for
  * once and remembered. This layer adds a per-event confirmation on top for the
  * operations a standing grant should not cover.
+ *
+ * `attribution`, when given, names the napplet this signer belongs to. Since
+ * `@kehto/shell` 0.27 `auth.getSigner(windowId)` receives the requesting window,
+ * so the host can hand each frame a signer bound to its verified identity and
+ * the prompt names the right napplet by construction — the attribution slot is
+ * written synchronously here, before the first `await`, where the prompt reads
+ * it. The slot-only path (`relay:write` ACL check → `setCurrentWriter`) remains
+ * for callers that still reach the shared signer without a window.
  */
-export function createNappletSigner() {
+export function createNappletSigner(attribution?: () => NappletWriter | null) {
   const account = () => accountManager.active;
 
-  const confirm = (summary: string, detail: string) =>
-    requestSigningConsent({ summary, detail });
+  const attribute = () => {
+    const writer = attribution?.();
+    if (writer) setCurrentWriter(writer);
+  };
+
+  const confirm = (summary: string, detail: string) => {
+    attribute();
+    return requestSigningConsent({ summary, detail });
+  };
 
   return {
     getPublicKey: () => account()?.pubkey ?? "",

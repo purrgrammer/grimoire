@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const fixture = vi.hoisted(() => ({
   postMessage: vi.fn(),
+  portBound: true,
   catalog: new Map<string, string>(),
   entries: [] as { windowId: string; dTag: string; aggregateHash: string }[],
 }));
@@ -10,8 +11,12 @@ vi.mock("./napplet-host", () => ({
     runtime: { sessionRegistry: { getAllEntries: () => fixture.entries } },
   }),
   originRegistry: {
-    getIframeWindow: () => ({ postMessage: fixture.postMessage }),
+    getIframeWindow: () => ({}),
     getIdentity: () => ({ dTag: "same-name", aggregateHash: "hash" }),
+    postToNapplet: (windowId: string, message: unknown) => {
+      fixture.postMessage(windowId, message);
+      return fixture.portBound;
+    },
   },
 }));
 vi.mock("./napplet-library", () => ({
@@ -34,6 +39,7 @@ import { createNappletTargetController } from "./napplet-targets";
 beforeEach(() => {
   setDeclaredDomains("same-name", "hash", []);
   fixture.postMessage.mockClear();
+  fixture.portBound = true;
   fixture.catalog.clear();
   fixture.entries = [];
 });
@@ -56,19 +62,37 @@ describe("current intent target delivery", () => {
     });
     expect(accepted.completion).toBeInstanceOf(Promise);
     await accepted.completion;
-    expect(fixture.postMessage).toHaveBeenCalledWith(
-      {
-        type: "intent.deliver",
-        delivery: {
-          sender: "source",
-          archetype: "profile",
-          action: "open",
-          convention: "napplet:profile/open",
-          payload: { pubkey: "target" },
-        },
+    expect(fixture.postMessage).toHaveBeenCalledWith("right", {
+      type: "intent.deliver",
+      delivery: {
+        sender: "source",
+        archetype: "profile",
+        action: "open",
+        convention: "napplet:profile/open",
+        payload: { pubkey: "target" },
       },
-      "*",
-    );
+    });
+  });
+
+  /**
+   * NIP-5D carries every NAP message over the port bound by `napplet.hello`.
+   * A session whose port is gone is a document that was replaced or revoked, and
+   * delivering into it must fail loudly rather than vanish.
+   */
+  it("fails when the target has no bound port", async () => {
+    fixture.entries = [
+      { windowId: "target", dTag: "same-name", aggregateHash: "hash" },
+    ];
+    fixture.catalog.set("target", "handler");
+    fixture.portBound = false;
+    const accepted = createNappletTargetController().accept({
+      handler: "handler",
+      sender: "source",
+      archetype: "profile",
+      action: "open",
+      convention: "napplet:profile/open",
+    });
+    await expect(accepted.completion).rejects.toThrow(/no bound port/);
   });
 
   it("refuses delivery when the target narrowed away the intent binding", async () => {
