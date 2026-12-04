@@ -48,7 +48,6 @@ import {
   VSK_ROLE,
 } from "@/lib/concord/kinds";
 import {
-  canActOnPosition,
   emptyRoles,
   grantFromJSON,
   hasPermission,
@@ -57,7 +56,10 @@ import {
   isAuthorizedIn,
   MAX_ROLES_PER_COMMUNITY,
   outranks,
+  outranksMember,
   Permissions,
+  permissionsAbove,
+  permsContain,
   roleFromJSON,
   type CommunityRoles,
   type MemberGrant,
@@ -68,6 +70,7 @@ import {
   capRelays,
   DESCRIPTION_MAX_BYTES,
   isImagePointer,
+  MAX_BANLIST_ENTRIES,
   NAME_MAX_BYTES,
   utf8Len,
   type ChannelMetadata,
@@ -424,15 +427,21 @@ function authorizeDelegation(
   for (const [eid, cands] of grantCandidates) {
     if (cands.length > 0) grantEidOfMember.set(cands[0].grant.member, eid);
   }
-  // The CORD-04 §5 sync floor, for the delegation chain itself. A Role or Grant
-  // edition is an authority action like any other, so a non-owner must name the
-  // Grant it acts under — otherwise a client whose roster is one sweep stale
-  // honors a promotion (or a demotion) issued by an admin already stripped of
-  // MANAGE_ROLES. Resolved against the heads settled by THIS pass: owner-rooted
-  // grants settle first (the owner cites nothing), which unlocks the admins'
-  // citations on a later round, so the fixpoint bootstraps itself.
+  // The CORD-04 §5 sync floor, for the delegation chain itself. Which editions
+  // must cite is fixed per entity, so readers agree on one that cites nothing:
+  // a Role edition, or a Grant that hands out a Role, MAY omit `vac` and is
+  // then judged on rank alone, with no floor to wait for (the rank-pending
+  // deferral below already settles the author's own Grant first). A citation
+  // that IS present binds exactly as on every other edition: the author's own
+  // coordinate, block-until-synced, hash-checked at the cited version. A STRIP
+  // — a Grant whose `role_ids` resolve to no Role — MUST cite, and an uncited
+  // one is never the head. Resolved against the heads settled by THIS pass:
+  // owner-rooted grants settle first (the owner cites nothing), which unlocks
+  // the admins' citations on a later round, so the fixpoint bootstraps itself.
   const citedOk = (p: ParsedEdition): boolean =>
     citationSatisfied({ heads, ownerHex }, communityId, p.author, p.authority);
+  const rankedOrCited = (p: ParsedEdition): boolean =>
+    p.authority === undefined || citedOk(p);
 
   let changed = true;
   // While false, a grant handing out a role that still has unsettled candidates
@@ -486,9 +495,17 @@ function authorizeDelegation(
     changed = false;
 
     // Roles: the owner may define any role (position >= 1 — the top is not
-    // mintable, enforced at parse); a non-owner needs MANAGE_ROLES, must
-    // strictly outrank the position they mint, AND must strictly outrank the
-    // standing position they replace (no repositioning a role above you).
+    // mintable, enforced at parse). A non-owner is judged only on the Roles
+    // they hold ranked strictly above everything the edition touches — the
+    // position it claims AND the standing position it replaces (no
+    // repositioning a role above you) — and through those Roles must hold
+    // MANAGE_ROLES and every bit the Role carries: "a Role carries only bits
+    // its signer holds" (CORD-04 §3), judged on the edition alone, never
+    // against the Role's earlier versions, so a member holding only the head
+    // after a compaction reaches the verdict a member holding the whole chain
+    // reaches. A signer lacking a bit can't rename, recolour or move a Role
+    // that carries it; stripping a bit they lack leaves a Role they could have
+    // made, and is fine.
     for (const eid of roleEids) {
       if (settledRoles.has(eid)) continue;
       const candidates = roleCandidates.get(eid)!;
@@ -501,20 +518,20 @@ function authorizeDelegation(
         for (const { role, author, parsed } of [...group].sort(
           authorityFirst,
         )) {
-          const mintOk =
+          // The highest rank the edition touches (lower is higher): what it
+          // claims, or what it replaces when that stands higher.
+          const touched =
+            standing === undefined
+              ? role.position
+              : Math.min(role.position, standing);
+          const ok =
             author === ownerHex ||
-            canActOnPosition(
-              roster,
-              author,
-              ownerHex,
-              role.position,
-              Permissions.MANAGE_ROLES,
-            );
-          const replaceOk =
-            author === ownerHex ||
-            standing === undefined ||
-            outranks(roster, author, ownerHex, standing);
-          if (!mintOk || !replaceOk || !citedOk(parsed)) continue;
+            (outranks(roster, author, ownerHex, touched) &&
+              permsContain(
+                permissionsAbove(roster, author, touched),
+                Permissions.MANAGE_ROLES | role.permissions,
+              ));
+          if (!ok || !rankedOrCited(parsed)) continue;
           admissible.add(parsed);
           standing = role.position;
           break; // one winner per version — a fork sibling can't sidestep it
@@ -532,7 +549,13 @@ function authorizeDelegation(
     // Grants: a non-owner needs MANAGE_ROLES, must strictly outrank every Role
     // handed out, AND must strictly outrank the target's standing rank — a
     // revoke (empty role_ids) or demotion acts ON the member (CORD-04 §5/§6), so
-    // it is never free to a lower rank (or to no rank at all).
+    // it is never free to a lower rank (or to no rank at all). A Role named
+    // that resolves to nothing — deleted, never served, refused, or past the
+    // 100-Role cap — hands out nothing and refuses nothing: the Grant stands,
+    // handing out the rest (CORD-04 §3), so it never falls back to its
+    // predecessor because a Role it names is missing; otherwise demoting a
+    // member to a Role only their old rank supported makes each answer imply
+    // the other.
     for (const eid of grantEids) {
       if (settledGrants.has(eid)) continue;
       const candidates = grantCandidates.get(eid)!;
@@ -560,17 +583,21 @@ function authorizeDelegation(
           const positions = grant.roleIds
             .map((rid) => roster.roles.find((r) => r.roleId === rid)?.position)
             .filter((p): p is number => p !== undefined);
-          const allKnown = positions.length === grant.roleIds.length;
           const ok =
             author === ownerHex ||
-            (allKnown &&
-              hasPermission(roster, author, Permissions.MANAGE_ROLES) &&
+            (hasPermission(roster, author, Permissions.MANAGE_ROLES) &&
               positions.every((pos) =>
                 outranks(roster, author, ownerHex, pos),
               ) &&
               (standing === undefined ||
                 outranks(roster, author, ownerHex, standing)));
-          if (!ok || !citedOk(parsed)) continue;
+          // A strip — `role_ids` resolving to no Role at all — MUST cite
+          // (CORD-04 §5); a Grant handing out a Role may be judged on rank
+          // alone.
+          const strip = positions.length === 0;
+          if (!ok || !(strip ? citedOk(parsed) : rankedOrCited(parsed))) {
+            continue;
+          }
           admissible.add(parsed);
           standing = positions.length ? Math.min(...positions) : undefined;
           break; // one winner per version
@@ -899,40 +926,59 @@ function foldOnce(
   {
     const eid = bytesToHex(banlistLocator(communityId));
     const candidates = candidatesOf(VSK_BANLIST).get(eid) ?? [];
+    /**
+     * The edition's list, or undefined when its content isn't an array of
+     * strings — then it is no Banlist edition at all (CORD-04 §4, §1): never a
+     * head, so it never reads as an empty list and the fold falls to what
+     * stood before it, rather than lifting every ban on a malformed write.
+     */
+    const banlistOf = (p: ParsedEdition): string[] | undefined => {
+      try {
+        const list: unknown = JSON.parse(p.content);
+        return Array.isArray(list) &&
+          list.every((e): e is string => typeof e === "string")
+          ? list
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    };
     const banlistGate = (p: ParsedEdition): boolean => {
       if (!isAuthorized(roster, p.author, ownerHex, Permissions.BAN))
         return false;
       if (!citationOk(p)) return false;
-      try {
-        return Array.isArray(JSON.parse(p.content));
-      } catch {
-        return false;
+      return banlistOf(p) !== undefined;
+    };
+    /**
+     * The entries of a gated edition that STAND (CORD-04 §4): each only if its
+     * signer may ban that member — holding BAN (the gate) and strictly
+     * outranking them in the roster as it stands, so a moderator's list bans
+     * the members beneath them and nobody else; the owner is never one. An
+     * entry the signer cannot ban is skipped, never fatal to the edition, and a
+     * reader keeps the first 500 that stand. Judged against THIS pass's roster:
+     * pass 1's Banlist stays the final word (`foldControlState`).
+     */
+    const standingEntries = (p: ParsedEdition): string[] => {
+      const out: string[] = [];
+      for (const pk of banlistOf(p) ?? []) {
+        if (!/^[0-9a-f]{64}$/i.test(pk)) continue;
+        const k = pk.toLowerCase();
+        if (k === ownerHex) continue;
+        if (!outranksMember(roster, p.author, ownerHex, k)) continue;
+        out.push(k);
+        if (out.length >= MAX_BANLIST_ENTRIES) break;
       }
+      return out;
     };
     const head = pickHead(candidates, heads, banlistGate);
-    if (head) {
-      for (const pk of JSON.parse(head.content) as unknown[]) {
-        if (typeof pk === "string" && /^[0-9a-f]{64}$/i.test(pk)) {
-          banned.add(pk.toLowerCase());
-        }
-      }
-    }
-    // Ban history: the newest AUTHORIZED edition that named each npub. Same gate
-    // as the head, so a forged banlist can't backdate-suppress a legit member.
+    if (head) for (const k of standingEntries(head)) banned.add(k);
+    // Ban history: the newest AUTHORIZED edition whose entry for each npub
+    // STOOD. Same gate and the same per-entry rank as the head, so a forged
+    // banlist can't backdate-suppress a legit member, nor a moderator their
+    // superior.
     for (const p of candidates) {
       if (!banlistGate(p)) continue;
-      let list: unknown;
-      try {
-        list = JSON.parse(p.content);
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(list)) continue;
-      for (const pk of list) {
-        if (typeof pk !== "string" || !/^[0-9a-f]{64}$/i.test(pk)) continue;
-        const k = pk.toLowerCase();
-        // The owner is never bannable (parity with foldControlState's filter).
-        if (k === ownerHex) continue;
+      for (const k of standingEntries(p)) {
         const prev = bannedAt.get(k);
         if (prev === undefined || p.createdAt > prev)
           bannedAt.set(k, p.createdAt);

@@ -21,8 +21,9 @@ import {
   VSK_PINS,
   VSK_ROLE,
 } from "./kinds";
-import { Permissions } from "./roles";
+import { ADMIN_ALL, effectivePermissions, Permissions } from "./roles";
 import { buildRumor } from "./stream";
+import { MAX_BANLIST_ENTRIES } from "./types";
 import type { OpenedEvent } from "./stream";
 import { editionHash } from "./version";
 import {
@@ -317,6 +318,98 @@ describe("banlist (vsk 4)", () => {
     expect(folded.bannedAt.get(victim)).toBe(2_000);
   });
 
+  it("stands each entry only if its signer strictly outranks that member", () => {
+    // CORD-04 §4: a moderator holding BAN bans the members beneath them and
+    // nobody else — not a superior, not a peer (equal cannot act on equal).
+    // Holding BAN used to ban every npub on the list but the owner, so the
+    // most junior BAN holder could silence an admin in every member's client.
+    const admin = getPublicKey(generateSecretKey());
+    const mod = getPublicKey(generateSecretKey());
+    const peer = getPublicKey(generateSecretKey());
+    const adminRoleId = random32();
+    const modRoleId = random32();
+    const adminRole = roleAt(adminRoleId, 1, Permissions.BAN);
+    const modRole = roleAt(modRoleId, 5, Permissions.BAN);
+    const modGrantEid = grantLocator(CID, hex32(mod));
+    const modGrant = { member: mod, role_ids: [modRole.role_id] };
+    const folded = fold([
+      edition({ vsk: VSK_ROLE, entityId: adminRoleId, content: adminRole }),
+      edition({ vsk: VSK_ROLE, entityId: modRoleId, content: modRole }),
+      edition({
+        vsk: VSK_GRANT,
+        entityId: grantLocator(CID, hex32(admin)),
+        content: { member: admin, role_ids: [adminRole.role_id] },
+      }),
+      edition({ vsk: VSK_GRANT, entityId: modGrantEid, content: modGrant }),
+      edition({
+        vsk: VSK_GRANT,
+        entityId: grantLocator(CID, hex32(peer)),
+        content: { member: peer, role_ids: [modRole.role_id] },
+      }),
+      edition({
+        vsk: VSK_BANLIST,
+        entityId: banEid,
+        content: [admin, peer, victim],
+        author: mod,
+        authority: {
+          entityId: modGrantEid,
+          version: 1n,
+          editionHash: hashOf(modGrantEid, 1n, modGrant),
+        },
+      }),
+    ]);
+    // The entries the mod cannot ban are skipped, never fatal to the edition.
+    expect(folded.banned.has(victim)).toBe(true);
+    expect(folded.banned.has(admin)).toBe(false);
+    expect(folded.banned.has(peer)).toBe(false);
+    expect(folded.bannedAt.has(victim)).toBe(true);
+    expect(folded.bannedAt.has(admin)).toBe(false);
+    expect(folded.bannedAt.has(peer)).toBe(false);
+  });
+
+  it("keeps the first 500 entries that STAND — a skipped entry takes no slot", () => {
+    // CORD-04 §4. The owner heads the list and never stands, so the 500 kept
+    // are the next 500; the 501st member is past the cap.
+    const list = [
+      OWNER,
+      ...Array.from({ length: MAX_BANLIST_ENTRIES + 1 }, () =>
+        bytesToHex(random32()),
+      ),
+    ];
+    const folded = fold([
+      edition({ vsk: VSK_BANLIST, entityId: banEid, content: list }),
+    ]);
+    expect(folded.banned.size).toBe(MAX_BANLIST_ENTRIES);
+    expect(folded.banned.has(OWNER)).toBe(false);
+    expect(folded.banned.has(list[1])).toBe(true);
+    expect(folded.banned.has(list[MAX_BANLIST_ENTRIES])).toBe(true);
+    expect(folded.banned.has(list[MAX_BANLIST_ENTRIES + 1])).toBe(false);
+  });
+
+  it("reads a content that isn't an array of strings as NO edition, never as an empty list", () => {
+    // CORD-04 §4, §1: such an edition is never a head, so the fold falls to
+    // what stood before it. A non-string entry used to be skipped while the
+    // edition still headed, so `[other, 7]` lifted the victim's ban.
+    const other = getPublicKey(generateSecretKey());
+    const v1 = [victim];
+    const h1 = hashOf(banEid, 1n, v1);
+    for (const bad of [[other, 7], { banned: [other] }, "x", null]) {
+      const folded = fold([
+        edition({ vsk: VSK_BANLIST, entityId: banEid, content: v1 }),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: bad,
+          version: 2n,
+          prevHash: h1,
+        }),
+      ]);
+      expect(folded.banned.has(victim)).toBe(true);
+      expect(folded.banned.has(other)).toBe(false);
+      expect(folded.heads.get(bytesToHex(banEid))?.version).toBe(1n);
+    }
+  });
+
   it("drops every edition authored by a banned npub (CORD-04 §4)", () => {
     // Two passes: the first resolves the banlist, the second re-folds with the
     // banned author's editions excluded. Their metadata edition must vanish.
@@ -442,6 +535,14 @@ describe("the delegation fixpoint (CORD-04 §2)", () => {
   });
 });
 
+/** A role whose position and permissions the fixtures vary. */
+const roleAt = (id: Uint8Array, position: number, perms: bigint) => ({
+  role_id: bytesToHex(id),
+  name: `role-${position}`,
+  position,
+  permissions: perms.toString(),
+});
+
 /**
  * The three mechanisms in `authorizeDelegation` that look over-engineered and
  * are not. Each fixture here is built so that REMOVING the mechanism changes the
@@ -450,14 +551,6 @@ describe("the delegation fixpoint (CORD-04 §2)", () => {
  * single-candidate entity has nothing to defer on.
  */
 describe("authorizeDelegation's load-bearing mechanisms", () => {
-  /** A role whose position and permissions the fixtures vary. */
-  const roleAt = (id: Uint8Array, position: number, perms: bigint) => ({
-    role_id: bytesToHex(id),
-    name: `role-${position}`,
-    position,
-    permissions: perms.toString(),
-  });
-
   it("the RANKS-FROZEN deferral: a legitimate revoke survives folding out of order", () => {
     // The admin's own Grant must settle before their revoke of the mod can be
     // judged — otherwise the revoke drops as "issued by nobody" and the mod
@@ -684,6 +777,304 @@ describe("authorizeDelegation's load-bearing mechanisms", () => {
         .sort()
         .join("|");
     expect(shape(reversed)).toBe(shape(forward));
+  });
+});
+
+/**
+ * An admin at position 1 holding MANAGE_ROLES and nothing else, seated by the
+ * owner — the signer the §3 and §5 fixtures judge.
+ */
+function adminFixture() {
+  const admin = getPublicKey(generateSecretKey());
+  const grantEid = grantLocator(CID, hex32(admin));
+  const roleId = random32();
+  const role = roleAt(roleId, 1, Permissions.MANAGE_ROLES);
+  const grant = { member: admin, role_ids: [role.role_id] };
+  const cite: AuthorityCitation = {
+    entityId: grantEid,
+    version: 1n,
+    editionHash: hashOf(grantEid, 1n, grant),
+  };
+  const base = () => [
+    edition({ vsk: VSK_ROLE, entityId: roleId, content: role }),
+    edition({ vsk: VSK_GRANT, entityId: grantEid, content: grant }),
+  ];
+  return { admin, grantEid, roleId, role, grant, cite, base };
+}
+
+describe("a Role carries only bits its signer holds (CORD-04 §3)", () => {
+  const seated = (
+    folded: ReturnType<typeof fold>,
+    roleId: Uint8Array,
+  ): boolean =>
+    folded.roster.roles.some((r) => r.roleId === bytesToHex(roleId));
+
+  it("refuses a Role carrying a bit its signer lacks", () => {
+    // Judged on the edition alone: the admin holds MANAGE_ROLES, so a Role it
+    // mints carrying BAN would hand out authority the admin never had. Before,
+    // MANAGE_ROLES plus outranking the position was the whole test.
+    const { admin, cite, base } = adminFixture();
+    const roleId = random32();
+    const folded = fold([
+      ...base(),
+      edition({
+        vsk: VSK_ROLE,
+        entityId: roleId,
+        content: roleAt(roleId, 5, Permissions.MANAGE_ROLES | Permissions.BAN),
+        author: admin,
+        authority: cite,
+      }),
+    ]);
+    expect(seated(folded, roleId)).toBe(false);
+  });
+
+  it("seats a Role carrying only bits its signer holds", () => {
+    const { admin, cite, base } = adminFixture();
+    const roleId = random32();
+    const folded = fold([
+      ...base(),
+      edition({
+        vsk: VSK_ROLE,
+        entityId: roleId,
+        content: roleAt(roleId, 5, Permissions.MANAGE_ROLES),
+        author: admin,
+        authority: cite,
+      }),
+    ]);
+    expect(seated(folded, roleId)).toBe(true);
+  });
+
+  it("counts only bits held through Roles ranked strictly ABOVE the position", () => {
+    // "A bit held through a Role beneath what you act on lends nothing there"
+    // (§3). The admin also holds a position-8 Role carrying BAN: it supports
+    // a BAN-carrying Role at position 9, never one at position 5.
+    const { admin, grantEid, roleId, role, base } = adminFixture();
+    const lowRoleId = random32();
+    const lowRole = roleAt(lowRoleId, 8, Permissions.BAN);
+    const grant = { member: admin, role_ids: [role.role_id, lowRole.role_id] };
+    const cite: AuthorityCitation = {
+      entityId: grantEid,
+      version: 1n,
+      editionHash: hashOf(grantEid, 1n, grant),
+    };
+    const above = random32();
+    const below = random32();
+    const folded = fold([
+      base()[0],
+      edition({ vsk: VSK_ROLE, entityId: lowRoleId, content: lowRole }),
+      edition({ vsk: VSK_GRANT, entityId: grantEid, content: grant }),
+      edition({
+        vsk: VSK_ROLE,
+        entityId: above,
+        content: roleAt(above, 5, Permissions.BAN),
+        author: admin,
+        authority: cite,
+      }),
+      edition({
+        vsk: VSK_ROLE,
+        entityId: below,
+        content: roleAt(below, 9, Permissions.BAN),
+        author: admin,
+        authority: cite,
+      }),
+    ]);
+    expect(roleId).toBeDefined();
+    expect(seated(folded, above)).toBe(false);
+    expect(seated(folded, below)).toBe(true);
+  });
+
+  it("exempts the owner, who holds no Role at all", () => {
+    const roleId = random32();
+    const folded = fold([
+      edition({
+        vsk: VSK_ROLE,
+        entityId: roleId,
+        content: roleAt(roleId, 1, ADMIN_ALL),
+      }),
+    ]);
+    expect(seated(folded, roleId)).toBe(true);
+  });
+});
+
+describe("a Grant naming a Role that resolves to nothing (CORD-04 §3, §5)", () => {
+  const member = getPublicKey(generateSecretKey());
+  const memberEid = grantLocator(CID, hex32(member));
+  const modRoleId = random32();
+  const modRole = roleAt(modRoleId, 5, Permissions.MANAGE_MESSAGES);
+  /** An id no Role edition is served for. */
+  const ghost = bytesToHex(random32());
+  const v1 = { member, role_ids: [modRole.role_id] };
+  const h1 = hashOf(memberEid, 1n, v1);
+  const seated = (folded: ReturnType<typeof fold>) =>
+    folded.roster.grants.find((g) => g.member === member);
+  const headVersion = (folded: ReturnType<typeof fold>) =>
+    folded.heads.get(bytesToHex(memberEid))?.version;
+
+  it("still stands, handing out the rest — never falling back to its predecessor", () => {
+    // Before, a non-owner Grant required every role_id to resolve, so this
+    // edition dropped and the member kept what v1 gave them: the Role a
+    // missing id would have decided the fold (§3).
+    const { admin, cite, base } = adminFixture();
+    const v2 = { member, role_ids: [ghost, modRole.role_id] };
+    const folded = fold([
+      ...base(),
+      edition({ vsk: VSK_ROLE, entityId: modRoleId, content: modRole }),
+      edition({ vsk: VSK_GRANT, entityId: memberEid, content: v1 }),
+      edition({
+        vsk: VSK_GRANT,
+        entityId: memberEid,
+        content: v2,
+        author: admin,
+        version: 2n,
+        prevHash: h1,
+        authority: cite,
+      }),
+    ]);
+    expect(seated(folded)?.roleIds).toEqual([ghost, modRole.role_id]);
+    expect(headVersion(folded)).toBe(2n);
+    expect(effectivePermissions(folded.roster, member)).toBe(
+      Permissions.MANAGE_MESSAGES,
+    );
+  });
+
+  it("still outranks every Role that DOES resolve", () => {
+    // The missing id excuses nothing about the rest: a Role at position 1,
+    // the admin's own, is one the admin cannot hand out.
+    const { admin, role, cite, base } = adminFixture();
+    const v2 = { member, role_ids: [ghost, role.role_id] };
+    const folded = fold([
+      ...base(),
+      edition({ vsk: VSK_ROLE, entityId: modRoleId, content: modRole }),
+      edition({ vsk: VSK_GRANT, entityId: memberEid, content: v1 }),
+      edition({
+        vsk: VSK_GRANT,
+        entityId: memberEid,
+        content: v2,
+        author: admin,
+        version: 2n,
+        prevHash: h1,
+        authority: cite,
+      }),
+    ]);
+    expect(seated(folded)?.roleIds).toEqual([modRole.role_id]);
+    expect(headVersion(folded)).toBe(1n);
+  });
+
+  it("a strip — role_ids resolving to no Role — MUST cite", () => {
+    const { admin, base } = adminFixture();
+    for (const strip of [[], [ghost]]) {
+      const folded = fold([
+        ...base(),
+        edition({ vsk: VSK_ROLE, entityId: modRoleId, content: modRole }),
+        edition({ vsk: VSK_GRANT, entityId: memberEid, content: v1 }),
+        edition({
+          vsk: VSK_GRANT,
+          entityId: memberEid,
+          content: { member, role_ids: strip },
+          author: admin,
+          version: 2n,
+          prevHash: h1,
+        }),
+      ]);
+      expect(seated(folded)?.roleIds).toEqual([modRole.role_id]);
+      expect(headVersion(folded)).toBe(1n);
+    }
+  });
+
+  it("a cited strip stands, whether its role_ids are empty or all missing", () => {
+    const { admin, cite, base } = adminFixture();
+    for (const strip of [[], [ghost]]) {
+      const folded = fold([
+        ...base(),
+        edition({ vsk: VSK_ROLE, entityId: modRoleId, content: modRole }),
+        edition({ vsk: VSK_GRANT, entityId: memberEid, content: v1 }),
+        edition({
+          vsk: VSK_GRANT,
+          entityId: memberEid,
+          content: { member, role_ids: strip },
+          author: admin,
+          version: 2n,
+          prevHash: h1,
+          authority: cite,
+        }),
+      ]);
+      expect(seated(folded)?.roleIds).toEqual(strip);
+      expect(headVersion(folded)).toBe(2n);
+      expect(effectivePermissions(folded.roster, member)).toBe(0n);
+    }
+  });
+});
+
+describe("optional citations on Role and Grant editions (CORD-04 §5)", () => {
+  it("seats an UNCITED Role edition on rank alone", () => {
+    // Which editions must cite is fixed per entity; a Role MAY omit `vac`.
+    // Before, every non-owner Role edition had to cite.
+    const { admin, base } = adminFixture();
+    const roleId = random32();
+    const folded = fold([
+      ...base(),
+      edition({
+        vsk: VSK_ROLE,
+        entityId: roleId,
+        content: roleAt(roleId, 5, 0n),
+        author: admin,
+      }),
+    ]);
+    expect(folded.roster.roles.map((r) => r.roleId)).toContain(
+      bytesToHex(roleId),
+    );
+  });
+
+  it("seats an UNCITED Grant that hands out a Role on rank alone", () => {
+    const { admin, base } = adminFixture();
+    const member = getPublicKey(generateSecretKey());
+    const roleId = random32();
+    const role = roleAt(roleId, 5, 0n);
+    const folded = fold([
+      ...base(),
+      edition({ vsk: VSK_ROLE, entityId: roleId, content: role }),
+      edition({
+        vsk: VSK_GRANT,
+        entityId: grantLocator(CID, hex32(member)),
+        content: { member, role_ids: [role.role_id] },
+        author: admin,
+      }),
+    ]);
+    expect(
+      folded.roster.grants.find((g) => g.member === member)?.roleIds,
+    ).toEqual([role.role_id]);
+  });
+
+  it("a citation that IS present still binds — a wrong hash parks the edition", () => {
+    const { admin, grantEid, base } = adminFixture();
+    const roleId = random32();
+    const folded = fold([
+      ...base(),
+      edition({
+        vsk: VSK_ROLE,
+        entityId: roleId,
+        content: roleAt(roleId, 5, 0n),
+        author: admin,
+        authority: { entityId: grantEid, version: 1n, editionHash: random32() },
+      }),
+    ]);
+    expect(folded.roster.roles.map((r) => r.roleId)).not.toContain(
+      bytesToHex(roleId),
+    );
+  });
+
+  it("still drops an uncited Role from someone with no rank", () => {
+    const stranger = getPublicKey(generateSecretKey());
+    const roleId = random32();
+    const folded = fold([
+      edition({
+        vsk: VSK_ROLE,
+        entityId: roleId,
+        content: roleAt(roleId, 5, 0n),
+        author: stranger,
+      }),
+    ]);
+    expect(folded.roster.roles).toHaveLength(0);
   });
 });
 

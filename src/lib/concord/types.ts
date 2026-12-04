@@ -30,6 +30,11 @@ export const DESCRIPTION_MAX_BYTES = 10_000;
 export const MAX_BUNDLE_CHANNELS = 256;
 /** The Community List caps at 50 memberships (CORD-02 §8). */
 export const MAX_LIST_MEMBERSHIPS = 50;
+/**
+ * A reader keeps the first 500 Banlist entries that stand (CORD-04 §4): the
+ * practical ceiling of one edition's NIP-44 envelope, read-side too.
+ */
+export const MAX_BANLIST_ENTRIES = 500;
 
 /** Dedupe (order-preserving) + truncate a relay set to the recommended cap. */
 export function capRelays(
