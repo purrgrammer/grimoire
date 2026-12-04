@@ -342,6 +342,24 @@ export function isStaff(
   return (effectivePermissions(roles, memberHex) & STAFF_MASK) !== 0n;
 }
 
+/**
+ * The bits a member holds through Roles ranked STRICTLY ABOVE `position`
+ * (lower is higher). "Authority flows downward" (CORD-04 §3): an edition is
+ * judged only on the Roles its signer holds ranked strictly above everything it
+ * touches, and a bit held through a Role beneath what you act on lends nothing
+ * there. Without this a Role could hold up the very authority that admits it.
+ */
+export function permissionsAbove(
+  roles: CommunityRoles,
+  memberHex: string,
+  position: number,
+): bigint {
+  return rolesOf(roles, memberHex).reduce(
+    (acc, r) => (r.position < position ? acc | r.permissions : acc),
+    0n,
+  );
+}
+
 /** A member's rank: the lowest position among their Roles; undefined if roleless. */
 export function highestPosition(
   roles: CommunityRoles,

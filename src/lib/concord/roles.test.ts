@@ -19,6 +19,7 @@ import {
   isStaff,
   MANAGEMENT_MASK,
   Permissions,
+  permissionsAbove,
   permsContain,
   roleFromJSON,
   STAFF_MASK,
@@ -291,6 +292,21 @@ describe("effective permissions", () => {
       Permissions.MANAGE_MESSAGES,
     );
     expect(effectivePermissionsIn(scopedOnly, BOB, other)).toBe(0n);
+  });
+
+  it("counts only the bits of Roles ranked strictly ABOVE a position", () => {
+    // CORD-04 §3, "authority flows downward": a bit held through a Role
+    // beneath what you act on lends nothing there. BOB's mod Role sits at 2
+    // and the channel one at 3: above position 3 only the mod's bits count,
+    // above 2 nothing does, and at the bottom everything does.
+    expect(permissionsAbove(roles, BOB, 3)).toBe(
+      Permissions.KICK | Permissions.MANAGE_MESSAGES,
+    );
+    expect(permissionsAbove(roles, BOB, 2)).toBe(0n);
+    expect(permissionsAbove(roles, BOB, Number.MAX_SAFE_INTEGER)).toBe(
+      effectivePermissions(roles, BOB),
+    );
+    expect(permissionsAbove(roles, CAROL, 99)).toBe(0n);
   });
 
   it("ignores a grant naming a role that is not in the roster", () => {
