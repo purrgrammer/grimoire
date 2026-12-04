@@ -41,7 +41,7 @@ export type MockRelayBehaviour =
    */
   | { kind: "nip42-gated"; events?: NostrEvent[] }
   /**
-   * Serves `events` through REAL filter semantics — `authors`, `kinds`,
+   * Serves `events` through REAL filter semantics — `ids`, `authors`, `kinds`,
    * `since`, `until` (inclusive), newest-first, capped at `limit` and at the
    * relay's own `pageLimit`.
    *
@@ -548,6 +548,7 @@ function servePage(
 ): NostrEvent[] {
   const matched = behaviour.events
     .filter((e) => {
+      if (filter.ids && !filter.ids.includes(e.id)) return false;
       if (filter.authors && !filter.authors.includes(e.pubkey)) return false;
       if (filter.kinds && !filter.kinds.includes(e.kind)) return false;
       if (filter.since !== undefined && e.created_at < filter.since)

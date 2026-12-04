@@ -708,6 +708,12 @@ export interface WriterJudgment {
   isMember: (member: string) => boolean;
   /** `member`'s spans away (see {@link foldWriterDepartures}). */
   departures?: (member: string) => readonly WriterDepartureSpan[];
+  /**
+   * The rumor ids the ledger's seal chain names, as far as it was walked
+   * (`sealedRumorIds`). Below `seal.until` the read address holds only these;
+   * absent reads as none, so an unwalked chain hides rather than admits.
+   */
+  sealed?: ReadonlySet<string>;
 }
 
 /**
@@ -722,6 +728,8 @@ export type WriterVerdict = "stands" | "roster" | "held" | "drop";
 
 /** A write as the judge reads it: its verified author and committed route. */
 export interface JudgedWrite {
+  /** The rumor id: what a seal chain names (CORD-03 §1 "Sealed history"). */
+  rumorId?: string;
   author: string;
   kind: number;
   ms: number;
@@ -756,6 +764,17 @@ export function judgeWrite(
   const away = j.departures?.(author) ?? [];
   const writerEpoch = writerEpochOf(tags);
   const windows = j.ledger.windows;
+  // "A wrap at the read address dated below `until` stands only as the seal
+  // names it … what [a read by date] brings from below `until` is set aside,
+  // as is a live arrival dated there." The sealer judged each listed wrap as
+  // an arrival, so a listed one stands; anything else is set aside, a
+  // manager's included, unflagged.
+  const seal = j.ledger.seal;
+  if (writerEpoch === undefined && seal && ms < seal.until) {
+    return write.rumorId !== undefined && j.sealed?.has(write.rumorId)
+      ? "stands"
+      : "drop";
+  }
   // "Anything that reaches it at the read address dated inside a quiet span is
   // dropped unopened, unkept and unflagged, a manager included, and never
   // stands, by the ledger or the Roster, except a post by the owner or a
