@@ -2,13 +2,9 @@ import { useState } from "react";
 import Zoom from "react-medium-image-zoom";
 import "react-medium-image-zoom/dist/styles.css";
 import { Mic, AlertCircle, Play, RotateCw } from "lucide-react";
-import {
-  isImageURL,
-  isVideoURL,
-  isAudioURL,
-} from "applesauce-core/helpers/url";
 import { cn } from "@/lib/utils";
 import { useBlobFallback } from "@/hooks/useBlobFallback";
+import { useMediaType } from "@/hooks/useMediaType";
 
 interface MediaEmbedProps {
   url: string;
@@ -161,17 +157,11 @@ export function MediaEmbed({
   // which differs only after a Blossom fallback found the blob elsewhere.
   const { src, recover, reset } = useBlobFallback(url, author);
 
-  // Auto-detect media type if not specified
-  const mediaType =
-    type === "auto"
-      ? isImageURL(url)
-        ? "image"
-        : isVideoURL(url)
-          ? "video"
-          : isAudioURL(url)
-            ? "audio"
-            : "unknown"
-      : type;
+  // Auto-detect media type if not specified: the extension, else a HEAD to the
+  // server. An embed is only rendered where the media is meant to load, so the
+  // probe costs nothing the element itself would not have.
+  const resolved = useMediaType(url, type === "auto" ? undefined : type);
+  const mediaType = resolved.type ?? "unknown";
 
   const presetStyles = PRESETS[preset];
 
@@ -410,6 +400,21 @@ export function MediaEmbed({
           </span>
         )}
       </div>
+    );
+  }
+
+  // Still asking the server what this is
+  if (!resolved.settled) {
+    return (
+      <div
+        className={cn(
+          "relative h-8 w-full max-w-sm bg-muted/20 animate-pulse",
+          presetStyles.roundedClass,
+          className,
+        )}
+        aria-busy="true"
+        aria-label="Loading media"
+      />
     );
   }
 

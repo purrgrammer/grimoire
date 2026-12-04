@@ -1,16 +1,15 @@
 import { useState } from "react";
-import {
-  isImageURL,
-  isVideoURL,
-  isAudioURL,
-} from "applesauce-core/helpers/url";
 import { MediaDialog } from "../MediaDialog";
 import { MediaEmbed } from "../MediaEmbed";
 import { CompactMediaRenderer } from "../CompactMediaRenderer";
 import { useDecryptedMedia } from "@/hooks/useDecryptedMedia";
 import type { ImetaEntry } from "@/lib/imeta";
 import { useRichTextOptions, useRichTextEvent } from "../RichText";
-import { findImetaForUrl } from "@/lib/imeta";
+import {
+  findMediaHint,
+  mediaTypeFromHints,
+  type MediaType,
+} from "@/lib/media-type";
 import { useSettings } from "@/hooks/useSettings";
 
 function MediaPlaceholder({
@@ -68,7 +67,11 @@ function GalleryMedia({
   }
   const src = media.url;
 
-  if (isImageURL(url)) {
+  // The imeta's `m` when it says, the extension otherwise — a content-addressed
+  // URL has no extension, and its `imeta` is the only thing that knows.
+  const type = mediaTypeFromHints(url, imeta);
+
+  if (type === "image") {
     if (showMedia && showImages) {
       if (!src) return <MediaPlaceholder type="image" />;
       if (!loadMedia) {
@@ -93,7 +96,7 @@ function GalleryMedia({
     }
     return <MediaPlaceholder type="image" />;
   }
-  if (isVideoURL(url)) {
+  if (type === "video") {
     if (showMedia && showVideos) {
       if (!src) return <MediaPlaceholder type="video" />;
       if (!loadMedia) {
@@ -112,7 +115,7 @@ function GalleryMedia({
     }
     return <MediaPlaceholder type="video" />;
   }
-  if (isAudioURL(url)) {
+  if (type === "audio") {
     if (showMedia && showAudio) {
       if (!src) return <MediaPlaceholder type="audio" />;
       if (!loadMedia) {
@@ -157,11 +160,17 @@ export function Gallery({ node }: GalleryNodeProps) {
     setDialogOpen(true);
   };
 
+  /** What each link is, believing the event's `imeta` over the extension. */
+  const types: Partial<Record<string, MediaType>> = {};
+  for (const url of links) {
+    types[url] = mediaTypeFromHints(url, findMediaHint(event, url));
+  }
+
   const renderLink = (url: string, index: number) => (
     <GalleryMedia
       url={url}
       author={event?.pubkey}
-      imeta={event ? findImetaForUrl(event, url) : undefined}
+      imeta={findMediaHint(event, url)}
       showMedia={options.showMedia}
       showImages={options.showImages}
       showVideos={options.showVideos}
@@ -172,11 +181,11 @@ export function Gallery({ node }: GalleryNodeProps) {
   );
 
   // Separate media types for layout
-  const imageLinks = links.filter((url) => isImageURL(url));
+  const imageLinks = links.filter((url) => types[url] === "image");
   const imageVideoLinks = links.filter(
-    (url) => isImageURL(url) || isVideoURL(url),
+    (url) => types[url] === "image" || types[url] === "video",
   );
-  const audioLinks = links.filter((url) => isAudioURL(url));
+  const audioLinks = links.filter((url) => types[url] === "audio");
 
   // Check if images/videos/audio should be shown
   const shouldShowImages = options.showMedia && options.showImages;
@@ -211,6 +220,7 @@ export function Gallery({ node }: GalleryNodeProps) {
           open={dialogOpen}
           onOpenChange={setDialogOpen}
           urls={audioLinks}
+          types={types}
           initialIndex={initialIndex}
         />
       )}
