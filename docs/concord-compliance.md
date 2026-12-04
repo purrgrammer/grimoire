@@ -37,8 +37,8 @@ to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 370 |
-| partial | 76 |
+| implemented | 371 |
+| partial | 75 |
 | missing | 51 |
 | divergent | 21 |
 | n/a | 60 |
@@ -49,7 +49,7 @@ Per section:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
 | 02 Communities | 121 | 90 | 12 | 6 | 3 | 10 | Community List fragment split on overflow |
-| 03 Channels | 66 | 28 | 16 | 12 | 6 | 4 | the Community held-post budget; conversion key fetch; Categories; access plane |
+| 03 Channels | 66 | 29 | 15 | 12 | 6 | 4 | pre-conversion history in a converted Channel; Categories; access plane |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 47 | 12 | 5 | 1 | 13 | role mentions, call moderation |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
@@ -330,8 +330,8 @@ means it depends on Roles v2 and is deferred to the library adoption above.
    `creator` logic; **program** (ships with Roles v2 in the library).
    On Roles v2 the library now opens seals with the held channel keys
    (slice 3): renames apply, a sealed tombstone stops rendering, a
-   conversion makes a keyless member stop posting to the root plane. Still
-   open: fetching the conversion key from the rekey walk.
+   conversion makes a keyless member stop posting to the root plane, and
+   the rekey walk fetches the key a conversion hands out.
 7. **Channel permissions, Timeouts, Nicknames** (CORD-04 §8, §10;
    CORD-02 §5): `vsk 14`/`17` ignored; 3314/3315 refused at ingest; posts
    lacking SEND_MESSAGES are not collapsed; reactions lacking
@@ -607,7 +607,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §2 Deletion | Terminal over the whole authorized chain, any branch; authorized judged on Roster as it stands; later edition cannot revive | rule | implemented | `control.ts:864-895`; `roles-v2.ts`; tests `control.test.ts:190,227`, `sealed-channels.test.ts` | Plain form on legacy; sealed tombstones on v2. |
 | §2 Deletion | Drop from display but keep keys (a Roster change can undo it) | rule | implemented | `channels.ts:234-239`; test `channels.test.ts:228,233` | `privateChannels` untouched. |
 | §2 Deletion | SHOULD drop Chat Plane store, delete own uploads nothing else uses, delete own wraps from relays, paced | SHOULD | missing | — | Rows stay in `concordRumors`; `concord-expiry.ts` handles NIP-40 only. |
-| §2 Convert → Private | Rotation at `n` committing to `(n−1, community_root)` from owner/MANAGE_CHANNELS; reader holding public "takes it as private and keyless", rekey walk looks at sealed epoch | rule | partial | `roles-v2.ts`; `channels.ts:288`; `sealed-channels.test.ts` | v2: a sealed edition makes the channel private, so a keyless member stops listing it and stops posting to the root plane. The rekey watch still iterates held private channels only, so the conversion key is not fetched (`concord-rekey-watch.ts`). |
+| §2 Convert → Private | Rotation at `n` committing to `(n−1, community_root)` from owner/MANAGE_CHANNELS; reader holding public "takes it as private and keyless", rekey walk looks at sealed epoch | rule | implemented | `concord-rekey-watch.ts` (`keylessConversions`, `watchChannelRekeys`); `concord-adoptions.ts` (`applyAdoption`); `roles-v2.ts`; `channels.ts`; `concord-rekey-watch.test.ts`, `sealed-channels.test.ts` | v2: a sealed edition makes the channel private, so a keyless member stops listing it and stops posting to the root plane. The rekey walk then looks at each keyless sealed Channel's head epoch under every held root and adopts a complete rotation there committing to `(n−1, root)` for a root it holds, from the owner or an unbanned MANAGE_CHANNELS holder (never BAN alone), cited; the adoption adds the Channel to the Community. A reader whose first sealed head is a later edition finds no root-committing rotation at that epoch and waits for a delivery, as the spec says. |
 | §2 Convert → Private | Key holder reads root planes only before `public_until`; "what arrives there later stands nowhere" | rule | partial | `channels.ts:297-305` | The private view reads no root plane, so nothing after `public_until` stands; the pre-conversion history is not shown there either. `public_until` is opened (library) but unused. |
 | §2 Convert → Private | Legacy Roster: reader keeps Channel public whatever a plain edition says; writer MUST NOT publish | rule | partial | `control.ts:890` | Grimoire honours a plain `private:true` even on legacy; it has no v2/legacy distinction. |
 | §2 Convert → Public | `private:false` plain; reader drops key and derives from root; `history` lists private epochs | rule | partial | `channels.ts:267-285` | Switches to root for writes, still reads held private planes; `history` not read. |
