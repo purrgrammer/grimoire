@@ -15,9 +15,10 @@
  *   text (a look-alike letter from another alphabet defeats any string
  *   comparison), but plain-text nickname content can never produce that
  *   element, so the tag is the one part of the name a member can't choose;
- * - two members whose names read the same (NFKC, case-insensitive) get an
- *   8-hex tag instead of 4, so a key ground to match the short prefix
- *   (~65k tries) no longer passes for them (~4 billion).
+ * - the tag is 8 hex, always: a key ground to match it takes ~4 billion
+ *   tries. It does not depend on detecting a collision, which a look-alike
+ *   letter from another alphabet would evade;
+ * - `collides` (NFKC, case-folded) is still reported for callers.
  */
 
 export interface DisplayNickname {
@@ -64,7 +65,9 @@ export function buildNicknameLookup(
     const collides = (seen.get(sameness(text)) ?? 0) > 1;
     out.set(pubkey, {
       text,
-      tag: pubkey.slice(0, collides ? 8 : 4),
+      // Always 8 hex (~4 billion tries to grind): collision detection can't
+      // be relied on to widen it, since a look-alike letter evades it.
+      tag: pubkey.slice(0, 8),
       collides,
     });
   }

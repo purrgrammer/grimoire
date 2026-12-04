@@ -25,14 +25,18 @@ describe("buildNicknameLookup", () => {
 
   it("tags every nickname with a key prefix, kept out of the text", () => {
     const lookup = buildNicknameLookup({ [C]: "Owl" })!;
-    expect(lookup(C)).toEqual({ text: "Owl", tag: "cccc", collides: false });
+    expect(lookup(C)).toEqual({
+      text: "Owl",
+      tag: "cccccccc",
+      collides: false,
+    });
   });
 
-  it("widens the tag for members whose names read the same", () => {
+  it("reports members whose names read the same, with the same 8-hex tag", () => {
     const lookup = buildNicknameLookup({ [A]: "Mod", [B]: "mod", [C]: "Owl" })!;
     expect(lookup(A)).toEqual({ text: "Mod", tag: "aaaaaaaa", collides: true });
     expect(lookup(B)).toEqual({ text: "mod", tag: "bbbbbbbb", collides: true });
-    expect(lookup(C)?.tag).toBe("cccc");
+    expect(lookup(C)?.tag).toBe("cccccccc");
   });
 
   it("catches a collision hidden behind an invisible character", () => {
@@ -44,7 +48,7 @@ describe("buildNicknameLookup", () => {
     const lookup = buildNicknameLookup({ [A]: "Mod", [C]: "Mod aaaa" })!;
     expect(lookup(C)).toEqual({
       text: "Mod aaaa",
-      tag: "cccc",
+      tag: "cccccccc",
       collides: false,
     });
   });

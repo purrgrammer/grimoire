@@ -50,7 +50,7 @@ describe("UserName with Concord Nicknames", () => {
     );
     expect(html).toContain("Lamplighter");
     // The key tag rides beside the name as its own element.
-    expect(html).toContain(`aria-label="key ${ALICE.slice(0, 4)}"`);
+    expect(html).toContain(`aria-label="key ${ALICE.slice(0, 8)}"`);
     expect(html).toContain(`title="Nickname in this community · profile: `);
     expect(html).toContain(`(${ALICE.slice(0, 8)}…)`);
     // Bob has no nickname: his name renders as it would anywhere else.
