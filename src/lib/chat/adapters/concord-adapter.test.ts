@@ -400,6 +400,31 @@ describe("paging backwards", () => {
     reopened.stop();
   });
 
+  it("paints a reopened channel even when the previous open's backfill lands after teardown", async () => {
+    // Seen switching channels and back: the first open's backfill was still
+    // in flight at teardown, finished into the dead stream, and recorded its
+    // page as already emitted — so the reopened stream skipped that same page
+    // as "unchanged" and the channel sat on "Loading messages" for good.
+    let release!: () => void;
+    synced.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    const a = adapter();
+    const first = watch(a);
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    first.stop();
+    a.cleanup(conversation.id);
+
+    await seed([1]);
+    release();
+    // Let the stale loop finish its re-read and publish.
+    await new Promise((r) => setTimeout(r, 50));
+
+    const reopened = watch(a);
+    await vi.waitFor(() => expect(reopened.last()).toHaveLength(1));
+    reopened.stop();
+  });
+
   it("never shrinks a timeline the opener asked to be wider than a page", async () => {
     // The repaints behind a click read with no options at all, so a window that
     // ignored the opener's own `limit` would answer the first "load older" with
