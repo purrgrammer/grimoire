@@ -32,14 +32,14 @@ where the gaps are.
 578 rules. Counted from the tables below. The tables are the audit at
 `bb70958`, re-scored for every PR since: #465–#471 (checked against the code
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
-of the channel-permissions (#478), Timeouts (#479) and Nicknames PRs. Line numbers in untouched rows still refer
+of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, and the CORD-03 §2 sealed-metadata rows. Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 347 |
+| implemented | 353 |
 | partial | 75 |
-| missing | 75 |
+| missing | 69 |
 | divergent | 21 |
 | n/a | 60 |
 
@@ -49,9 +49,9 @@ Per section:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
 | 02 Communities | 121 | 89 | 13 | 6 | 3 | 10 | Community List fragment split on overflow |
-| 03 Channels | 66 | 12 | 13 | 31 | 6 | 4 | restricted and Locked Channels (writer ledger, certificates, sealed history); sealed private metadata; Categories; access plane |
+| 03 Channels | 66 | 17 | 13 | 26 | 6 | 4 | restricted and Locked Channels (writer ledger, certificates, sealed history); conversion key fetch; Categories; access plane |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
-| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 41 | 13 | 10 | 1 | 13 | role mentions, call moderation, live-epoch Nicknames; pins vs deletes |
+| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 42 | 13 | 9 | 1 | 13 | role mentions, call moderation, live-epoch Nicknames; pins vs deletes |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
 | 06 Rekeys | 57 | 36 | 7 | 4 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
 | 07 + 08 Calls, Disappearing | 74 | 44 | 4 | 15 | 4 | 7 | call moderation (SPEAK/VIDEO, directives); iroh presence; mute/deafen tags |
@@ -200,7 +200,8 @@ against its source at `c2eb843` (0.3.0 plus CLI-only commits):
 | `/helpers` `foldControl`, the Control fold | **Adopt for Communities on Roles v2**, wrapped by `src/lib/concord/roles-v2.ts`; **keep grimoire's** for the legacy Roster | Roles v2's authority graph (rank keys, `@everyone`, marked editions, fork siblings, the legacy list, Tenure, ACL, Writers) is the program this ledger's missing rows add up to, and the library implements it to `7e4eb23`. A v2 Community is folded by the library *whole*: activation changes who is authorized for every entity, so a mixed fold has no single answer. Legacy Communities keep grimoire's fold: it was hardened against this ledger (#465–#471), and the differential run below found the library's legacy mode diverging from the spec in four places. No spec reason to change behaviour for existing users |
 | `/helpers` permission math (`resolveStanding`, `canActOn`, `refoundAuthority`) | **Reached through the mapping, not called** | `roles-v2.ts` maps the library's standing Roster onto grimoire's `CommunityRoles`: rank keys become dense positions, which preserve strict order and equality; suspended support maps to nothing, as `refoundAuthority` reads it. Every existing gate (`hasPermission`, `canActOnMember`, `citationSatisfied`, the rekey watch) then judges a v2 Community correctly without a second code path |
 | `/helpers` channel permissions, Guestbook fold (`foldMembers`: Timeouts 3314, Nicknames 3315) | **Next slice** (CORD-04 §8–§10) | Needs the library's `CommunityState` kept beside `FoldedControl`, and the Guestbook ingest to stop refusing 3314/3315 |
-| `/helpers` sealed private-channel metadata, Writers ledger | **Later slice** (CORD-03 §1–§2) | The library opens sealed metadata with held channel keys; `roles-v2.ts` hands it none yet, so a sealed v2 channel definition reads as unopened |
+| `/helpers` sealed private-channel metadata | **Adopted** (CORD-03 §2) | `roles-v2.ts` hands the fold every held channel key (current and priors); the library opens each seal under its own epoch, checks `prev`, and reads `creator` for §8 |
+| `/helpers` Writers ledger | **Later slice** (CORD-03 §1) | Restricted and Locked Channels |
 | `/helpers` chat, rekey, invite and Community List codecs; derivations | **Keep grimoire's** | Each was aligned with the spec by #465–#471 and is wired into grimoire's storage; all of A.6's derivable vectors pass in `derive-spec-vectors.test.ts` (now `everyone` too). Revisit per codec when a gap needs the library's version |
 | `/operations`, `/factories` | **Not adopted** | Grimoire writes no Control editions. Tests mint fixtures by hand from the spec (`src/test/concord-roles-v2.ts`) so the library is checked against the spec, not against its own writer. Adopt the factories when grimoire grows admin UI (Timeouts, Nicknames) |
 | `/casts` | **Not adopted** | `EventCast` accessors over list documents grimoire already reads |
@@ -284,6 +285,10 @@ means it depends on Roles v2 and is deferred to the library adoption above.
    keeps rendering; a public→private conversion is not recognised and
    grimoire keeps posting to the root plane. Needs the seal, `prev` and
    `creator` logic; **program** (ships with Roles v2 in the library).
+   On Roles v2 the library now opens seals with the held channel keys
+   (slice 3): renames apply, a sealed tombstone stops rendering, a
+   conversion makes a keyless member stop posting to the root plane. Still
+   open: fetching the conversion key from the rekey walk.
 7. **Channel permissions, Timeouts, Nicknames** (CORD-04 §8, §10;
    CORD-02 §5): `vsk 14`/`17` ignored; 3314/3315 refused at ingest; posts
    lacking SEND_MESSAGES are not collapsed; reactions lacking
@@ -546,19 +551,19 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §2 View | MUST render unknown/unimplemented `view` as `"chat"`; MUST preserve `view` on every published edition | MUST | partial | — | Every channel opens as chat (accidentally compliant for unknown values; `forum`/`voice` presentations absent). No editions published. |
 | §2 History | `history: [[epoch, secret hex], …]` ≤128; reader derives each plane's address/conv key, auths as it, pages back across them; malformed entry "names nothing" | rule | missing | `channels.ts:224-340` | Only held roots/keys produce streams; a joiner after a Refounding never sees pre-Refounding public history. |
 | §2 History | MANAGE_CHANNELS holder publishes planes while `@everyone` holds READ_MESSAGE_HISTORY | SHOULD | n/a | — | Writer-only. |
-| §2 Sealed | Private Channel seals metadata: plaintext exactly `{private:true, epoch:"n", sealed}` (+`deleted`); `name` required inside; ignore other plaintext fields | rule | missing | `control.ts:857` | Sealed edition has no plain `name` → fails the gate → fold falls back to an older plain edition or to the held-key fallback with the join-time preview name (`channels.ts:311-337`). Renames/moves of a sealed channel never apply. |
-| §2 Sealed | `prev` = hex of edition's `ep` (null on first); mismatch → unreadable (anti-replay); `creator` x-only hex | rule | missing | — | Nothing is opened, so nothing is checked. |
-| §2 Sealed | Deletion re-publishes sealed content verbatim beside `"deleted": true`, exempt from `prev` check; takes only MANAGE_CHANNELS | rule | missing | `control.ts:857-863,869-881`; `channels.ts:311-337` | Sealed tombstone fails the `name` gate → never counted in `everDeleted` → channel keeps rendering from the held key. |
+| §2 Sealed | Private Channel seals metadata: plaintext exactly `{private:true, epoch:"n", sealed}` (+`deleted`); `name` required inside; ignore other plaintext fields | rule | implemented | `roles-v2.ts` (`materialOf`, library fold); `sealed-channels.test.ts` | v2: held channel keys (current and priors) are handed to the library, which opens a seal only under its own channel epoch. A seal this client can't open lists the channel under its held name (`channels.ts`). Legacy: plain only, per the row below. |
+| §2 Sealed | `prev` = hex of edition's `ep` (null on first); mismatch → unreadable (anti-replay); `creator` x-only hex | rule | implemented | `roles-v2.ts` (`materialOf`, library fold); `sealed-channels.test.ts` | Library `openChannelMetadataV2`; a replay under another predecessor is pinned unreadable. |
+| §2 Sealed | Deletion re-publishes sealed content verbatim beside `"deleted": true`, exempt from `prev` check; takes only MANAGE_CHANNELS | rule | implemented | `roles-v2.ts` (`toFoldedControl`); `sealed-channels.test.ts` | v2: folded as a tombstone since #476 (deleted heads recovered), pinned here with the key held. |
 | §2 Sealed | Re-seal after rekey, rank-staggered backstop; MUST NOT publish sealed edition from unread metadata | MUST | n/a | — | Writer-only. |
-| §2 | Legacy Roster keeps private metadata plain | rule | partial | `control.ts:847-895` | Plain form is the only form grimoire reads, so legacy communities fold correctly; Roles-v2 communities do not. |
+| §2 | Legacy Roster keeps private metadata plain | rule | implemented | `control.ts:847-895`; `roles-v2.ts` | Legacy fold reads the plain form only; v2 reads sealed through the library. |
 | §2 Creation | Random 32-byte id, first edition under MANAGE_CHANNELS; Private born at epoch 1, key delivered to creator + owner | MUST | implemented | `control.ts:849-853` | Reader gate: MANAGE_CHANNELS + `vac` citation (`control.ts:853`); minting is writer-side. |
 | §2 Aimed elsewhere | Edition at `community_id`, `everyone_locator`, `banlist_locator`, or an eid another vsk's authorized edition owns "folds as no Channel, removed from a reader that held it" | rule | missing | `control.ts:847`; `derive.ts:29-49` (no everyone locator) | A ghost Channel at e.g. the banlist coordinate would render. |
 | §2 | Reader folds every Channel the plane defines; invite bundle carries at most 256 | rule | implemented | `invite.ts:45,93-98`; `control.ts:847`; test `invite.test.ts:80` | — |
-| §2 Deletion | Terminal over the whole authorized chain, any branch; authorized judged on Roster as it stands; later edition cannot revive | rule | partial | `control.ts:864-895`; tests `control.test.ts:190,227` | Plain form only; sealed tombstones excluded (row above). |
+| §2 Deletion | Terminal over the whole authorized chain, any branch; authorized judged on Roster as it stands; later edition cannot revive | rule | implemented | `control.ts:864-895`; `roles-v2.ts`; tests `control.test.ts:190,227`, `sealed-channels.test.ts` | Plain form on legacy; sealed tombstones on v2. |
 | §2 Deletion | Drop from display but keep keys (a Roster change can undo it) | rule | implemented | `channels.ts:234-239`; test `channels.test.ts:228,233` | `privateChannels` untouched. |
 | §2 Deletion | SHOULD drop Chat Plane store, delete own uploads nothing else uses, delete own wraps from relays, paced | SHOULD | missing | — | Rows stay in `concordRumors`; `concord-expiry.ts` handles NIP-40 only. |
-| §2 Convert → Private | Rotation at `n` committing to `(n−1, community_root)` from owner/MANAGE_CHANNELS; reader holding public "takes it as private and keyless", rekey walk looks at sealed epoch | rule | missing | `concord-rekey-watch.ts:524-535,567-585,629` | Watch iterates `community.privateChannels` only; a public channel is never watched. A converted channel stays public in grimoire and grimoire keeps posting to the root plane (`channels.ts:267-285`). |
-| §2 Convert → Private | Key holder reads root planes only before `public_until`; "what arrives there later stands nowhere" | rule | missing | `channels.ts:297-305` | Private view omits root streams entirely; no `public_until`. |
+| §2 Convert → Private | Rotation at `n` committing to `(n−1, community_root)` from owner/MANAGE_CHANNELS; reader holding public "takes it as private and keyless", rekey walk looks at sealed epoch | rule | partial | `roles-v2.ts`; `channels.ts:288`; `sealed-channels.test.ts` | v2: a sealed edition makes the channel private, so a keyless member stops listing it and stops posting to the root plane. The rekey watch still iterates held private channels only, so the conversion key is not fetched (`concord-rekey-watch.ts`). |
+| §2 Convert → Private | Key holder reads root planes only before `public_until`; "what arrives there later stands nowhere" | rule | partial | `channels.ts:297-305` | The private view reads no root plane, so nothing after `public_until` stands; the pre-conversion history is not shown there either. `public_until` is opened (library) but unused. |
 | §2 Convert → Private | Legacy Roster: reader keeps Channel public whatever a plain edition says; writer MUST NOT publish | rule | partial | `control.ts:890` | Grimoire honours a plain `private:true` even on legacy; it has no v2/legacy distinction. |
 | §2 Convert → Public | `private:false` plain; reader drops key and derives from root; `history` lists private epochs | rule | partial | `channels.ts:267-285` | Switches to root for writes, still reads held private planes; `history` not read. |
 | §3 | Chat events wrapped as Stream events signed by `group_key`, sealed to author (encrypted seal) | MUST | implemented | `send.ts:211-225`; `stream.ts:280-370`; `chat.ts:118-121` | Rumor pubkey must equal seal signer (`stream.test.ts:155`). |
@@ -732,7 +737,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §8 | Mask `134209568`; "reader clears every other bit… before judging"; writer MUST NOT set | MUST | implemented | `roles-v2.ts` (library fold) | v2: library masks at parse (`CHANNEL_OVERWRITE_MASK`) |
 | §8 | Resolution algorithm (S → @everyone → private −VIEW → roles → creator → member → ∅) | MUST | implemented | `src/lib/concord/chat.ts` (`chatModerationOf`); `roles-v2.ts` (`channelPermissionsOf`) | v2: library `communityChannelPermissions`; tested (`channel-permissions.test.ts`); legacy n/a |
 | §8 | "Private Channel is closed to `@everyone`"; opens to "nobody but the owner and its creator until let in" | MUST | divergent | `src/lib/concord/channel-access.ts:62-72`; `concord-members.ts:178-191` | Audience = channel-scoped Role holders + observed key holders |
-| §8 | Sealed metadata `creator` let in while holding `MANAGE_CHANNELS` | MUST | missing | `src/lib/concord/types.ts:105-112` (no `creator`) | |
+| §8 | Sealed metadata `creator` let in while holding `MANAGE_CHANNELS` | MUST | implemented | `roles-v2.ts` (`channelPermissionsOf`, `materialOf`) | v2: judged once the seal is opened with a held key; an unopened seal judges nothing (`sealed-channels.test.ts`). |
 | §8 | Reader takes key "from a deliverer its fold entitles or one holding `MANAGE_CHANNELS`" | MUST | partial | `src/services/concord-rekey-watch.ts:573-585` | Rekey path only (CORD-03 §5 rows) |
 | §8 | Sync semantics: category overwrites win; signer must write every touched overwrite; banned signer refused unless Tenure | MUST | missing | — | |
 | §8 | Who may edit: `MANAGE_ROLES` by downward support above target; nobody writes one for owner | MUST | missing | — | |

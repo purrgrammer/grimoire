@@ -289,7 +289,9 @@ export function channelsView(
     out.push({
       id,
       idHex: def.channelIdHex,
-      name: def.name,
+      // A sealed definition this client can't open yet (its seal is at a
+      // channel epoch whose key we don't hold) names nothing (CORD-03 §2).
+      name: def.name || held.name || def.channelIdHex.slice(0, 8),
       isPrivate: true,
       category: channelCategory(def.metadata),
       position: channelPosition(def.metadata),

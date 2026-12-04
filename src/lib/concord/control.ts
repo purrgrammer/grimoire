@@ -23,6 +23,7 @@
  * roster than armada's, silently.
  */
 
+import { sha256 } from "@noble/hashes/sha2.js";
 import {
   banlistLocator,
   bytesToHex,
@@ -714,7 +715,26 @@ export function foldControlState(
   // snapshotIds is part of the key: attribution can change (a re-wrap arriving)
   // without the edition set changing, and must not serve a stale fold.
   const snapSig = snapshotIds ? [...snapshotIds].sort().join(",") : "";
-  const memoKey = `${cidHex}:${ownerHex}:${floorSig}:${snapSig}:${tracking ? "t" : ""}:${editions
+  // Held channel keys open sealed private metadata (CORD-03 §2), so an
+  // adopted channel rekey — or a key replaced at the same epoch — must not
+  // serve the fold that couldn't open it. A digest, so no key sits in the memo.
+  const keySig = (keys?.privateChannels ?? []).length
+    ? bytesToHex(
+        sha256(
+          new TextEncoder().encode(
+            keys!
+              .privateChannels!.flatMap((ch) =>
+                [ch, ...(ch.priors ?? [])].map(
+                  (k) => `${bytesToHex(ch.id)}@${k.epoch}:${bytesToHex(k.key)}`,
+                ),
+              )
+              .sort()
+              .join(","),
+          ),
+        ),
+      ).slice(0, 32)
+    : "";
+  const memoKey = `${cidHex}:${ownerHex}:${floorSig}:${snapSig}:${keySig}:${tracking ? "t" : ""}:${editions
     .map((e) => e.opened.rumorId)
     .sort()
     .join(",")}`;

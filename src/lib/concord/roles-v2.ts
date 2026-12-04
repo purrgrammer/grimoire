@@ -58,7 +58,11 @@ import {
   VSK_PINS,
 } from "@/lib/concord/kinds";
 import type { CommunityRoles, MemberGrant, Role } from "@/lib/concord/roles";
-import type { ChannelMetadata, CommunityMetadata } from "@/lib/concord/types";
+import type {
+  ChannelMetadata,
+  CommunityMetadata,
+  PrivateChannelKey,
+} from "@/lib/concord/types";
 import type {
   EntityHead,
   FoldedChannel,
@@ -112,6 +116,7 @@ let engine:
       | "vacVerifier"
       | "refoundAuthority"
       | "hasMalformedMs"
+      | "CHANNEL_OVERWRITE_MASK"
     >
   | undefined;
 
@@ -339,16 +344,48 @@ export function collapsesPostsIn(
   if (!state || state.controlVerification?.writerLedgers?.has(id)) {
     return false;
   }
+  // Nothing is judged where no member can be (see `channelPermissionsOf`).
+  if (channelPermissionsOf(folded, id, folded.ownerHex) === undefined) {
+    return false;
+  }
   // Restricted by policy (CORD-03 §1: `@everyone` lacks SEND_MESSAGES here)
-  // even before its ledger is folded: still not an open Channel. `@everyone`'s
-  // own standing is a roleless member's, and no member holds this key.
-  const everyone = channelPermissionsOf(folded, id, ROLELESS_PROBE);
-  return everyone !== undefined && (everyone & SEND_MESSAGES) !== 0n;
+  // even before its ledger is folded: still not an open Channel.
+  return channelRestricted(state, folded, id) === false;
 }
 
-/** Not a key anyone holds: the x-only point for 1 is `79be…`, not `00…01`. */
-const ROLELESS_PROBE = "00".repeat(31) + "01";
 const SEND_MESSAGES = 1n << 14n;
+
+/**
+ * CORD-03 §1: whether `@everyone`'s bits, after its overwrite in the
+ * Channel's effective scope, lack SEND_MESSAGES. Visibility plays no part: a
+ * Private Channel strips VIEW_CHANNEL from `@everyone`, which says nothing
+ * about who may post there. Undefined when `@everyone` does not stand.
+ *
+ * Ported from the library's `channelRestrictionRequired` (MIT, hzrd149), which
+ * its `/helpers` entry does not export. Callers have settled the policy.
+ */
+function channelRestricted(
+  state: CommunityState,
+  folded: FoldedControl,
+  channelIdHex: string,
+): boolean | undefined {
+  const everyone = folded.roster.everyone;
+  if (everyone === undefined || !engine) return undefined;
+  const scope = state.channelSync?.get(channelIdHex) ?? channelIdHex;
+  const own = state.channelOverwrites
+    ?.get(scope)
+    ?.find((o) => o.scope === scope && o.target.kind === "everyone");
+  const mask = engine.CHANNEL_OVERWRITE_MASK;
+  const bits = own
+    ? (everyone & ~(own.deny & mask)) | (own.allow & mask)
+    : everyone;
+  return (bits & SEND_MESSAGES) === 0n;
+}
+
+/** Whether the library opened this Channel's sealed metadata (CORD-03 §2). */
+function sealOpened(channel: object): boolean {
+  return (channel as { metadataReadable?: unknown }).metadataReadable === true;
+}
 
 /**
  * A member's resolved permissions IN one Channel (CORD-04 §8), or undefined
@@ -364,10 +401,11 @@ export function channelPermissionsOf(
   if (!state || !engine) return undefined;
   const id = channelIdHex.toLowerCase();
   const channel = state.channels.find((c) => c.channel_id === id);
-  // A Private Channel opens to its sealed `creator` (CORD-04 §8), and this
-  // slice hands the library no channel keys to open the seal: the creator
-  // reads as nobody and the library would deny them. Unknown, not a deny.
-  if (!channel || channel.private) return undefined;
+  // A Private Channel opens to its sealed `creator` (CORD-04 §8). Only a seal
+  // this client opened names one; an unopened seal, or a plain private body
+  // (CORD-03 §2 seals v2 private metadata), reads the creator as nobody and
+  // the library would deny them. Unknown, not a deny.
+  if (!channel || (channel.private && !sealOpened(channel))) return undefined;
   try {
     return engine.communityChannelPermissions(
       state,
@@ -440,12 +478,18 @@ export interface RolesV2Keys {
   rootEpoch: bigint;
   /** The split Control address; absent on a legacy pre-split epoch. */
   controlPk?: string;
+  /**
+   * Held Private Channel keys, current and retained priors. They open sealed
+   * private-channel metadata (CORD-03 §2): a seal opens only under the key
+   * of its own channel epoch.
+   */
+  privateChannels?: readonly PrivateChannelKey[];
 }
 
 /**
  * The material the fold needs. Channel keys open sealed private-channel
- * metadata (CORD-03 §2), which this slice does not hand over, so a sealed v2
- * channel definition reads as unopened.
+ * metadata (CORD-03 §2); a channel whose key this client lacks, or holds only
+ * at another epoch, reads as private and unopened.
  */
 function materialOf(
   communityId: Uint8Array,
@@ -459,7 +503,16 @@ function materialOf(
     community_root: keys ? bytesToHex(keys.root) : "",
     root_epoch: keys ? Number(keys.rootEpoch) : 0,
     ...(keys?.controlPk ? { control_pk: keys.controlPk.toLowerCase() } : {}),
-    channels: [],
+    channels: (keys?.privateChannels ?? []).map((ch) => ({
+      id: bytesToHex(ch.id),
+      key: bytesToHex(ch.key),
+      epoch: Number(ch.epoch),
+      name: ch.name,
+      held: (ch.priors ?? []).map((p) => ({
+        epoch: Number(p.epoch),
+        key: bytesToHex(p.key),
+      })),
+    })),
     relays: [],
     name: "",
   };

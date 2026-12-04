@@ -434,6 +434,11 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     emitter: ReplaySubject<Message[]>,
     next: Message[],
   ): void {
+    // A read started by an open that has since been torn down (a channel
+    // switched away from and back to) must not publish: it would record its
+    // page as emitted, and the live stream would then skip that same page as
+    // unchanged and never paint.
+    if (this.timelines.get(conversationId) !== emitter) return;
     const signature = timelineSignature(next);
     if (this.lastEmitted.get(conversationId) === signature) return;
     this.lastEmitted.set(conversationId, signature);
