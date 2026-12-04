@@ -603,26 +603,37 @@ describe("unread state", () => {
     );
   });
 
-  it("holds a message dated a little ahead: unseen, uncounted, then shown when its time comes", async () => {
+  it("holds a message dated ahead: stored, but unseen and uncounted", async () => {
     // CORD-03 §3: "A reader holds a message dated more than a few seconds past
     // its own clock until that time, and only then judges and shows it, as if
     // it arrived then." Stored — the next read must not have to fetch it — but
     // withheld from the timeline and the badge until the clock reaches it.
+    // Dated far enough ahead that no slow test runner reaches it.
     const now = NOW();
     const a = adapter();
     const seen: Message[][] = [];
     const sub = a.loadMessages(conversation).subscribe((m) => seen.push(m));
-    // Due in about a second: held while `createdAt > now + skew`.
-    await post([{ at: now - 100 }, { at: now + CHAT_HOLD_SKEW_SECS + 1 }]);
+    await post([{ at: now - 100 }, { at: now + 600 }]);
     emitWireScopes([channelScope(channelIdHex)]);
     await vi.waitFor(() => expect(seen[seen.length - 1]).toHaveLength(1));
     expect(await db.concordRumors.count()).toBe(2);
     expect(await countFor(a)).toBe(1);
+    sub.unsubscribe();
+    a.cleanup(conversation.id);
+  });
 
+  it("shows a held message when its time comes, with no new write", async () => {
     // The adapter arms a timer for the nearest held message and rings the
-    // channel when it comes due, so the row appears with no new write.
+    // channel when it comes due. Only the END state is asserted: how far the
+    // runner gets before the hold expires is its own business.
+    const now = NOW();
+    const a = adapter();
+    const seen: Message[][] = [];
+    const sub = a.loadMessages(conversation).subscribe((m) => seen.push(m));
+    await post([{ at: now - 100 }, { at: now + CHAT_HOLD_SKEW_SECS + 1 }]);
+    emitWireScopes([channelScope(channelIdHex)]);
     await vi.waitFor(() => expect(seen[seen.length - 1]).toHaveLength(2), {
-      timeout: 4000,
+      timeout: 10_000,
     });
     expect(seen[seen.length - 1].map((m) => m.timestamp)).toEqual([
       now - 100,
