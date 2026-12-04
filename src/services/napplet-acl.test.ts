@@ -11,8 +11,9 @@ import {
   forgetNappletDecisions,
   persistFirewall,
   restoreFirewall,
+  relaxInitBurst,
 } from "./napplet-acl";
-import type { AclStateContainer, FirewallStateContainer } from "@kehto/runtime";
+import type { AclStateContainer, FirewallStateContainer } from "./kehto";
 
 const D = "calc";
 const H = "a".repeat(64);
@@ -44,6 +45,10 @@ function fakeFirewall(config: unknown) {
       setRateLimit: (dTag: string, opClass: string) =>
         calls.push(`setRateLimit:${dTag}:${opClass}`),
       addMatcher: () => calls.push("addMatcher"),
+      setBurstGuard: (guard: { maxOps: number }) => {
+        calls.push(`setBurstGuard:${guard.maxOps}`);
+        (config as { burstGuard: unknown }).burstGuard = guard;
+      },
     } as unknown as FirewallStateContainer,
   };
 }
@@ -251,5 +256,36 @@ describe("firewall persistence", () => {
     const restored = fakeFirewall({ napplets: {}, matchers: [] });
     expect(() => restoreFirewall(restored.container)).not.toThrow();
     expect(restored.calls).toEqual([]);
+  });
+});
+
+describe("relaxInitBurst", () => {
+  /** Through the container's own setter now, not a mutation of its config. */
+  it("widens the burst guard through setBurstGuard and keeps its other fields", () => {
+    const firewall = fakeFirewall({
+      napplets: {},
+      matchers: [],
+      burstGuard: { windowMs: 3000, maxOps: 20, action: "block" },
+    });
+    relaxInitBurst(firewall.container);
+    expect(firewall.calls).toEqual(["setBurstGuard:200"]);
+    expect(firewall.container.getConfig().burstGuard).toEqual({
+      windowMs: 3000,
+      maxOps: 200,
+      action: "block",
+    });
+  });
+
+  it("warns instead of throwing when the container refuses", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const container = {
+      getConfig: () => ({ burstGuard: { windowMs: 3000, maxOps: 20 } }),
+      setBurstGuard: () => {
+        throw new RangeError("nope");
+      },
+    } as unknown as FirewallStateContainer;
+    expect(() => relaxInitBurst(container)).not.toThrow();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

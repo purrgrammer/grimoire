@@ -6,10 +6,6 @@ import {
   clearNappletMessages,
   setNappletMessageRecording,
   isNappletMessageRecording,
-  buildNappletTapScript,
-  injectNappletTap,
-  TAP_CONTROL,
-  TAP_MESSAGE,
 } from "./napplet-messages";
 
 const W = "window-1";
@@ -116,36 +112,5 @@ describe("entries", () => {
       label: "relay:write",
       allowed: false,
     });
-  });
-});
-
-describe("the in-frame tap", () => {
-  const script = buildNappletTapScript();
-
-  // The tap runs inside an attacker-controlled document. It must not be the
-  // thing that makes a napplet chatty by default, and it must be reachable only
-  // through the reserved control message.
-  it("installs dormant", () => {
-    expect(script).toContain("var on = false");
-  });
-
-  it("names both reserved envelopes", () => {
-    expect(script).toContain(JSON.stringify(TAP_CONTROL));
-    expect(script).toContain(JSON.stringify(TAP_MESSAGE));
-  });
-
-  it("captures postMessage before napplet code can replace it", () => {
-    expect(script.indexOf("window.parent.postMessage.bind")).toBeLessThan(
-      script.indexOf("addEventListener"),
-    );
-  });
-
-  it("ignores anything not sent by the host", () => {
-    expect(script).toContain("event.source !== window.parent");
-  });
-
-  it("appends after the document it is given", () => {
-    const html = injectNappletTap("<html><head></head><body>hi</body></html>");
-    expect(html.indexOf("hi")).toBeLessThan(html.indexOf("__grimoire_tap__"));
   });
 });

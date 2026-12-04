@@ -9,7 +9,6 @@ import {
   setNappletMessageRecording,
   type NappletMessageEntry,
 } from "@/services/napplet-messages";
-import { setNappletTapEnabled } from "@/services/napplet-host";
 
 /** How close to the bottom still counts as "following the tail". */
 const ATTACH_SLACK_PX = 24;
@@ -137,7 +136,6 @@ export function NappletMessageDrawer({
 
   useEffect(() => {
     setNappletMessageRecording(windowId, true);
-    setNappletTapEnabled(windowId, true);
     const read = () => {
       if (isAtTail()) setEntries(getNappletMessages(windowId));
     };
@@ -145,7 +143,6 @@ export function NappletMessageDrawer({
     const unsubscribe = subscribeNappletMessages(read);
     return () => {
       unsubscribe();
-      setNappletTapEnabled(windowId, false);
       setNappletMessageRecording(windowId, false);
       // Recording off would otherwise leave the buffer to be re-shown, stale,
       // the next time the drawer opens.

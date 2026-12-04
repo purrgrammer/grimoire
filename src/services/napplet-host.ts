@@ -9,7 +9,8 @@
  *
  * Responsibilities:
  *  - build a `ShellAdapter` over grimoire's existing singletons,
- *  - own the lazily-created `ShellBridge` and its global `message` listener,
+ *  - own the lazily-created `ShellBridge` and the `message` listeners that
+ *    receive each napplet's single window-level `napplet.hello`,
  *  - resolve a manifest event into verified bytes via `resolveNapplet`.
  *
  * It deliberately does NOT create iframes — that lives in `NappletViewer`,
@@ -21,10 +22,15 @@ import {
   originRegistry,
   resolveShellEnvironment,
   injectNappletNamespacePrelude,
+  denyNappletReferrer,
+  createFirewallState,
+  NAPPLET_HELLO,
   type ShellAdapter,
   type ShellBridge,
   type ShellEnvironment,
   type OriginIdentity,
+  type NappletRevocation,
+  type FirewallStateContainer,
 } from "./kehto";
 import {
   createThemeService,
@@ -59,11 +65,12 @@ import pool from "./relay-pool";
 import { createNappletRelayPool } from "./napplet-relay";
 import defaultEventStore from "./event-store";
 import accountManager from "./accounts";
-import { createNappletSigner } from "./napplet-signer";
+import { createNappletSigner, type NappletSigner } from "./napplet-signer";
 import {
   isSigningEnvelope,
   setCurrentWriter,
   getNappletWindowTitle,
+  type NappletWriter,
 } from "./napplet-attribution";
 import { createBlossomUploader } from "./napplet-upload";
 import {
@@ -76,10 +83,6 @@ import { narrowEnvironment } from "./napplet-capabilities";
 import {
   recordNappletMessage,
   isNappletMessageRecording,
-  setNappletTapWanted,
-  isNappletTapWanted,
-  TAP_MESSAGE,
-  TAP_CONTROL,
 } from "./napplet-messages";
 import {
   observeNappletReadiness,
@@ -115,8 +118,9 @@ import type { AddressPointer, EventPointer } from "@/lib/open-parser";
 import type { NostrEvent } from "@/types/nostr";
 import { verifyEvent } from "nostr-tools/pure";
 
-export { originRegistry, injectNappletNamespacePrelude };
+export { originRegistry, injectNappletNamespacePrelude, denyNappletReferrer };
 export { injectCspMeta } from "@/lib/napplet-csp";
+export type { NappletRevocation };
 export { NappletResolutionError };
 export { NappletLookupError } from "@/lib/napplet-parser";
 export type { NappletLookupErrorCode } from "@/lib/napplet-parser";
@@ -182,7 +186,45 @@ const RESERVED_CHORDS = [
 
 let keysService: ReturnType<typeof createKeysService> | null = null;
 
+/**
+ * The signer handed to code paths that carry no window context — the identity
+ * service, the outbox router. Attribution for these still comes from the slot
+ * written at the `relay:write` ACL check (see `napplet-attribution`).
+ */
 const nappletSigner = createNappletSigner();
+
+/**
+ * One signer per live napplet window, bound to the identity the host registered
+ * for that frame.
+ *
+ * `auth.getSigner(windowId)` names the requesting window since `@kehto/shell`
+ * 0.27, so attribution no longer has to be inferred from the order of events:
+ * the signer reads the registry for *its* window, synchronously, right before it
+ * prompts. The identity comes from `originRegistry` — written by the host from
+ * verified bytes before `srcdoc` — never from the envelope.
+ */
+const windowSigners = new Map<string, NappletSigner>();
+
+function writerForWindow(windowId: string): NappletWriter | null {
+  const frame = originRegistry.getIframeWindow(windowId);
+  const identity = frame ? originRegistry.getIdentity(frame) : undefined;
+  if (!identity) return null;
+  return {
+    windowId,
+    dTag: identity.dTag,
+    aggregateHash: identity.aggregateHash,
+  };
+}
+
+function signerForWindow(windowId: string | undefined): NappletSigner {
+  if (!windowId) return nappletSigner;
+  let signer = windowSigners.get(windowId);
+  if (!signer) {
+    signer = createNappletSigner(() => writerForWindow(windowId));
+    windowSigners.set(windowId, signer);
+  }
+  return signer;
+}
 
 /** Relay URLs compare equal only once normalized, and a bad one must not throw. */
 function safeNormalizeRelay(url: string): string {
@@ -197,6 +239,19 @@ function safeNormalizeRelay(url: string): string {
 const trackedSubscriptions = new Map<string, () => void>();
 
 let themeService: ReturnType<typeof createThemeService> | null = null;
+
+/**
+ * The legacy behavioural firewall — rate limits and the init-burst guard.
+ *
+ * `@kehto/runtime` 0.30 stopped building one: a host either adopts the
+ * `permissions` approval coordinator or constructs this container itself and
+ * passes it as `legacyFirewall`. Grimoire keeps the latter for now: the
+ * coordinator replaces the per-capability consent this host already runs with
+ * a per-operation prompt model, which is a redesign of the consent surface and
+ * not a dependency bump. The runtime logs `FW-RUNTIME-LEGACY-GATE-001` once to
+ * say so. See docs/napplets.md for what that leaves on the table.
+ */
+let legacyFirewall: FirewallStateContainer | null = null;
 
 /**
  * Which pane is running a given verified identity.
@@ -448,8 +503,10 @@ function buildAdapter(): ShellAdapter {
     auth: {
       getUserPubkey: () => accountManager.active?.pubkey ?? null,
       // Never hand a napplet the raw account signer: the runtime has no
-      // consent gate on relay.publish or relay.publishEncrypted.
-      getSigner: () => (accountManager.active ? nappletSigner : null),
+      // consent gate on relay.publish or relay.publishEncrypted. The window id
+      // binds the prompt's attribution to the frame that is asking.
+      getSigner: (windowId) =>
+        accountManager.active ? signerForWindow(windowId) : null,
     },
     config: { getNappUpdateBehavior: () => "banner" },
     hotkeys: { executeHotkeyFromForward: () => {} },
@@ -466,6 +523,41 @@ function buildAdapter(): ShellAdapter {
       // granting capabilities up front unsafe — see napplet-capabilities.
       resolveEnvironment: (identity, available) =>
         narrowEnvironment(identity.dTag, identity.aggregateHash, available),
+    },
+    // Belt and braces with `resetKehtoAclStore` + `isAclRestrictive`: since
+    // `@kehto/shell` 0.32 the policy can be stated here, and it replaces whatever
+    // the persisted blob says on load. The seed and the probe stay because a
+    // stated policy that fails to take is exactly the case the probe is for.
+    aclDefaultPolicy: "restrictive",
+    // Rate limits; see the `legacyFirewall` declaration.
+    ...(legacyFirewall ? { legacyFirewall } : {}),
+    // Every envelope read off a bound port, before dispatch. NIP-5D moved NAP
+    // traffic off window-level `message` events, so the inbound half of the
+    // traffic log and readiness tracking both live here now.
+    onNappletMessage: (windowId, message) => {
+      recordNappletMessage({ windowId, direction: "in", data: message });
+      // Before the runtime, deliberately: readiness must be seen even for
+      // envelopes the runtime drops, and an `inc.emit` with no subscribers is
+      // dropped. See napplet-readiness.
+      observeNappletReadiness(windowId, message);
+    },
+    // The shell closed the port and dropped the identity binding, sessions and
+    // grants; NIP-5D requires the host to remove the iframe. The viewer does
+    // that on this signal, and shows why.
+    onNappletRevoked: (revocation) => {
+      recordNappletMessage({
+        windowId: revocation.windowId,
+        direction: "acl",
+        label: `revoked: ${revocation.reason}`,
+        allowed: false,
+        data: revocation.detail,
+      });
+      console.warn(
+        `[napplet] revoked window ${revocation.windowId} (${revocation.reason}): ${revocation.detail}`,
+      );
+      windowSigners.delete(revocation.windowId);
+      clearNappletReadiness(revocation.windowId);
+      revocationListeners.forEach((listener) => listener(revocation));
     },
     // Services must be present BEFORE createShellBridge: buildShellCapabilities
     // snapshots this map, so anything registered later via
@@ -500,6 +592,8 @@ function buildAdapter(): ShellAdapter {
       // Both allows and denials arrive here. Denials are the interesting half:
       // under a restrictive default they are how a missing grant surfaces.
       // Synchronous and narrowed to publish envelopes — see napplet-attribution.
+      // For `relay.publish` the per-window signer now attributes itself; this
+      // slot still covers `outbox.publish`, whose router signs with no window.
       if (
         event.decision === "allow" &&
         event.capability === "relay:write" &&
@@ -528,8 +622,8 @@ function buildAdapter(): ShellAdapter {
         });
       }
       if (event.decision === "deny") {
-        // `reason` is sent by @kehto/runtime 0.21 but absent from
-        // @kehto/shell 0.19's AclCheckEvent type — package version drift.
+        // `reason` is sent by the runtime but absent from the shell's
+        // AclCheckEvent type — package version drift.
         const reason =
           (event as { reason?: string }).reason ?? "capability-missing";
         console.debug(
@@ -566,57 +660,112 @@ export function onNappletAclCheck(
 }
 
 /**
- * The single `message` listener, wrapping `bridge.handleMessage`.
+ * Listeners for a napplet binding being revoked by the shell.
  *
- * Wrapping rather than registering Kehto's handler directly is what makes the
- * inbound half of the message log truthful: it sees every envelope the runtime
- * sees, including the ones the runtime goes on to drop. It also consumes the
- * in-frame tap's echoes, which are host bookkeeping and must never reach the
- * runtime — it would report them as unroutable.
+ * Exported for the viewer, which owns the frame: NIP-5D says the host MUST
+ * remove the iframe and MUST NOT reuse it, and only the viewer can do that.
+ */
+const revocationListeners = new Set<(revocation: NappletRevocation) => void>();
+
+export function subscribeNappletRevocation(
+  listener: (revocation: NappletRevocation) => void,
+): () => void {
+  revocationListeners.add(listener);
+  return () => revocationListeners.delete(listener);
+}
+
+/**
+ * The window-level `message` listener, wrapping `bridge.handleMessage`.
+ *
+ * Under NIP-5D a napplet sends exactly one window-level message — its
+ * `napplet.hello`, carrying the port every later envelope travels on. The shell
+ * binds that port to the identity the host registered for the *source Window*;
+ * nothing in the message names the identity, so one frame cannot claim
+ * another's. Anything else arriving at window level from a registered frame
+ * (a second hello, a NAP envelope posted the pre-0.27 way, a stray message) is a
+ * bootstrap fault and revokes the frame. All of that is the bridge's decision;
+ * this wrapper only records the hello so the traffic log shows the handshake.
+ *
+ * Attached to every shield window (see `attachNappletHelloListener`) because
+ * that is where `window.parent.postMessage` from a napplet lands, and kept on
+ * the top window too: a napplet that reaches for `window.top` instead is sending
+ * a window-level message from a registered frame, which should revoke it rather
+ * than vanish.
  */
 function handleNappletWindowMessage(event: MessageEvent): void {
   const source = event.source as Window | null;
   const windowId = source ? originRegistry.getWindowId(source) : undefined;
-
-  if (Array.isArray(event.data) && event.data[0] === TAP_MESSAGE) {
-    if (windowId) {
-      recordNappletMessage({
-        windowId,
-        direction: "out",
-        data: event.data[1],
-      });
-    }
-    return;
-  }
-
   if (windowId) {
-    recordNappletMessage({ windowId, direction: "in", data: event.data });
-    // Before the runtime, deliberately: readiness must be seen even for
-    // envelopes the runtime drops, and an `inc.emit` with no subscribers is
-    // dropped. See napplet-readiness.
-    observeNappletReadiness(windowId, event.data);
+    const data = event.data as { type?: unknown } | null;
+    const label =
+      data && typeof data === "object" && data.type === NAPPLET_HELLO
+        ? NAPPLET_HELLO
+        : "window-level message";
+    recordNappletMessage({ windowId, direction: "in", label, data });
   }
   bridge?.handleMessage(event);
 }
 
 /**
- * Turn the in-frame outbound tap on or off for one window.
+ * Listen for napplet hellos arriving at a shield window. Returns the detach.
  *
- * The control message is visible to the napplet, which is unavoidable — the tap
- * lives in the napplet's own document — and harmless: it carries no data and the
- * napplet already knows every message it sends.
+ * The bridge must exist first, or a hello that races frame creation is dropped
+ * — `getNappletBridge()` is called here for that reason, not for its value.
  */
-export function setNappletTapEnabled(windowId: string, on: boolean): void {
-  setNappletTapWanted(windowId, on);
-  originRegistry.getIframeWindow(windowId)?.postMessage([TAP_CONTROL, on], "*");
+export function attachNappletHelloListener(target: Window): () => void {
+  getNappletBridge();
+  target.addEventListener("message", handleNappletWindowMessage);
+  return () =>
+    target.removeEventListener("message", handleNappletWindowMessage);
 }
 
-/** Re-arm the tap after a frame reload, which resets it to dormant. */
-export function resyncNappletTap(windowId: string): void {
-  if (!isNappletTapWanted(windowId)) return;
-  originRegistry
-    .getIframeWindow(windowId)
-    ?.postMessage([TAP_CONTROL, true], "*");
+/**
+ * Watch a napplet frame for a second `load`, which NIP-5D treats as evidence the
+ * verified document was replaced, and revoke it. Call after registering the
+ * frame's window and before assigning `srcdoc`. Returns the stop function.
+ */
+export function observeNappletFrame(
+  frame: HTMLIFrameElement,
+  windowId: string,
+): () => void {
+  return getNappletBridge().observeFrame(frame, windowId);
+}
+
+/**
+ * The outbound half of the traffic log.
+ *
+ * Every shell → napplet post goes through `originRegistry.postToNapplet` since
+ * identity moved onto the port: the runtime's `sendToNapplet`, the bridge's
+ * theme and identity broadcasts, service pushes, and our own intent delivery.
+ * Wrapping that one method logs all of them from the host realm — an
+ * improvement on the previous design, which echoed outbound traffic from a tap
+ * inside the napplet's document and so could be suppressed or fabricated.
+ *
+ * It is still reaching into a library singleton, so the wrap is verified by a
+ * read-back and degrades to "no outbound log" with a warning rather than
+ * failing the bridge: a debugging aid must never decide whether napplets run.
+ */
+let outboundLogInstalled = false;
+
+function installOutboundLog(): void {
+  if (outboundLogInstalled) return;
+  const original = originRegistry.postToNapplet.bind(originRegistry);
+  const logged: typeof originRegistry.postToNapplet = (windowId, message) => {
+    recordNappletMessage({ windowId, direction: "out", data: message });
+    return original(windowId, message);
+  };
+  try {
+    originRegistry.postToNapplet = logged;
+  } catch {
+    // Frozen registry; handled below.
+  }
+  if (originRegistry.postToNapplet !== logged) {
+    console.warn(
+      "[napplet] could not wrap originRegistry.postToNapplet; the traffic drawer will show inbound messages only",
+    );
+    return;
+  }
+  outboundLogInstalled = true;
 }
 
 /**
@@ -633,6 +782,10 @@ export function getNappletBridge(): ShellBridge {
   // one-shot grants that must not survive a reload.
   resetKehtoAclStore();
 
+  // Built before the adapter so the adapter can hand it to the runtime.
+  legacyFirewall = createFirewallState();
+  installOutboundLog();
+
   adapter = buildAdapter();
   bridge = createShellBridge(adapter);
 
@@ -644,6 +797,7 @@ export function getNappletBridge(): ShellBridge {
     keysService = null;
     bridge = null;
     adapter = null;
+    legacyFirewall = null;
     throw new Error(
       "Napplet ACL failed to initialise as restrictive; refusing to run napplets.",
     );
@@ -651,8 +805,8 @@ export function getNappletBridge(): ShellBridge {
 
   // Only decisions the user chose to remember are reinstated.
   replayRememberedGrants(bridge.runtime.aclState);
-  restoreFirewall(bridge.runtime.firewallState);
-  relaxInitBurst(bridge.runtime.firewallState);
+  restoreFirewall(legacyFirewall);
+  relaxInitBurst(legacyFirewall);
 
   window.addEventListener("message", handleNappletWindowMessage);
   // Not `pagehide` unconditionally: a bfcache'd page fires it with
@@ -662,7 +816,7 @@ export function getNappletBridge(): ShellBridge {
   // permanent. Firewall state is persisted either way so nothing is lost.
   window.addEventListener("pagehide", (event) => {
     if (event.persisted) {
-      if (bridge) persistFirewall(bridge.runtime.firewallState);
+      if (legacyFirewall) persistFirewall(legacyFirewall);
       return;
     }
     destroyNappletBridge();
@@ -687,9 +841,11 @@ export function getNappletBridge(): ShellBridge {
 export function destroyNappletWindow(windowId: string): void {
   // Kehto's ShellBridge has no destroyWindow, so the runtime call and the
   // registry call are both ours to make. Skipping the first leaks that
-  // window's subscriptions and INC state.
+  // window's subscriptions and INC state. `unregister` also closes the bound
+  // port and marks the Window spent, so the same frame can never be re-bound.
   bridge?.runtime.destroyWindow(windowId);
   originRegistry.unregister(windowId);
+  windowSigners.delete(windowId);
   clearNappletReadiness(windowId);
 }
 
@@ -697,7 +853,7 @@ export function destroyNappletWindow(windowId: string): void {
  * unregistered individually and the bridge outlives them. */
 export function destroyNappletBridge(): void {
   if (!bridge) return;
-  persistFirewall(bridge.runtime.firewallState);
+  if (legacyFirewall) persistFirewall(legacyFirewall);
   identitySubscription?.unsubscribe();
   identitySubscription = null;
   window.removeEventListener("message", handleNappletWindowMessage);
@@ -713,9 +869,11 @@ export function destroyNappletBridge(): void {
   // included. Scrub it; remembered decisions live in our own store.
   resetKehtoAclStore();
   originRegistry.clear();
+  windowSigners.clear();
   bridge = null;
   adapter = null;
   themeService = null;
+  legacyFirewall = null;
 }
 
 /** Resolve the frozen per-frame environment for a verified identity. */

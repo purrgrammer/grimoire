@@ -1,18 +1,23 @@
 /**
  * A traffic log for the host↔napplet wire, for debugging napplets.
  *
- * Two sources, and they are not equally trustworthy:
+ * Both halves are recorded in the host realm, so neither can be suppressed or
+ * fabricated by the napplet:
  *
- *  - **Inbound** (napplet → host) is tapped by wrapping `bridge.handleMessage`,
- *    so it is exactly what the runtime saw, including messages the runtime then
- *    dropped as unroutable.
- *  - **Outbound** (host → napplet) has no hook. Kehto posts to frames from eight
- *    separate call sites and exposes none of them, and a cross-origin
- *    `contentWindow.postMessage` cannot be wrapped from outside. So outbound is
- *    reported by a tap inside the napplet's own document, which means a napplet
- *    could suppress or fabricate entries. That is acceptable for a developer
- *    tool and unacceptable as an audit trail — nothing security-relevant may be
- *    decided from this log.
+ *  - **Inbound** (napplet → host) comes from `ShellAdapter.onNappletMessage`,
+ *    which the shell calls for every envelope read off the napplet's bound
+ *    NIP-5D port before dispatch — including ones the runtime then refuses. The
+ *    single window-level `napplet.hello` is recorded by the host's own listener.
+ *  - **Outbound** (host → napplet) comes from wrapping
+ *    `originRegistry.postToNapplet`, the one function every shell→napplet post
+ *    goes through since identity moved onto the port (`@kehto/shell` 0.27). An
+ *    earlier design echoed outbound traffic from a tap inside the napplet's own
+ *    document; that tap listened for window-level messages the shell no longer
+ *    sends, and its echo was itself a window-level message, which NIP-5D now
+ *    treats as a bootstrap fault that revokes the frame.
+ *
+ * Still a developer tool, not an audit trail: nothing security-relevant may be
+ * decided from this log.
  *
  * Nothing here is persisted. Signing envelopes carry plaintext the user has not
  * agreed to store, and a debug log outliving the session is how that leaks.
@@ -47,10 +52,9 @@ let seq = 0;
  * Windows currently being logged.
  *
  * Recording is off until a drawer asks for it. Serializing every envelope from a
- * napplet streaming a relay timeline is real work to do for nobody, and the
- * outbound tap costs an extra `postMessage` per message, so both halves stay
- * dormant together. The consequence is that a drawer opens empty — which the
- * drawer says out loud rather than looking broken.
+ * napplet streaming a relay timeline is real work to do for nobody. The
+ * consequence is that a drawer opens empty — which the drawer says out loud
+ * rather than looking broken.
  */
 const recording = new Set<string>();
 
@@ -64,26 +68,6 @@ export function setNappletMessageRecording(
 
 export function isNappletMessageRecording(windowId: string): boolean {
   return recording.has(windowId);
-}
-
-/**
- * Windows whose outbound tap the host has switched on.
- *
- * Tracked separately from `recording` because the tap lives in the napplet's
- * document: a reload builds a fresh one, dormant again, and the enable message
- * has to be re-sent. Without this the drawer keeps logging inbound traffic after
- * a reload and silently shows no replies — which reads as "the host stopped
- * answering" rather than "the tap went away".
- */
-const tapWanted = new Set<string>();
-
-export function setNappletTapWanted(windowId: string, on: boolean): void {
-  if (on) tapWanted.add(windowId);
-  else tapWanted.delete(windowId);
-}
-
-export function isNappletTapWanted(windowId: string): boolean {
-  return tapWanted.has(windowId);
 }
 
 export function subscribeNappletMessages(listener: () => void): () => void {
@@ -154,48 +138,4 @@ export function clearNappletMessages(windowId: string): void {
     if (entries[i].windowId === windowId) entries.splice(i, 1);
   }
   listeners.forEach((listener) => listener());
-}
-
-/* -------------------------------------------------------------------------- */
-/*  The in-frame outbound tap                                                  */
-/* -------------------------------------------------------------------------- */
-
-/** Reserved envelope label. The host consumes these and never forwards them. */
-export const TAP_MESSAGE = "__grimoire_tap__";
-
-/** Host → frame control message that switches the tap on or off. */
-export const TAP_CONTROL = "__grimoire_tap_control__";
-
-/**
- * Script injected into every napplet document, after Kehto's prelude.
- *
- * It installs dormant and echoes nothing until the host enables it, so a closed
- * drawer costs exactly one idle listener. Enabling it doubles host-ward traffic
- * for that frame, which is why it is not on by default.
- *
- * Everything it touches is captured before the napplet's own code runs, so a
- * napplet reassigning `postMessage` or `JSON` later cannot break the tap — it
- * can still simply not send the messages the tap would have reported, which is
- * the limitation documented at the top of this file.
- */
-export function buildNappletTapScript(): string {
-  return `<script>(function(){
-  var post = window.parent.postMessage.bind(window.parent);
-  var on = false;
-  window.addEventListener("message", function (event) {
-    if (event.source !== window.parent) return;
-    var data = event.data;
-    if (Array.isArray(data) && data[0] === ${JSON.stringify(TAP_CONTROL)}) {
-      on = data[1] === true;
-      return;
-    }
-    if (!on) return;
-    try { post([${JSON.stringify(TAP_MESSAGE)}, data], "*"); } catch (e) {}
-  });
-})();</script>`;
-}
-
-/** Append the tap to a document that already carries its CSP and prelude. */
-export function injectNappletTap(html: string): string {
-  return html + buildNappletTapScript();
 }

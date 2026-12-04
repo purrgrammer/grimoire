@@ -6,9 +6,10 @@
  * else. Type-only imports are exempt: they are erased at build time and a
  * breaking type change fails `tsc` loudly rather than at runtime.
  *
- * The point is blast radius. Every package is pre-1.0 (`@kehto/shell` 0.24,
- * `@kehto/runtime` 0.26, `@napplet/core` 0.34) and NIP-5D is a draft, so minor
- * bumps will break. Before this file the claim "all Kehto imports live in one
+ * The point is blast radius. Every package is pre-1.0 (`@kehto/shell` 0.36,
+ * `@kehto/runtime` 0.31, `@napplet/core` 0.45) and NIP-5D is a draft, so minor
+ * bumps will break — the 0.24 → 0.36 shell move rewrote frame identity, removed
+ * the runtime firewall and added a host-page CSP requirement in one go. Before this file the claim "all Kehto imports live in one
  * place" was a comment in `napplet-host.ts`, and it was false for five files —
  * including one written in the same change as the comment. A re-export module
  * plus a lint rule is the version of that claim the compiler can hold up.
@@ -24,6 +25,12 @@ export {
   originRegistry,
   resolveShellEnvironment,
   injectNappletNamespacePrelude,
+  denyNappletReferrer,
+  hasNappletFramePolicy,
+  renderNappletFramePolicyMeta,
+  renderNappletReferrerPolicyMeta,
+  NAPPLET_FRAME_POLICY,
+  NAPPLET_HELLO,
 } from "@kehto/shell";
 
 export type {
@@ -32,7 +39,29 @@ export type {
   ShellEnvironment,
   OriginIdentity,
   RelayPoolLike,
+  NappletRevocation,
+  NappletRevocationReason,
+  NappletMessage,
 } from "@kehto/shell";
+
+import type { ShellBridge } from "@kehto/shell";
+
+/**
+ * The runtime's ACL container, as the bridge exposes it. `@kehto/runtime` is a
+ * transitive dependency, so its types are reached through the bridge rather than
+ * imported: a clean install has no guarantee of hoisting it to the top level.
+ */
+export type AclStateContainer = ShellBridge["runtime"]["aclState"];
+
+/*
+ * The legacy behavioural firewall. `@kehto/runtime` 0.30 stopped constructing
+ * one; a host that still wants rate limits builds the container itself and
+ * hands it over as `ShellAdapter.legacyFirewall`. Kehto's successor is the
+ * `permissions` approval coordinator, which is a redesign of the consent
+ * surface and not a drop-in — see docs/napplets.md.
+ */
+export { createFirewallState } from "@kehto/rate-limit/legacy";
+export type { FirewallStateContainer } from "@kehto/rate-limit/legacy";
 
 export {
   createThemeService,
@@ -50,6 +79,7 @@ export {
   createLinkService,
   createCatalogIntentResolver,
   manifestToIntentCatalogEntry,
+  ResourceServiceError,
 } from "@kehto/services";
 
 export type {
@@ -57,6 +87,7 @@ export type {
   IntentCatalogEntry,
   IntentTargetController,
   IntentDispatchParams,
+  ResourceFetchInit,
 } from "@kehto/services";
 
 export {
