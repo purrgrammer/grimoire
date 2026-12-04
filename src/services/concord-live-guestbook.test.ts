@@ -157,3 +157,18 @@ describe("queryLiveGuestbook", () => {
     ]);
   });
 });
+
+describe("arrival records under concurrent sweeps", () => {
+  it("loses no id when two relays record the same address at once", async () => {
+    const c = community(1n);
+    const pk = pkAt(c, 1n);
+    await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        writeOpened(c.idHex, [rumor(KIND_NICKNAME, `n${i}`, pk)], "guestbook", {
+          refounded: true,
+        }),
+      ),
+    );
+    expect(await queryLiveGuestbook(c)).toHaveLength(8);
+  });
+});

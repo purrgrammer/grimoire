@@ -202,9 +202,9 @@ export async function readControlSnapshot(
 /**
  * Record which control stream each fresh rumor arrived on.
  *
- * Read-modify-write per address, last-writer-wins: a lost update costs nothing,
- * because the control plane is swept in COMPLETE mode and the next sweep
- * re-offers the whole plane.
+ * Read-modify-write per address, inside one transaction so concurrent sweeps
+ * (one per relay) never lose each other's ids. The Guestbook needs that: it
+ * reads forward of a cursor, so an id lost here is never offered again.
  *
  * Only worth keeping for a REFOUNDED community — one that has never rotated has
  * no compaction to distinguish, and writing it anyway grows an id list nothing
@@ -223,21 +223,22 @@ export async function noteControlSnapshot(
     if (list) list.push(o.rumorId);
     else byPk.set(o.streamPk, [o.rumorId]);
   }
-  await Promise.all(
-    [...byPk].map(async ([controlPk, ids]) => {
+  if (byPk.size === 0) return;
+  await db.transaction("rw", db.concordSnapshots, async () => {
+    for (const [controlPk, ids] of byPk) {
       const existing = await db.concordSnapshots.get([communityId, controlPk]);
       const merged = new Set(existing?.rumorIds ?? []);
       const before = merged.size;
       for (const id of ids) merged.add(id);
-      if (merged.size === before) return;
+      if (merged.size === before) continue;
       await db.concordSnapshots.put({
         communityId,
         controlPk,
         rumorIds: [...merged],
         updatedAt: Date.now(),
       });
-    }),
-  );
+    }
+  });
 }
 
 /**
@@ -399,19 +400,6 @@ export async function queryPlane(
 }
 
 /**
- * The stored rekey rounds for specific (scope, new-epoch) targets.
- *
- * A rekey address is `f(root, scope, epoch)`, so selecting rounds by address
- * would mean storing the address. The rumor names the same two things ITSELF,
- * in the `scope` and `newepoch` tags `parseRekey` already reads and validates,
- * so this is one indexed read on the kind plus an in-memory tag match.
- *
- * Nothing is given up by not selecting on the address: every member derives
- * rekey addresses from the community root they all hold, so publishing to one
- * was never restricted either. A round's authority is its CORD-04 §5 citation,
- * checked against the roster by the caller.
- */
-/**
  * The Guestbook rumors that count for Nicknames and Timeouts: the live
  * epoch's only. "A Refounding starts a fresh Guestbook, and only the live
  * epoch's Nicknames count" (CORD-04 §10); a running Timeout is re-issued into
@@ -439,6 +427,19 @@ export async function queryLiveGuestbook(
   return arrived ? rows.filter((row) => arrived.has(row.rumorId)) : [];
 }
 
+/**
+ * The stored rekey rounds for specific (scope, new-epoch) targets.
+ *
+ * A rekey address is `f(root, scope, epoch)`, so selecting rounds by address
+ * would mean storing the address. The rumor names the same two things ITSELF,
+ * in the `scope` and `newepoch` tags `parseRekey` already reads and validates,
+ * so this is one indexed read on the kind plus an in-memory tag match.
+ *
+ * Nothing is given up by not selecting on the address: every member derives
+ * rekey addresses from the community root they all hold, so publishing to one
+ * was never restricted either. A round's authority is its CORD-04 §5 citation,
+ * checked against the roster by the caller.
+ */
 export async function queryRekeyRounds(
   communityId: string,
   targets: Array<{ scopeIdHex: string; newEpoch: bigint }>,
