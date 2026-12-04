@@ -76,8 +76,8 @@ function MessageRow({
  * The host↔napplet traffic for one pane.
  *
  * Mounting starts recording and unmounting stops it, so a closed drawer costs
- * nothing — see `napplet-messages.ts` for why both halves are dormant by
- * default, and for why the outbound half is best-effort rather than authoritative.
+ * nothing — see `napplet-messages.ts` for why recording is dormant by default,
+ * and for where each half of the log is taken from.
  */
 export function NappletMessageDrawer({
   windowId,
@@ -207,9 +207,8 @@ export function NappletMessageDrawer({
           <p className="p-2 text-[10px] text-muted-foreground">
             {filter.trim() ? `Nothing matching "${filter.trim()}" yet. ` : ""}
             Recording from now on. ↑ is the napplet talking to grimoire, ↓ is
-            grimoire answering, and a shield is a permission decision. Outbound
-            messages are reported by the napplet's own document, so a
-            misbehaving one could under-report them.
+            grimoire answering, and a shield is a permission decision. Both
+            directions are recorded by grimoire, not by the napplet.
           </p>
         ) : (
           <ul>
