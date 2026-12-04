@@ -1,0 +1,378 @@
+/**
+ * CORD-03 §1 restricted Channels, read end to end: a Writers ledger folded by
+ * the library, the writer address it names fetched from a (mock) relay and
+ * opened, and each post judged by the ledger.
+ *
+ * Everything is minted by hand from the spec (`src/test/concord-roles-v2.ts`)
+ * with throwaway keys; the only relay is `startMockRelay`.
+ */
+
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { finalizeEvent } from "nostr-tools/pure";
+import type { NostrEvent } from "nostr-tools";
+import { RelayPool } from "applesauce-relay";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  _resetControlMemosForTests,
+  foldControlState,
+  openControlEditions,
+  prepareControlFold,
+} from "./control";
+import { channelsView } from "./channels";
+import {
+  _resetChatDecodeForTests,
+  chatModerationOf,
+  foldTimeline,
+  openChatBatch,
+  writerContextOf,
+} from "./chat";
+import {
+  bytesToHex,
+  hexToBytes,
+  random32,
+  writerGroupKey,
+  type GroupKey,
+} from "./derive";
+import { KIND_MESSAGE, KIND_SEAL_ENCRYPTED } from "./kinds";
+import { _resetRolesV2ForTests, writerRouting } from "./roles-v2";
+import {
+  buildRumor,
+  channelBindingTags,
+  sealRumor,
+  wrapSeal,
+  type OpenedEvent,
+} from "./stream";
+import type { Channel, Community } from "./types";
+import { buildWireSpec } from "./wire-spec";
+import { writerCertificateId } from "./writers";
+import { syncChannel } from "@/services/concord-channel-sync";
+import { startMockRelay, type MockRelay } from "@/test/mock-relay";
+import {
+  actor,
+  EVERYONE_DEFAULTS,
+  v2Community,
+  writersChain,
+  type Actor,
+  type V2Community,
+} from "@/test/concord-roles-v2";
+
+beforeAll(async () => {
+  const c = v2Community();
+  await prepareControlFold(openControlEditions(base(c, random32())), c.cid);
+});
+
+beforeEach(() => {
+  _resetControlMemosForTests();
+  _resetRolesV2ForTests();
+  _resetChatDecodeForTests();
+});
+
+const MIN = 60_000;
+
+function base(c: V2Community, channel: Uint8Array): OpenedEvent[] {
+  return [
+    c.edition({
+      vsk: "13",
+      eid: c.everyone,
+      content: { permissions: EVERYONE_DEFAULTS.toString() },
+      by: c.owner,
+    }).event,
+    c.edition({
+      vsk: "2",
+      eid: channel,
+      content: { name: "announcements", private: false },
+      by: c.owner,
+    }).event,
+  ];
+}
+
+function communityOf(c: V2Community, relays: string[] = []): Community {
+  return {
+    id: c.cid,
+    idHex: c.cidHex,
+    owner: c.owner.pk,
+    ownerSalt: random32(),
+    root: c.root,
+    rootEpoch: 0n,
+    heldRoots: [{ epoch: 0n, key: c.root }],
+    privateChannels: [],
+    relays,
+    name: "Test",
+  };
+}
+
+interface Restricted {
+  c: V2Community;
+  community: Community;
+  channel: Channel;
+  ch: Uint8Array;
+  writer: GroupKey;
+  certifier: Actor;
+  /** When the writer window began (ms). */
+  at: number;
+}
+
+/** A public Channel restricted 30 minutes ago at writer epoch 1. */
+function restricted(relays: string[] = []): Restricted & {
+  folded: ReturnType<typeof foldControlState>;
+} {
+  const c = v2Community();
+  const ch = random32();
+  const writer = writerGroupKey(random32(), ch, 1);
+  const certifier = actor();
+  const at = (Math.floor(Date.now() / 1000) - 30 * 60) * 1000;
+  const events = [
+    ...base(c, ch),
+    ...writersChain(c, ch, [
+      {
+        at,
+        epoch: 1,
+        writer: writer.pk,
+        root: 0,
+        by: c.owner.pk,
+        certifier: certifier.pk,
+      },
+    ]),
+  ];
+  const community = communityOf(c, relays);
+  const folded = foldControlState(
+    openControlEditions(events),
+    c.cid,
+    c.owner.pk,
+    undefined,
+    undefined,
+    true,
+    community,
+  );
+  const channel = channelsView(community, folded).find(
+    (x) => x.idHex === bytesToHex(ch),
+  )!;
+  return { c, community, channel, ch, writer, certifier, at, folded };
+}
+
+function cert(r: Restricted, author: string): string {
+  return bytesToHex(
+    schnorr.sign(
+      hexToBytes(
+        writerCertificateId(
+          r.c.cidHex,
+          bytesToHex(r.ch),
+          1,
+          author,
+          r.certifier.pk,
+        ),
+      ),
+      r.certifier.sk,
+    ),
+  );
+}
+
+/**
+ * A chat wrap: the author's encrypted seal under the read key, wrapped either
+ * at the read address or at the writer address (signed by the writer key,
+ * still encrypted under the read key).
+ */
+async function wrap(
+  r: Restricted,
+  author: Actor,
+  ms: number,
+  opts: { writer?: boolean; tags?: string[][]; content?: string } = {},
+): Promise<NostrEvent> {
+  const read = r.channel.streams[0].group;
+  const rumor = buildRumor({
+    kind: KIND_MESSAGE,
+    content: opts.content ?? "hello",
+    tags: [...channelBindingTags(r.channel.idHex, 0n), ...(opts.tags ?? [])],
+    pubkey: author.pk,
+    ms,
+  });
+  const seal = await sealRumor(rumor, KIND_SEAL_ENCRYPTED, read, {
+    signEvent: async (t) => finalizeEvent(t, author.sk),
+  });
+  const signer = opts.writer
+    ? ({ pk: r.writer.pk, sk: r.writer.sk, convKey: read.convKey } as GroupKey)
+    : read;
+  return wrapSeal(seal, signer);
+}
+
+function fold(r: ReturnType<typeof restricted>, opened: OpenedEvent[]) {
+  return foldTimeline(
+    opened.map((ev) => ({
+      ...ev,
+      channelIdHex: r.channel.idHex,
+      epoch: 0n,
+    })),
+    chatModerationOf(
+      r.folded,
+      r.c.cid,
+      r.channel.idHex,
+      undefined,
+      undefined,
+      writerContextOf(r.community),
+    ),
+  );
+}
+
+describe("restricted Channel read (CORD-03 §1)", () => {
+  it("lists the writer address the ledger names", () => {
+    const r = restricted();
+    expect(r.channel.writers).toEqual([
+      { epoch: 1, pk: r.writer.pk, live: true },
+    ]);
+  });
+
+  it("opens a writer-address post and stands it on its certificate", async () => {
+    const r = restricted();
+    const alice = actor();
+    const bob = actor();
+    const now = Date.now();
+    const wraps = [
+      // A writer, certified.
+      await wrap(r, alice, now - 5 * MIN, {
+        writer: true,
+        tags: [
+          ["wepoch", "1"],
+          ["wcert", cert(r, alice.pk)],
+        ],
+        content: "certified",
+      }),
+      // A leaked writer key, no certificate.
+      await wrap(r, bob, now - 4 * MIN, {
+        writer: true,
+        tags: [["wepoch", "1"]],
+        content: "uncertified",
+      }),
+      // The read address, inside the window, past the grace.
+      await wrap(r, bob, now - 3 * MIN, { content: "read address" }),
+      // The read address before the Channel was restricted.
+      await wrap(r, bob, r.at - 5 * MIN, { content: "before" }),
+      // The owner, at the read address: always stands.
+      await wrap(r, r.c.owner, now - 2 * MIN, { content: "owner" }),
+    ];
+    const opened = await openChatBatch(wraps, r.channel);
+    expect(opened.map((o) => o.content).sort()).toEqual(
+      ["before", "certified", "owner", "read address", "uncertified"].sort(),
+    );
+    const shown = fold(r, opened).messages.map((m) => m.content);
+    expect(shown).toEqual(["before", "certified", "owner"]);
+  });
+
+  it("refuses a writer-address wrap with the wrong wepoch, none, or a forged signature", async () => {
+    const r = restricted();
+    const alice = actor();
+    const now = Date.now();
+    const good = [
+      ["wepoch", "1"],
+      ["wcert", cert(r, alice.pk)],
+    ];
+    const wrongEpoch = await wrap(r, alice, now - MIN, {
+      writer: true,
+      tags: [
+        ["wepoch", "2"],
+        ["wcert", cert(r, alice.pk)],
+      ],
+    });
+    const none = await wrap(r, alice, now - MIN, {
+      writer: true,
+      tags: [["wcert", cert(r, alice.pk)]],
+    });
+    const forged = {
+      ...(await wrap(r, alice, now - MIN, { writer: true, tags: good })),
+    };
+    forged.sig = "00".repeat(64);
+    // A reader-key wrap that claims the writer address.
+    const claimed = await wrap(r, alice, now - MIN, { tags: good });
+    const opened = await openChatBatch(
+      [wrongEpoch, none, forged, { ...claimed, pubkey: r.writer.pk }],
+      r.channel,
+    );
+    expect(opened).toEqual([]);
+  });
+
+  it("still opens the genuine wrap after a copy with a bad signature", async () => {
+    // Review of #483: the signature isn't part of the wrap id, so a failure
+    // remembered by id would shut the genuine copy out for the session.
+    const r = restricted();
+    const alice = actor();
+    const w = await wrap(r, alice, Date.now() - MIN, {
+      writer: true,
+      tags: [
+        ["wepoch", "1"],
+        ["wcert", cert(r, alice.pk)],
+      ],
+    });
+    const mangled: NostrEvent = { ...w, sig: "" };
+    expect(await openChatBatch([mangled], r.channel)).toEqual([]);
+    const opened = await openChatBatch([w], r.channel);
+    expect(opened).toHaveLength(1);
+    expect(opened[0].writerAddress).toBe(r.writer.pk);
+  });
+
+  it("judges the same from a fold read back from storage", async () => {
+    const r = restricted();
+    // Dexie stores the fold by structured clone; the library state beside it
+    // doesn't survive, the Writers projection must.
+    const cached = structuredClone(r.folded);
+    expect(writerRouting(cached, r.channel.idHex)).toEqual({ locked: false });
+    const channel = channelsView(r.community, cached).find(
+      (x) => x.idHex === r.channel.idHex,
+    )!;
+    expect(channel.writers).toEqual(r.channel.writers);
+    const bob = actor();
+    const opened = await openChatBatch(
+      [await wrap(r, bob, Date.now() - MIN, { content: "read address" })],
+      channel,
+    );
+    expect(fold({ ...r, folded: cached }, opened).messages).toEqual([]);
+  });
+
+  it("listens to the live writer address on the wire", () => {
+    const r = restricted(["wss://relay.example"]);
+    const spec = buildWireSpec({
+      channels: [
+        {
+          relays: r.community.relays,
+          channel: r.channel,
+          communityIdHex: r.c.cidHex,
+        },
+      ],
+      control: [],
+    });
+    expect(spec.channelByPk.get(r.writer.pk)).toBe(r.channel);
+    expect(JSON.stringify(spec.subs)).toContain(r.writer.pk);
+  });
+});
+
+describe("restricted Channel sync over a relay (CORD-03 §1, §3)", () => {
+  let relay: MockRelay | undefined;
+  let pool: RelayPool | undefined;
+
+  afterAll(async () => {
+    pool?.close?.();
+    await relay?.close();
+  });
+
+  it("fetches the writer address and stores what opens there", async () => {
+    const probe = restricted();
+    const alice = actor();
+    const posted = await wrap(probe, alice, Date.now() - MIN, {
+      writer: true,
+      tags: [
+        ["wepoch", "1"],
+        ["wcert", cert(probe, alice.pk)],
+      ],
+      content: "from the writer address",
+    });
+    relay = await startMockRelay({ kind: "paged", events: [posted] });
+    pool = new RelayPool();
+    const result = await syncChannel(
+      { ...probe.community, relays: [relay.url] },
+      probe.channel,
+      { pool },
+    );
+    expect(result.fresh.map((ev) => ev.content)).toEqual([
+      "from the writer address",
+    ]);
+  });
+});

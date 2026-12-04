@@ -23,6 +23,7 @@
  * roster than armada's, silently.
  */
 
+import type { WritersView } from "@/lib/concord/writers";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
   banlistLocator,
@@ -190,6 +191,11 @@ export interface FoldedControl {
    * `@applesauce/concord` (`roles-v2.ts`). Absent on the legacy Roster.
    */
   rolesV2?: true;
+  /**
+   * channelIdHex → its folded Writers ledger (CORD-03 §1), on Roles v2 only.
+   * A Channel absent here keeps no ledger: it posts at its read address.
+   */
+  writers?: Map<string, WritersView>;
 }
 
 // ── Head selection ───────────────────────────────────────────────────────────

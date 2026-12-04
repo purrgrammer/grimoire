@@ -95,6 +95,13 @@ export function useConcordCommunities(): ConcordCommunitiesResult {
   };
 }
 
+/** A channel's writer addresses (CORD-03 §1), as an identity. */
+function writerKey(channel: CommunityState["channels"][number]): string {
+  return (channel.writers ?? [])
+    .map((w) => `${w.epoch}:${w.pk}:${w.live ? 1 : 0}`)
+    .join(",");
+}
+
 /** Whether two folds present the same channel list, in the same order. */
 function sameChannels(
   a: CommunityState | undefined,
@@ -107,7 +114,8 @@ function sameChannels(
       channel.name === b.channels[i].name &&
       channel.category === b.channels[i].category &&
       channel.position === b.channels[i].position &&
-      channel.streams.length === b.channels[i].streams.length,
+      channel.streams.length === b.channels[i].streams.length &&
+      writerKey(channel) === writerKey(b.channels[i]),
   );
 }
 

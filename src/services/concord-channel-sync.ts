@@ -64,11 +64,22 @@ export async function syncChannel(
   let answered = false;
   let refused = false;
 
+  // Every address the channel's history was written at: one per held read
+  // epoch, plus each writer address its Writers ledger names (CORD-03 §1,
+  // §3). A reader holds no key to a writer address, so it never AUTHs as one.
+  const addresses = [
+    ...channel.streams.map((stream) => ({
+      pk: stream.group.pk,
+      auth: true,
+    })),
+    ...(channel.writers ?? []).map((w) => ({ pk: w.pk, auth: false })),
+  ];
+
   const reads = community.relays.flatMap((url) =>
-    channel.streams.map(async (stream) => {
+    addresses.map(async ({ pk, auth }) => {
       const filter = {
         kinds: [KIND_WRAP],
-        authors: [stream.group.pk],
+        authors: [pk],
         limit,
         ...(opts.until !== undefined ? { until: opts.until } : {}),
       };
@@ -78,8 +89,7 @@ export async function syncChannel(
       // an unacked socket is a refusal, not an empty channel.
       if (
         result.outcome === "refused" ||
-        (result.events.length === 0 &&
-          !streamAuthsSettled(url, [stream.group.pk]))
+        (auth && result.events.length === 0 && !streamAuthsSettled(url, [pk]))
       ) {
         result = await planeRequest(url, filter, { pool: opts.pool });
       }

@@ -253,6 +253,14 @@ export interface Channel {
   /** The current write coordinate. */
   current: { epoch: bigint; group: GroupKey };
   /**
+   * A restricted Channel's writer addresses (CORD-03 §1), one per writer
+   * epoch its Writers ledger names, retired ones included: posts there are
+   * signed by the writer key and encrypted under the READ key above. `live`
+   * marks the window that is still open. Absent when the Channel keeps no
+   * ledger.
+   */
+  writers?: Array<{ epoch: number; pk: string; live: boolean }>;
+  /**
    * Call coordinates for the CURRENT epoch (CORD-07 §1), derived LAZILY: only a
    * join needs them, while a fold rebuilds every channel of every community. The
    * sidebar's presence counts read the channel's *stream* address, not the room,

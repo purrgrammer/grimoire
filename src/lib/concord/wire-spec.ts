@@ -122,6 +122,11 @@ export function buildWireSpec(inputs: WireInputs): WireSpec {
     for (const stream of channel.streams) {
       channelByPk.set(stream.group.pk, channel);
     }
+    // A restricted Channel's writer addresses (CORD-03 §1): every one decodes,
+    // the live one is listened to, as the read address is.
+    for (const writer of channel.writers ?? []) {
+      channelByPk.set(writer.pk, channel);
+    }
     communityByChannel.set(channel.idHex, communityIdHex);
     for (const url of relays) {
       const relay = safeNormalize(url);
@@ -129,6 +134,9 @@ export function buildWireSpec(inputs: WireInputs): WireSpec {
       let set = chatPksByRelay.get(relay);
       if (!set) chatPksByRelay.set(relay, (set = new Set()));
       set.add(channel.current.group.pk);
+      for (const writer of channel.writers ?? []) {
+        if (writer.live) set.add(writer.pk);
+      }
     }
   }
   for (const [relay, pks] of chatPksByRelay) {

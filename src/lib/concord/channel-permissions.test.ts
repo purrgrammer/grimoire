@@ -410,7 +410,7 @@ describe("where §8 must not judge (review of #478)", () => {
     expect(m.canReact?.(actor().pk) ?? true).toBe(true);
   });
 
-  it("doesn't collapse posts where a Writers ledger routes them", () => {
+  it("collapses by SEND_MESSAGES only what a Writers ledger hands the Roster", () => {
     const c = v2Community();
     const a = announcements(c);
     // Dated now: the fold authorizes no ledger entry over an hour ahead.
@@ -436,7 +436,14 @@ describe("where §8 must not judge (review of #478)", () => {
     }).event;
     const folded = fold(c, [...a.events, ledger]);
     const m = chatModerationOf(folded, c.cid, bytesToHex(a.channel));
-    expect(m.canPost).toBeUndefined();
+    // The ledger judges first (CORD-03 §1); SEND_MESSAGES collapses only
+    // what it hands back to the Roster: the read address outside writer
+    // windows, "exactly as in an open Channel (CORD-04 §8)".
+    expect(m.judgeWrite).toBeDefined();
+    const before = chat(a.channel, actor(), KIND_MESSAGE);
+    const timeline = foldTimeline([before], m);
+    expect(timeline.messages.map((x) => x.rumorId)).toEqual([before.rumorId]);
+    expect(timeline.collapsed.get(before.rumorId)).toBe("permission");
     // Reactions are judged in any Channel.
     expect(m.canReact).toBeDefined();
   });

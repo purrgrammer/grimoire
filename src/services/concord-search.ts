@@ -21,6 +21,7 @@
 
 import {
   chatModerationOf,
+  writerContextOf,
   filterEpochCutoff,
   foldTimeline,
   type OpenedChat,
@@ -99,9 +100,20 @@ export async function searchConcordMessages(
       channelIdHex: channel.idHex,
       epoch: channel.current.epoch,
     }));
+    // A restricted Channel judges by its Writers ledger (CORD-03 §1), so a
+    // post the timeline holds back is never a search hit either.
     const timeline = foldTimeline(
       filterEpochCutoff(opened, channel),
-      moderation,
+      folded.writers?.has(channel.idHex.toLowerCase())
+        ? chatModerationOf(
+            folded,
+            community.id,
+            channel.idHex,
+            undefined,
+            undefined,
+            writerContextOf(community),
+          )
+        : moderation,
     );
     for (const message of timeline.messages) {
       if (!searchable.has(message.kind)) continue;
