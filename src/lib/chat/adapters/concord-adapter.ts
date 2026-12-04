@@ -986,6 +986,9 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     rumor: OpenedEvent,
   ): Promise<boolean> {
     try {
+      // "Its own posts it keeps" (CORD-03 §1): the timeline shows them, so a
+      // reply to one previews too.
+      if (rumor.author === accountManager.active$.value?.pubkey) return true;
       const { community, folded } = await this.resolve(identifier);
       const atWriter = rumor.tags.some((t) => t[0] === "wepoch");
       // No ledger: nothing to judge at the read address, and a writer-address

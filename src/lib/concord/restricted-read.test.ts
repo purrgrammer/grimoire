@@ -11,7 +11,15 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { finalizeEvent } from "nostr-tools/pure";
 import type { NostrEvent } from "nostr-tools";
 import { RelayPool } from "applesauce-relay";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   _resetControlMemosForTests,
@@ -58,6 +66,7 @@ import {
   writeOpened,
 } from "@/services/concord-rumor-store";
 import { rowJudgesOf } from "@/services/concord-writer-judge";
+import accountManager from "@/services/accounts";
 import type { Conversation } from "@/types/chat";
 import { writerDeparturesOf } from "@/services/concord-members";
 import { startMockRelay, type MockRelay } from "@/test/mock-relay";
@@ -1038,5 +1047,116 @@ describe("reply previews by the Writers ledger (B3b)", () => {
         })
       )?.content,
     ).toBe("certified");
+  });
+});
+
+describe("review of #486", () => {
+  it("never drops a nearer held post for the byte cap while keeping a farther one", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const big = "y".repeat(150_000);
+    const mk = (i: number, ageSecs: number, content: string) => ({
+      rumorId: i.toString(16).padStart(64, "0"),
+      author: i.toString(16).padStart(64, "a"),
+      kind: 9,
+      content,
+      tags: [],
+      ms: (now - ageSecs) * 1000,
+      createdAt: now - ageSecs,
+      channelIdHex: "00".repeat(32),
+      epoch: 0n,
+    });
+    const near = Array.from({ length: 16 }, (_, i) => mk(i, 60 + i, big));
+    const far = mk(99, 86_400, "small and a day old");
+    const t = foldTimeline(
+      [...near, far],
+      {
+        banned: new Set(),
+        canDelete: () => false,
+        judgeWrite: () => "held",
+        reviewsHeld: true,
+      },
+      now,
+    );
+    const kept = new Set(t.messages.map((m) => m.rumorId));
+    expect(kept.has(far.rumorId)).toBe(false);
+    const nearKept = near.filter((e) => kept.has(e.rumorId)).length;
+    expect(nearKept).toBeGreaterThan(0);
+    // Kept are exactly the nearest ones.
+    expect(near.slice(0, nearKept).every((e) => kept.has(e.rumorId))).toBe(
+      true,
+    );
+  });
+
+  it("moves the Writers stamp on a stop, which moves no address", () => {
+    const c = v2Community();
+    const ch = random32();
+    const writer = writerGroupKey(random32(), ch, 1);
+    const certifier = actor();
+    const at = (Math.floor(Date.now() / 1000) - 30 * 60) * 1000;
+    const entries: Array<Record<string, unknown> & { at: number }> = [
+      {
+        at,
+        epoch: 1,
+        writer: writer.pk,
+        root: 0,
+        by: c.owner.pk,
+        certifier: certifier.pk,
+      },
+    ];
+    const view = (es: typeof entries) => {
+      const community = communityOf(c);
+      const folded = foldControlState(
+        openControlEditions([...base(c, ch), ...writersChain(c, ch, es)]),
+        c.cid,
+        c.owner.pk,
+        undefined,
+        undefined,
+        true,
+        community,
+      );
+      return channelsView(community, folded).find(
+        (x) => x.idHex === bytesToHex(ch),
+      )!;
+    };
+    const before = view(entries);
+    const after = view([...entries, { at: at + 5 * MIN, stop: actor().pk }]);
+    expect(after.writers).toEqual(before.writers);
+    expect(after.writersStamp).not.toBe(before.writersStamp);
+  });
+
+  it("previews the reader's own held post, which its timeline keeps", async () => {
+    const r = restricted();
+    const bob = actor();
+    const [held] = await openChatBatch(
+      [await wrap(r, bob, Date.now() - MIN, { content: "mine, held" })],
+      r.channel,
+    );
+    await writeChatRumors(r.c.cidHex, [{ ...held, channel: r.channel.idHex }]);
+    const adapter = new ConcordAdapter();
+    (adapter as unknown as { resolve: () => Promise<unknown> }).resolve =
+      async () => ({
+        community: r.community,
+        channel: r.channel,
+        folded: r.folded,
+      });
+    const conversation = {
+      id: `${r.c.cidHex}:${r.channel.idHex}`,
+    } as Conversation;
+    const spy = vi.spyOn(accountManager.active$, "value", "get");
+    try {
+      spy.mockReturnValue(undefined);
+      expect(
+        await adapter.loadReplyMessage(conversation, { id: held.rumorId }),
+      ).toBeNull();
+      spy.mockReturnValue({
+        pubkey: bob.pk,
+      } as unknown as typeof accountManager.active$.value);
+      expect(
+        (await adapter.loadReplyMessage(conversation, { id: held.rumorId }))
+          ?.content,
+      ).toBe("mine, held");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

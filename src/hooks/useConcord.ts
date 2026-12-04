@@ -97,9 +97,13 @@ export function useConcordCommunities(): ConcordCommunitiesResult {
 
 /** A channel's writer addresses (CORD-03 §1), as an identity. */
 function writerKey(channel: CommunityState["channels"][number]): string {
-  return (channel.writers ?? [])
-    .map((w) => `${w.epoch}:${w.pk}:${w.live ? 1 : 0}`)
-    .join(",");
+  // `writersStamp` too: a stop or a lock moves no address but moves what the
+  // ledger stands behind, which the sidebar's badges judge by.
+  return (
+    (channel.writers ?? [])
+      .map((w) => `${w.epoch}:${w.pk}:${w.live ? 1 : 0}`)
+      .join(",") + `|${channel.writersStamp ?? ""}`
+  );
 }
 
 /** Whether two folds present the same channel list, in the same order. */

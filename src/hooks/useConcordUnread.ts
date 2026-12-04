@@ -25,7 +25,7 @@ import {
   type ChannelUnread,
 } from "@/services/concord-rumor-store";
 import { readStoredState } from "@/services/concord-state";
-import { queryPlane } from "@/services/concord-rumor-store";
+import { guestbookRowCount, queryPlane } from "@/services/concord-rumor-store";
 import { rowJudgesOf, type RowStands } from "@/services/concord-writer-judge";
 import accountManager from "@/services/accounts";
 import type { FoldedControl } from "@/lib/concord/control";
@@ -145,7 +145,6 @@ export function useConcordUnreadTotals(
           fold.channelIds,
           nowSecs,
           fold.banned,
-          await judgesFor(fold, pubkey),
         ),
       );
     }
@@ -159,14 +158,14 @@ export function useConcordUnreadTotals(
 interface FoldOfCommunity {
   channelIds: string[];
   banned: ReadonlySet<string>;
-  community: Community;
-  folded: FoldedControl;
 }
 
 /**
  * The Writers ledger judges of a community's Channels (CORD-03 §1), or
  * undefined when none keeps a ledger. Reads only the Guestbook rows of
- * `concordRumors`, which every caller's live query already watches.
+ * `concordRumors`, which the live query already watches, and only when the
+ * Guestbook or the fold changed: a run caused by a chat write costs one
+ * index count.
  */
 async function judgesFor(
   source: { community: Community; folded: FoldedControl } | undefined,
@@ -175,11 +174,34 @@ async function judgesFor(
   if (!source?.folded.writers || source.folded.writers.size === 0) {
     return undefined;
   }
-  const guestbook = await queryPlane(source.community.idHex, "guestbook").catch(
-    () => [],
-  );
-  return rowJudgesOf(source.community, source.folded, guestbook, self);
+  const id = source.community.idHex;
+  const rows = await guestbookRowCount(id).catch(() => -1);
+  const held = judgeMemo.get(id);
+  if (
+    held &&
+    rows >= 0 &&
+    held.rows === rows &&
+    held.folded === source.folded &&
+    held.self === self
+  ) {
+    return held.judges;
+  }
+  const guestbook = await queryPlane(id, "guestbook").catch(() => []);
+  const judges = rowJudgesOf(source.community, source.folded, guestbook, self);
+  judgeMemo.set(id, { rows, folded: source.folded, self, judges });
+  return judges;
 }
+
+/** {@link judgesFor}'s last answer per community, and what it was built on. */
+const judgeMemo = new Map<
+  string,
+  {
+    rows: number;
+    folded: FoldedControl;
+    self: string;
+    judges: ReadonlyMap<string, RowStands>;
+  }
+>();
 
 /**
  * The channels and the banlist of every community whose fold has landed.
@@ -197,8 +219,6 @@ async function foldsOfCommunities(
     found.set(community.idHex, {
       channelIds: state.channels.map((ch) => ch.idHex.toLowerCase()),
       banned: state.folded.banned,
-      community,
-      folded: state.folded,
     });
   }
   return found;

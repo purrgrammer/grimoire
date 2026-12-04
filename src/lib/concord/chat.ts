@@ -976,6 +976,9 @@ export function foldTimeline(
     const nowMs = nowSecs * 1000;
     const perAuthor = new Map<string, number>();
     let bytes = 0;
+    // Once a post overflows the byte budget, everything farther goes too:
+    // "those dated furthest from now going first".
+    let bytesFull = false;
     held.sort(
       (a, b) =>
         Math.abs(a.ms - nowMs) - Math.abs(b.ms - nowMs) ||
@@ -985,9 +988,16 @@ export function foldTimeline(
       const n = perAuthor.get(ev.author) ?? 0;
       const size = estimatedWrapBytes(ev);
       if (
+        !bytesFull &&
+        n < HELD_AUTHOR_CAP &&
+        bytes + size > HELD_CHANNEL_BYTES
+      ) {
+        bytesFull = true;
+      }
+      if (
         heldIds.size >= HELD_CHANNEL_CAP ||
         n >= HELD_AUTHOR_CAP ||
-        bytes + size > HELD_CHANNEL_BYTES
+        bytesFull
       ) {
         byId.delete(ev.rumorId);
         continue;

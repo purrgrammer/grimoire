@@ -367,6 +367,15 @@ export async function writeChatRumors(
  * derived per epoch, so selecting on them would mean storing an address per
  * rumor, and the kind does the same work with nothing stored.
  */
+/** How many Guestbook rows a community holds: an index count, no rows read. */
+export async function guestbookRowCount(communityId: string): Promise<number> {
+  const kinds = PLANE_RULES.guestbook.kinds;
+  return db.concordRumors
+    .where("[communityId+kind]")
+    .anyOf(kinds.map((kind) => [communityId, kind]))
+    .count();
+}
+
 export async function queryPlane(
   communityId: string,
   plane: Exclude<Plane, "rekey">,
