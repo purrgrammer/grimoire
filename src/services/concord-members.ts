@@ -41,7 +41,7 @@ import {
 } from "@/lib/concord/writers";
 import type { Community } from "@/lib/concord/types";
 import { dissolvedAt } from "@/services/concord-dissolution";
-import { rowJudgesOf } from "@/services/concord-writer-judge";
+import { presenceJudgesOf } from "@/services/concord-writer-judge";
 import { observedAuthors, queryPlane } from "@/services/concord-rumor-store";
 
 export interface Roster {
@@ -159,7 +159,7 @@ export async function readStoredRoster(
   // (CORD-03 §1 "Held posts"), at the read address as at a writer one.
   const observed = await observedAuthors(
     community.idHex,
-    rowJudgesOf(community, folded, opened),
+    presenceJudgesOf(community, folded, opened),
   );
 
   const coalesced = coalesceGuestbook(
