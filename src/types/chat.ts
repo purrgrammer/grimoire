@@ -77,6 +77,13 @@ export interface LiveActivityMetadata {
  * Protocol-specific conversation metadata
  */
 export interface ConversationMetadata {
+  /**
+   * Concord Nicknames (CORD-04 §10): member pubkey → the name this community
+   * shows for them. Untrusted relay content, already cut to the spec's 32
+   * scalar values with control characters refused. Rendered only through
+   * `NicknameProvider`, so it can never leak into another window.
+   */
+  nicknames?: Record<string, string>;
   // NIP-28 channel
   channelEvent?: NostrEvent; // kind 40 creation event
 

@@ -87,6 +87,7 @@ import {
 import { Permissions } from "@/lib/concord/roles";
 import {
   channelPermissionsOf,
+  nicknamesOf,
   timeoutRunsAt,
   timeoutsOf,
   type MemberTimeout,
@@ -267,6 +268,13 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     const roster = await readStoredRoster(community, folded);
     void syncRoster(community, folded).catch(() => undefined);
 
+    const guestbook = await queryPlane(community.idHex, "guestbook");
+    const nicknames = nicknamesOf(
+      folded,
+      guestbook,
+      folded.rolesV2 ? timeoutsOf(folded, guestbook) : undefined,
+    );
+
     const participants: Participant[] = rosterParticipants(roster, folded, {
       idHex: channel.idHex,
       isPrivate: channel.isPrivate,
@@ -306,6 +314,11 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         // channel in the store, in a filter and in a bug report, so it is worth
         // being able to copy.
         channelId: channel.idHex,
+        // CORD-04 §10, as of this open: shown only inside this community's
+        // own views (`NicknameProvider` in ChatViewer), never elsewhere.
+        ...(nicknames.size > 0
+          ? { nicknames: Object.fromEntries(nicknames) }
+          : {}),
       },
       // A SNAPSHOT, taken as the channel opens — `Conversation` is resolved
       // once and does not re-resolve when a message lands. Live badges come

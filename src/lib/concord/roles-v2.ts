@@ -50,6 +50,7 @@ import {
 import type { ParsedEdition } from "@/lib/concord/edition";
 import type { OpenedEvent } from "@/lib/concord/stream";
 import {
+  KIND_NICKNAME,
   KIND_TIMEOUT,
   VSK_CHANNEL,
   VSK_GRANT,
@@ -109,6 +110,7 @@ let engine:
       | "foldControl"
       | "communityChannelPermissions"
       | "vacVerifier"
+      | "refoundAuthority"
       | "hasMalformedMs"
     >
   | undefined;
@@ -199,6 +201,101 @@ export function timeoutsOf(
       from,
       until: Math.min(Number(significant), from + MAX_TIMEOUT_SECS),
     });
+  }
+  return out;
+}
+
+const MANAGE_NICKNAMES = 1n << 28n;
+const CHANGE_NICKNAME = 1n << 29n;
+/** CORD-04 §10: a reader cuts a Nickname past 32 Unicode scalar values. */
+const NICKNAME_MAX = 32;
+
+/**
+ * The Nicknames standing in this Guestbook (CORD-04 §10): target → name.
+ *
+ * Reader rules, all from the spec:
+ * - exactly one `p`, a public key; a control character (`Cc`) drops it, a
+ *   name past 32 scalar values is cut to its first 32; `""` clears;
+ * - one dated past the one-hour horizon is dropped, a banned signer's names
+ *   nobody, and per target the newest by `ms` (lower rumor id on a tie)
+ *   among PERMITTED signers decides;
+ * - own: `CHANGE_NICKNAME` (`@everyone`'s included) on the bit alone, any
+ *   member on a legacy Roster; another's: `MANAGE_NICKNAMES`, strict
+ *   outrank and a `vac` citation, and nobody names the owner but the owner;
+ * - while a Timeout of theirs runs, a member's OWN Nicknames name nobody.
+ *
+ * On Roles v2 the authority checks are the library's own (`refoundAuthority`,
+ * `vacVerifier`), the rest ports the Nickname half of its
+ * `foldGuestbookPolicy` (not exported from `/helpers`). The library's fold
+ * does not apply the Timeout rule; this does.
+ */
+export function nicknamesOf(
+  folded: FoldedControl,
+  guestbook: OpenedEvent[],
+  timeouts: ReadonlyMap<string, MemberTimeout> = new Map(),
+  nowMs: number = Date.now(),
+): Map<string, string> {
+  const out = new Map<string, string>();
+  const candidates = guestbook.filter((e) => e.kind === KIND_NICKNAME);
+  if (candidates.length === 0) return out;
+  const owner = folded.ownerHex;
+  const state = folded.rolesV2 ? states.get(folded) : undefined;
+  // A v2 fold rehydrated without its state can't judge anyone's bits.
+  if (folded.rolesV2 && (!state || !engine)) return out;
+  let mayNameSelf: (member: string) => boolean = () => true;
+  let mayNameOther: (
+    signer: string,
+    vac: [string, string, string] | undefined,
+    target: string,
+  ) => boolean = () => false;
+  if (state && engine) {
+    try {
+      mayNameSelf = engine.refoundAuthority(state, CHANGE_NICKNAME);
+      mayNameOther = engine.vacVerifier(state, MANAGE_NICKNAMES);
+    } catch {
+      return out;
+    }
+  }
+  const nowSecs = Math.floor(nowMs / 1000);
+  const newest = new Map<string, DecodedEvent>();
+  for (const o of candidates) {
+    if (/\p{Cc}/u.test(o.content)) continue;
+    if (folded.banned.has(o.author)) continue;
+    const event = openedToDecoded(o, KIND_SEAL_ENCRYPTED);
+    const { rumor } = event;
+    if (engine?.hasMalformedMs(rumor) || event.ms > nowMs + HORIZON_MS) {
+      continue;
+    }
+    const member = singleTag(rumor, "p")?.toLowerCase();
+    if (!member || !/^[0-9a-f]{64}$/.test(member)) continue;
+    const prior = newest.get(member);
+    if (
+      prior &&
+      !(
+        event.ms > prior.ms ||
+        (event.ms === prior.ms && rumor.id < prior.rumor.id)
+      )
+    ) {
+      continue;
+    }
+    if (member === event.author) {
+      if (!mayNameSelf(member)) continue;
+      if (member !== owner && timeoutRunsAt(timeouts.get(member), nowSecs)) {
+        continue;
+      }
+    } else if (
+      member === owner ||
+      !mayNameOther(event.author, citationOf(rumor), member)
+    ) {
+      continue;
+    }
+    newest.set(member, event);
+  }
+  for (const [member, event] of newest) {
+    const name = [...event.rumor.content].slice(0, NICKNAME_MAX).join("");
+    // `""` clears; a name of nothing but spaces would render as a blank
+    // where a name belongs, so it reads as cleared too.
+    if (name.trim() !== "") out.set(member, name);
   }
   return out;
 }

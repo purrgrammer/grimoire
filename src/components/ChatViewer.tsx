@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
 } from "react";
 import { use$ } from "applesauce-react/hooks";
+import { NicknameProvider } from "@/components/nostr/NicknameProvider";
 import {
   BehaviorSubject,
   combineLatest,
@@ -2239,547 +2240,563 @@ export function ChatViewer({
     !!threadView && layoutThreadPane(windowWidth, threadWidth).collapsed;
 
   return (
-    <div ref={windowBox} className="flex h-full min-w-0">
-      {/* The conversation. `min-w-0` so the pane beside it takes its width from
+    // Concord Nicknames (CORD-04 §10) show only inside the community's own
+    // view: every name below, the member list and mentions included, reads
+    // them from here, and no other window has a provider.
+    <NicknameProvider
+      nicknames={
+        conversation.protocol === "concord"
+          ? conversation.metadata?.nicknames
+          : undefined
+      }
+    >
+      <div ref={windowBox} className="flex h-full min-w-0">
+        {/* The conversation. `min-w-0` so the pane beside it takes its width from
           its own style rather than from whatever the longest message is.
           Hidden, not unmounted, when the thread has taken over a too-narrow
           window — back returns to it exactly as it was left, draft and scroll
           position included. */}
-      <div
-        className={cn(
-          "flex h-full min-w-0 flex-1 flex-col",
-          threadCollapsed && "hidden",
-        )}
-      >
-        {/* Header with conversation info and controls */}
-        {/* `h-8` to sit level with the sidebar's search heading beside it. The
+        <div
+          className={cn(
+            "flex h-full min-w-0 flex-1 flex-col",
+            threadCollapsed && "hidden",
+          )}
+        >
+          {/* Header with conversation info and controls */}
+          {/* `h-8` to sit level with the sidebar's search heading beside it. The
           old `py-0.5` made the height depend on whichever control inside was
           tallest, so the two headers lined up only by coincidence — and stopped
           doing so as soon as the search box was empty and this header, rather
           than the results heading, was the thing next to it. */}
-        <div className="flex h-8 w-full items-center border-b pl-2 pr-0">
-          <div className="flex w-full items-center justify-between gap-3">
-            <div className="flex flex-1 min-w-0 items-center gap-2">
-              {headerPrefix}
-              <TooltipProvider>
-                <Tooltip open={tooltipOpen} onOpenChange={setTooltipOpen}>
-                  <TooltipTrigger asChild>
-                    <button
-                      className="text-sm font-semibold truncate cursor-help text-left"
-                      onClick={() => setTooltipOpen(!tooltipOpen)}
+          <div className="flex h-8 w-full items-center border-b pl-2 pr-0">
+            <div className="flex w-full items-center justify-between gap-3">
+              <div className="flex flex-1 min-w-0 items-center gap-2">
+                {headerPrefix}
+                <TooltipProvider>
+                  <Tooltip open={tooltipOpen} onOpenChange={setTooltipOpen}>
+                    <TooltipTrigger asChild>
+                      <button
+                        className="text-sm font-semibold truncate cursor-help text-left"
+                        onClick={() => setTooltipOpen(!tooltipOpen)}
+                      >
+                        {customTitle || (
+                          <ConversationTitle conversation={conversation} />
+                        )}
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent
+                      side="bottom"
+                      align="start"
+                      className="max-w-md p-3"
                     >
-                      {customTitle || (
-                        <ConversationTitle conversation={conversation} />
-                      )}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent
-                    side="bottom"
-                    align="start"
-                    className="max-w-md p-3"
-                  >
-                    <div className="flex flex-col gap-2">
-                      {/* Icon + Name */}
-                      <div className="flex items-center gap-2">
-                        {conversation.metadata?.icon && (
-                          <img
-                            src={conversation.metadata.icon}
-                            alt=""
-                            className="size-6 rounded object-cover flex-shrink-0"
-                            onError={(e) => {
-                              // Hide image if it fails to load
-                              e.currentTarget.style.display = "none";
-                            }}
-                          />
+                      <div className="flex flex-col gap-2">
+                        {/* Icon + Name */}
+                        <div className="flex items-center gap-2">
+                          {conversation.metadata?.icon && (
+                            <img
+                              src={conversation.metadata.icon}
+                              alt=""
+                              className="size-6 rounded object-cover flex-shrink-0"
+                              onError={(e) => {
+                                // Hide image if it fails to load
+                                e.currentTarget.style.display = "none";
+                              }}
+                            />
+                          )}
+                          <span className="font-semibold min-w-0">
+                            <ConversationTitle
+                              conversation={conversation}
+                              className="whitespace-normal"
+                            />
+                          </span>
+                        </div>
+                        {/* Description */}
+                        {conversation.metadata?.description && (
+                          <p className="text-xs opacity-90">
+                            {conversation.metadata.description}
+                          </p>
                         )}
-                        <span className="font-semibold min-w-0">
-                          <ConversationTitle
-                            conversation={conversation}
-                            className="whitespace-normal"
-                          />
-                        </span>
-                      </div>
-                      {/* Description */}
-                      {conversation.metadata?.description && (
-                        <p className="text-xs opacity-90">
-                          {conversation.metadata.description}
-                        </p>
-                      )}
-                      {/* Protocol Type - Clickable */}
-                      <div className="flex items-center gap-1.5 text-xs">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleNipClick();
-                          }}
-                          className="rounded bg-tooltip-foreground/20 px-1.5 py-0.5 font-mono hover:bg-tooltip-foreground/30 transition-colors cursor-pointer"
-                        >
-                          {conversation.protocol.toUpperCase()}
-                        </button>
-                        <span className="opacity-60">•</span>
-                        {conversation.protocol === "nip-10" ? (
-                          <span className="flex items-center gap-1 opacity-80">
-                            <FileText className="size-3" />
-                            Thread
-                          </span>
-                        ) : conversation.protocol === "nip-22" ? (
-                          <span className="flex items-center gap-1 opacity-80">
-                            <MessageSquare className="size-3" />
-                            Comments
-                          </span>
-                        ) : (
-                          <span className="capitalize opacity-80">
-                            {conversation.type}
-                          </span>
-                        )}
-                      </div>
-                      {/* Live Activity Status */}
-                      {liveActivity?.status && (
+                        {/* Protocol Type - Clickable */}
                         <div className="flex items-center gap-1.5 text-xs">
-                          <span className="opacity-80">Status:</span>
-                          <StatusBadge status={liveActivity.status} size="xs" />
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleNipClick();
+                            }}
+                            className="rounded bg-tooltip-foreground/20 px-1.5 py-0.5 font-mono hover:bg-tooltip-foreground/30 transition-colors cursor-pointer"
+                          >
+                            {conversation.protocol.toUpperCase()}
+                          </button>
+                          <span className="opacity-60">•</span>
+                          {conversation.protocol === "nip-10" ? (
+                            <span className="flex items-center gap-1 opacity-80">
+                              <FileText className="size-3" />
+                              Thread
+                            </span>
+                          ) : conversation.protocol === "nip-22" ? (
+                            <span className="flex items-center gap-1 opacity-80">
+                              <MessageSquare className="size-3" />
+                              Comments
+                            </span>
+                          ) : (
+                            <span className="capitalize opacity-80">
+                              {conversation.type}
+                            </span>
+                          )}
                         </div>
-                      )}
-                      {/* Host Info */}
-                      {liveActivity?.hostPubkey && (
-                        <div className="flex items-center gap-1.5 text-xs opacity-80">
-                          <span>Host:</span>
-                          <UserName
-                            pubkey={liveActivity.hostPubkey}
-                            className="text-xs"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-              {/* Says the counterpart is automation, from their kind 0. A DM
+                        {/* Live Activity Status */}
+                        {liveActivity?.status && (
+                          <div className="flex items-center gap-1.5 text-xs">
+                            <span className="opacity-80">Status:</span>
+                            <StatusBadge
+                              status={liveActivity.status}
+                              size="xs"
+                            />
+                          </div>
+                        )}
+                        {/* Host Info */}
+                        {liveActivity?.hostPubkey && (
+                          <div className="flex items-center gap-1.5 text-xs opacity-80">
+                            <span>Host:</span>
+                            <UserName
+                              pubkey={liveActivity.hostPubkey}
+                              className="text-xs"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+                {/* Says the counterpart is automation, from their kind 0. A DM
                 heading is where someone decides how much to trust an answer. */}
-              <BotMarker pubkey={dmPeer} className="w-4 h-4" />
-              <GroupFlagLabels flags={groupFlagSet} />
-              {/* Copy Chat ID button */}
-              {getChatIdentifier(conversation) && (
-                <button
-                  onClick={() => {
-                    const chatId = getChatIdentifier(conversation);
-                    if (chatId) copyChatId(chatId);
-                  }}
-                  className="text-muted-foreground hover:text-foreground transition-colors flex-shrink-0"
-                  aria-label="Copy chat ID"
-                >
-                  {chatIdCopied ? (
-                    <CopyCheck className="size-3.5" />
-                  ) : (
-                    <Copy className="size-3.5" />
-                  )}
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-2 text-xs text-muted-foreground p-1">
-              {/* Jump-to-date is hidden from the header: it earned a permanent
+                <BotMarker pubkey={dmPeer} className="w-4 h-4" />
+                <GroupFlagLabels flags={groupFlagSet} />
+                {/* Copy Chat ID button */}
+                {getChatIdentifier(conversation) && (
+                  <button
+                    onClick={() => {
+                      const chatId = getChatIdentifier(conversation);
+                      if (chatId) copyChatId(chatId);
+                    }}
+                    className="text-muted-foreground hover:text-foreground transition-colors flex-shrink-0"
+                    aria-label="Copy chat ID"
+                  >
+                    {chatIdCopied ? (
+                      <CopyCheck className="size-3.5" />
+                    ) : (
+                      <Copy className="size-3.5" />
+                    )}
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2 text-xs text-muted-foreground p-1">
+                {/* Jump-to-date is hidden from the header: it earned a permanent
                 slot next to members and relays without being reached for at
                 that rate. `jump({kind:"date"})` and the whole paging walk stay,
                 so a date entry point costs one element wherever it belongs. */}
-              {headerExtra}
-              {protocol === "nip-29" && (
-                <PinsHeaderButton
-                  count={nip29Pins.pins.length}
-                  unavailable={false}
-                  open={showGroupPins}
-                  onToggle={() => setShowGroupPins((v) => !v)}
+                {headerExtra}
+                {protocol === "nip-29" && (
+                  <PinsHeaderButton
+                    count={nip29Pins.pins.length}
+                    unavailable={false}
+                    open={showGroupPins}
+                    onToggle={() => setShowGroupPins((v) => !v)}
+                  />
+                )}
+                {canModerate && (
+                  <button
+                    type="button"
+                    onClick={() => setShowGroupSettings(true)}
+                    aria-label="Edit group"
+                    title="Edit group"
+                    className="flex items-center px-1 text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <Settings2 className="size-3" />
+                  </button>
+                )}
+                <MembersDropdown
+                  participants={derivedParticipants}
+                  moderation={memberModeration}
                 />
-              )}
-              {canModerate && (
+                <RelaysDropdown conversation={conversation} />
+                {canModerate && (
+                  <GroupSettingsDialog
+                    open={showGroupSettings}
+                    onOpenChange={setShowGroupSettings}
+                    initial={{
+                      name: conversation.title,
+                      about: conversation.metadata?.description ?? "",
+                      picture: conversation.metadata?.icon ?? "",
+                    }}
+                    onSave={handleSaveGroupSettings}
+                  />
+                )}
                 <button
-                  type="button"
-                  onClick={() => setShowGroupSettings(true)}
-                  aria-label="Edit group"
-                  title="Edit group"
-                  className="flex items-center px-1 text-muted-foreground hover:text-foreground transition-colors"
+                  onClick={handleNipClick}
+                  className="rounded bg-muted px-1.5 py-0.5 font-mono hover:bg-muted/80 transition-colors cursor-pointer"
                 >
-                  <Settings2 className="size-3" />
+                  {conversation.protocol.toUpperCase()}
                 </button>
-              )}
-              <MembersDropdown
-                participants={derivedParticipants}
-                moderation={memberModeration}
-              />
-              <RelaysDropdown conversation={conversation} />
-              {canModerate && (
-                <GroupSettingsDialog
-                  open={showGroupSettings}
-                  onOpenChange={setShowGroupSettings}
-                  initial={{
-                    name: conversation.title,
-                    about: conversation.metadata?.description ?? "",
-                    picture: conversation.metadata?.icon ?? "",
-                  }}
-                  onSave={handleSaveGroupSettings}
-                />
-              )}
-              <button
-                onClick={handleNipClick}
-                className="rounded bg-muted px-1.5 py-0.5 font-mono hover:bg-muted/80 transition-colors cursor-pointer"
-              >
-                {conversation.protocol.toUpperCase()}
-              </button>
+              </div>
             </div>
           </div>
-        </div>
 
-        {protocol === "nip-29" && showGroupPins ? (
-          <ConcordPinsList
-            pins={nip29Pins.pins}
-            onOpen={(id) => {
-              handleScrollToMessage(id);
-              setShowGroupPins(false);
-            }}
-          />
-        ) : (
-          belowHeader
-        )}
+          {protocol === "nip-29" && showGroupPins ? (
+            <ConcordPinsList
+              pins={nip29Pins.pins}
+              onOpen={(id) => {
+                handleScrollToMessage(id);
+                setShowGroupPins(false);
+              }}
+            />
+          ) : (
+            belowHeader
+          )}
 
-        <RelayLoadNotice state={relayLoad} />
-        {protocol === "nip-29" && (
-          <GroupRelocationNotice
-            conversation={conversation}
-            adapter={adapter}
-          />
-        )}
+          <RelayLoadNotice state={relayLoad} />
+          {protocol === "nip-29" && (
+            <GroupRelocationNotice
+              conversation={conversation}
+              adapter={adapter}
+            />
+          )}
 
-        {/* Message timeline with virtualization */}
-        <div
-          ref={timelineBox}
-          className="flex-1 overflow-hidden"
-          onKeyDown={handleFeedKeyDown}
-        >
-          {/* Not mounted until the pane can be measured in a painting document —
+          {/* Message timeline with virtualization */}
+          <div
+            ref={timelineBox}
+            className="flex-1 overflow-hidden"
+            onKeyDown={handleFeedKeyDown}
+          >
+            {/* Not mounted until the pane can be measured in a painting document —
             `use-painted-container.ts` for what mounting early does to a list
             that opens itself at the newest message, and `timeline-state.ts` for
             why waiting behind that gate is not the same as having nothing. */}
-          {timeline === "list" ? (
-            <Virtuoso
-              ref={virtuosoRef}
-              data={messagesWithMarkers}
-              firstItemIndex={anchor.firstItemIndex}
-              initialTopMostItemIndex={{ index: "LAST", align: "end" }}
-              followOutput="smooth"
-              alignToBottom
-              components={{
-                Header: () => {
-                  // NIP-22 external root header (hashtag, URL, country, etc.)
-                  if (
-                    protocol === "nip-22" &&
-                    conversation.metadata?.commentRootType === "external" &&
-                    conversation.metadata?.commentRootExternal
-                  ) {
+            {timeline === "list" ? (
+              <Virtuoso
+                ref={virtuosoRef}
+                data={messagesWithMarkers}
+                firstItemIndex={anchor.firstItemIndex}
+                initialTopMostItemIndex={{ index: "LAST", align: "end" }}
+                followOutput="smooth"
+                alignToBottom
+                components={{
+                  Header: () => {
+                    // NIP-22 external root header (hashtag, URL, country, etc.)
+                    if (
+                      protocol === "nip-22" &&
+                      conversation.metadata?.commentRootType === "external" &&
+                      conversation.metadata?.commentRootExternal
+                    ) {
+                      return (
+                        <ExternalRootHeader
+                          external={conversation.metadata.commentRootExternal}
+                          kValue={
+                            conversation.metadata.commentRootKind || "web"
+                          }
+                        />
+                      );
+                    }
+
+                    // "Load older" for protocols that support it.
+                    //
+                    // Hidden until the timeline is at least a full page deep. A
+                    // channel holding fewer messages than one page has nothing
+                    // older by construction, so offering to fetch it is an empty
+                    // promise the reader can only discover by clicking — and on a
+                    // quiet channel that button was the ONLY thing in the pane.
+                    if (
+                      hasMore &&
+                      messages !== undefined &&
+                      messages.length >= OLDER_PAGE_SIZE &&
+                      conversationResult.status === "success" &&
+                      protocol !== "nip-10" &&
+                      protocol !== "nip-22"
+                    ) {
+                      return (
+                        <div className="flex justify-center py-2">
+                          <Button
+                            onClick={handleLoadOlder}
+                            disabled={isLoadingOlder}
+                            variant="ghost"
+                            size="sm"
+                          >
+                            {isLoadingOlder ? (
+                              <>
+                                <Loader2 className="size-3 animate-spin" />
+                                <span className="text-xs">Loading...</span>
+                              </>
+                            ) : (
+                              "Load older messages"
+                            )}
+                          </Button>
+                        </div>
+                      );
+                    }
+
+                    return null;
+                  },
+                  Footer: () => <div className="h-1" />,
+                }}
+                itemContent={(_index, item) => {
+                  if (item.type === "day-marker") {
                     return (
-                      <ExternalRootHeader
-                        external={conversation.metadata.commentRootExternal}
-                        kValue={conversation.metadata.commentRootKind || "web"}
+                      <div
+                        className="flex justify-center py-2"
+                        key={`marker-${item.timestamp}`}
+                      >
+                        <Label className="text-[10px] text-muted-foreground">
+                          {item.data}
+                        </Label>
+                      </div>
+                    );
+                  }
+
+                  if (item.type === "unread-divider") {
+                    return (
+                      <div
+                        className="flex items-center gap-2 px-3 py-1"
+                        key="unread-divider"
+                      >
+                        <div className="h-px flex-1 bg-destructive/60" />
+                        <span className="rounded-sm bg-destructive/15 px-1 text-[10px] font-semibold uppercase tracking-wide text-destructive">
+                          New
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  if (item.type === "grouped-system") {
+                    return (
+                      <GroupedSystemMessageItem
+                        key={item.data.messageIds.join("-")}
+                        grouped={item.data}
                       />
                     );
                   }
 
-                  // "Load older" for protocols that support it.
-                  //
-                  // Hidden until the timeline is at least a full page deep. A
-                  // channel holding fewer messages than one page has nothing
-                  // older by construction, so offering to fetch it is an empty
-                  // promise the reader can only discover by clicking — and on a
-                  // quiet channel that button was the ONLY thing in the pane.
-                  if (
-                    hasMore &&
-                    messages !== undefined &&
-                    messages.length >= OLDER_PAGE_SIZE &&
-                    conversationResult.status === "success" &&
-                    protocol !== "nip-10" &&
-                    protocol !== "nip-22"
-                  ) {
+                  // For NIP-10 threads, check if this is the root message
+                  const isRootMessage =
+                    protocol === "nip-10" &&
+                    conversation.metadata?.rootEventId === item.data.id;
+
+                  // NIP-22 root: render with feed KindRenderer (no border)
+                  const isNip22Root =
+                    protocol === "nip-22" &&
+                    item.data.id === conversation.metadata?.commentRootEventId;
+                  if (isNip22Root && item.data.event) {
                     return (
-                      <div className="flex justify-center py-2">
-                        <Button
-                          onClick={handleLoadOlder}
-                          disabled={isLoadingOlder}
-                          variant="ghost"
-                          size="sm"
-                        >
-                          {isLoadingOlder ? (
-                            <>
-                              <Loader2 className="size-3 animate-spin" />
-                              <span className="text-xs">Loading...</span>
-                            </>
-                          ) : (
-                            "Load older messages"
-                          )}
-                        </Button>
+                      <div
+                        key={item.data.id}
+                        {...selectedItemProps(
+                          messageKeys.isSelected(item.data.id),
+                        )}
+                      >
+                        <div className="[&>*]:border-b-0">
+                          <KindRenderer event={item.data.event} />
+                        </div>
+                        <div className="px-3 pb-2">
+                          <MessageReactions
+                            messageId={item.data.id}
+                            relays={conversationRelays}
+                            adapter={adapter}
+                            conversation={conversation}
+                            reactions={item.data.metadata?.reactions}
+                          />
+                        </div>
                       </div>
                     );
                   }
 
-                  return null;
-                },
-                Footer: () => <div className="h-1" />,
-              }}
-              itemContent={(_index, item) => {
-                if (item.type === "day-marker") {
                   return (
-                    <div
-                      className="flex justify-center py-2"
-                      key={`marker-${item.timestamp}`}
-                    >
-                      <Label className="text-[10px] text-muted-foreground">
-                        {item.data}
-                      </Label>
-                    </div>
-                  );
-                }
-
-                if (item.type === "unread-divider") {
-                  return (
-                    <div
-                      className="flex items-center gap-2 px-3 py-1"
-                      key="unread-divider"
-                    >
-                      <div className="h-px flex-1 bg-destructive/60" />
-                      <span className="rounded-sm bg-destructive/15 px-1 text-[10px] font-semibold uppercase tracking-wide text-destructive">
-                        New
-                      </span>
-                    </div>
-                  );
-                }
-
-                if (item.type === "grouped-system") {
-                  return (
-                    <GroupedSystemMessageItem
-                      key={item.data.messageIds.join("-")}
-                      grouped={item.data}
+                    <SelectableMessageItem
+                      key={item.data.id}
+                      selected={messageKeys.isSelected(item.data.id)}
+                      message={item.data}
+                      adapter={adapter}
+                      conversation={conversation}
+                      onReply={handleReply}
+                      canReply={canSign}
+                      onScrollToMessage={handleScrollToMessage}
+                      isRootMessage={isRootMessage}
+                      activePubkey={pubkey}
+                      isFlashing={flashId === item.data.id}
+                      isPinned={
+                        protocol === "nip-29"
+                          ? nip29PinnedIds.has(item.data.id)
+                          : undefined
+                      }
+                      canManagePins={canManageGroupPins}
+                      onTogglePin={
+                        canManageGroupPins ? handleTogglePin : undefined
+                      }
+                      onRemoveFromGroup={
+                        canModerate ? handleRemoveMessage : undefined
+                      }
+                      thread={folded.threads.get(item.data.id)}
+                      threadUnread={threadUnread?.get(item.data.id)}
+                      onOpenThread={showThread}
+                      onCloseThread={closeThread}
+                      threadActive={threadRootId === item.data.id}
                     />
                   );
-                }
+                }}
+                style={{ height: "100%" }}
+              />
+            ) : timeline === "waiting" ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
+                <Loader2 className="size-5 animate-spin" />
+                <span className="text-xs">Loading messages...</span>
+              </div>
+            ) : (
+              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                {cannotRead
+                  ? "Only members can read this group."
+                  : timeline === "incomplete"
+                    ? "Message history is incomplete."
+                    : "No messages yet. Start the conversation!"}
+              </div>
+            )}
+          </div>
 
-                // For NIP-10 threads, check if this is the root message
-                const isRootMessage =
-                  protocol === "nip-10" &&
-                  conversation.metadata?.rootEventId === item.data.id;
-
-                // NIP-22 root: render with feed KindRenderer (no border)
-                const isNip22Root =
-                  protocol === "nip-22" &&
-                  item.data.id === conversation.metadata?.commentRootEventId;
-                if (isNip22Root && item.data.event) {
-                  return (
-                    <div
-                      key={item.data.id}
-                      {...selectedItemProps(
-                        messageKeys.isSelected(item.data.id),
-                      )}
-                    >
-                      <div className="[&>*]:border-b-0">
-                        <KindRenderer event={item.data.event} />
-                      </div>
-                      <div className="px-3 pb-2">
-                        <MessageReactions
-                          messageId={item.data.id}
-                          relays={conversationRelays}
-                          adapter={adapter}
-                          conversation={conversation}
-                          reactions={item.data.metadata?.reactions}
-                        />
-                      </div>
-                    </div>
-                  );
-                }
-
-                return (
-                  <SelectableMessageItem
-                    key={item.data.id}
-                    selected={messageKeys.isSelected(item.data.id)}
-                    message={item.data}
-                    adapter={adapter}
-                    conversation={conversation}
-                    onReply={handleReply}
-                    canReply={canSign}
-                    onScrollToMessage={handleScrollToMessage}
-                    isRootMessage={isRootMessage}
-                    activePubkey={pubkey}
-                    isFlashing={flashId === item.data.id}
-                    isPinned={
-                      protocol === "nip-29"
-                        ? nip29PinnedIds.has(item.data.id)
-                        : undefined
-                    }
-                    canManagePins={canManageGroupPins}
-                    onTogglePin={
-                      canManageGroupPins ? handleTogglePin : undefined
-                    }
-                    onRemoveFromGroup={
-                      canModerate ? handleRemoveMessage : undefined
-                    }
-                    thread={folded.threads.get(item.data.id)}
-                    threadUnread={threadUnread?.get(item.data.id)}
-                    onOpenThread={showThread}
-                    onCloseThread={closeThread}
-                    threadActive={threadRootId === item.data.id}
-                  />
-                );
-              }}
-              style={{ height: "100%" }}
-            />
-          ) : timeline === "waiting" ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
-              <Loader2 className="size-5 animate-spin" />
-              <span className="text-xs">Loading messages...</span>
-            </div>
-          ) : (
-            <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-              {cannotRead
-                ? "Only members can read this group."
-                : timeline === "incomplete"
-                  ? "Message history is incomplete."
-                  : "No messages yet. Start the conversation!"}
-            </div>
-          )}
-        </div>
-
-        {/* Message composer - only show if user can sign, and only where the room
+          {/* Message composer - only show if user can sign, and only where the room
           takes messages at all. An AV-only NIP-29 space says so in its
           `supported_kinds`, and a box whose every send the relay rejects is
           worse than no box. */}
-        {acceptsMessages === false ? (
-          <div className="border-t px-2 py-1 text-center text-sm text-muted-foreground">
-            This space carries live audio and video, not messages.
-          </div>
-        ) : cannotWrite ? (
-          // A `restricted` group takes messages from members only: the relay
-          // would refuse every send, so say why and offer the way in instead.
-          <div className="flex flex-wrap items-center justify-center gap-x-2 border-t px-2 py-1 text-center text-sm text-muted-foreground">
-            <span>Only members can write here.</span>
-            {groupFlagSet?.closed && !conversation.metadata?.inviteCode ? (
-              <span>The group is closed: joining needs an invite.</span>
-            ) : joinRequested === conversation.id ? (
-              <span>Join request sent.</span>
-            ) : canSign ? (
+          {acceptsMessages === false ? (
+            <div className="border-t px-2 py-1 text-center text-sm text-muted-foreground">
+              This space carries live audio and video, not messages.
+            </div>
+          ) : cannotWrite ? (
+            // A `restricted` group takes messages from members only: the relay
+            // would refuse every send, so say why and offer the way in instead.
+            <div className="flex flex-wrap items-center justify-center gap-x-2 border-t px-2 py-1 text-center text-sm text-muted-foreground">
+              <span>Only members can write here.</span>
+              {groupFlagSet?.closed && !conversation.metadata?.inviteCode ? (
+                <span>The group is closed: joining needs an invite.</span>
+              ) : joinRequested === conversation.id ? (
+                <span>Join request sent.</span>
+              ) : canSign ? (
+                <button
+                  type="button"
+                  onClick={() => void requestJoin()}
+                  className="text-primary hover:underline"
+                >
+                  {conversation.metadata?.inviteCode
+                    ? "Join with invite"
+                    : "Request to join"}
+                </button>
+              ) : null}
+            </div>
+          ) : canSign ? (
+            <ChatComposer
+              adapter={adapter}
+              conversation={conversation}
+              protocol={protocol}
+              placeholder="Type a message..."
+              draftKey={draftKeyFor}
+              replyTo={replyTo}
+              onReplyToChange={setReplyTo}
+              onSend={handleSend}
+              isSending={isSending}
+              attachmentEncryption={attachmentEncryption}
+              searchProfiles={searchMentions}
+              searchEmojis={searchEmojis}
+              searchCommands={searchCommands}
+              onCommandExecute={handleCommandExecute}
+              handleRef={channelComposer}
+            />
+          ) : (
+            <div className="border-t px-2 py-1 text-center text-sm text-muted-foreground">
               <button
-                type="button"
-                onClick={() => void requestJoin()}
-                className="text-primary hover:underline"
+                onClick={() => setShowLogin(true)}
+                className="hover:text-foreground transition-colors underline"
               >
-                {conversation.metadata?.inviteCode
-                  ? "Join with invite"
-                  : "Request to join"}
-              </button>
-            ) : null}
-          </div>
-        ) : canSign ? (
-          <ChatComposer
-            adapter={adapter}
-            conversation={conversation}
-            protocol={protocol}
-            placeholder="Type a message..."
-            draftKey={draftKeyFor}
-            replyTo={replyTo}
-            onReplyToChange={setReplyTo}
-            onSend={handleSend}
-            isSending={isSending}
-            attachmentEncryption={attachmentEncryption}
-            searchProfiles={searchMentions}
-            searchEmojis={searchEmojis}
-            searchCommands={searchCommands}
-            onCommandExecute={handleCommandExecute}
-            handleRef={channelComposer}
-          />
-        ) : (
-          <div className="border-t px-2 py-1 text-center text-sm text-muted-foreground">
-            <button
-              onClick={() => setShowLogin(true)}
-              className="hover:text-foreground transition-colors underline"
-            >
-              Sign in
-            </button>{" "}
-            to post
-          </div>
-        )}
+                Sign in
+              </button>{" "}
+              to post
+            </div>
+          )}
 
-        {/* Login dialog */}
-        <LoginDialog open={showLogin} onOpenChange={setShowLogin} />
-        {messageKeys.overlay}
-      </div>
+          {/* Login dialog */}
+          <LoginDialog open={showLogin} onOpenChange={setShowLogin} />
+          {messageKeys.overlay}
+        </div>
 
-      {threadView && (
-        <ThreadPane
-          count={threadView.replies.length}
-          onClose={closeThread}
-          windowWidth={windowWidth}
-          width={threadWidth}
-          onWidthChange={setThreadWidth}
-          root={
-            <MessageItem
-              message={threadView.root}
-              adapter={adapter}
-              conversation={conversation}
-              canReply={canSign}
-              onReply={replyInThread}
-              activePubkey={pubkey}
-              hideActivity
-            />
-          }
-          replies={threadView.replies.map((reply) => (
-            <MessageItem
-              key={reply.id}
-              message={reply}
-              adapter={adapter}
-              conversation={conversation}
-              // Answerable, one by one. The fold flattens a thread on READ, so a
-              // reply naming its real parent still lands in this same thread —
-              // the wire keeps who was answered and the pane keeps one level.
-              canReply={canSign}
-              onReply={replyInThread}
-              activePubkey={pubkey}
-              isFlashing={flashId === reply.id}
-              inThreadRootId={threadView.root.id}
-              hideActivity
-            />
-          ))}
-          composer={
-            canSign && acceptsMessages !== false && !cannotWrite ? (
-              <ChatComposer
+        {threadView && (
+          <ThreadPane
+            count={threadView.replies.length}
+            onClose={closeThread}
+            windowWidth={windowWidth}
+            width={threadWidth}
+            onWidthChange={setThreadWidth}
+            root={
+              <MessageItem
+                message={threadView.root}
                 adapter={adapter}
                 conversation={conversation}
-                protocol={protocol}
-                placeholder="Reply in thread..."
-                // Its own draft row, so a half-typed reply and a half-typed
-                // channel message cannot overwrite each other. Nothing parses
-                // this key, and logout deletes on the account prefix, so the
-                // suffix costs nothing (`chat-drafts.ts`).
-                draftKey={
-                  draftKeyFor
-                    ? `${draftKeyFor}#thread:${threadView.root.id}`
-                    : undefined
-                }
-                // The thread itself by default, or whichever message in it the
-                // reader picked. `onReplyToChange` only once they have picked:
-                // its absence is what keeps the banner off the common case,
-                // where the target is the thread the pane is already showing.
-                replyTo={threadReplyTo ?? threadView.root.id}
-                onReplyToChange={
-                  threadReplyTo ? () => replyInThread(undefined) : undefined
-                }
-                onSend={handleSend}
-                isSending={isSending}
-                attachmentEncryption={attachmentEncryption}
-                searchProfiles={searchMentions}
-                searchEmojis={searchEmojis}
-                searchCommands={searchCommands}
-                onCommandExecute={handleCommandExecute}
-                handleRef={threadComposer}
+                canReply={canSign}
+                onReply={replyInThread}
+                activePubkey={pubkey}
+                hideActivity
               />
-            ) : undefined
-          }
-        />
-      )}
-    </div>
+            }
+            replies={threadView.replies.map((reply) => (
+              <MessageItem
+                key={reply.id}
+                message={reply}
+                adapter={adapter}
+                conversation={conversation}
+                // Answerable, one by one. The fold flattens a thread on READ, so a
+                // reply naming its real parent still lands in this same thread —
+                // the wire keeps who was answered and the pane keeps one level.
+                canReply={canSign}
+                onReply={replyInThread}
+                activePubkey={pubkey}
+                isFlashing={flashId === reply.id}
+                inThreadRootId={threadView.root.id}
+                hideActivity
+              />
+            ))}
+            composer={
+              canSign && acceptsMessages !== false && !cannotWrite ? (
+                <ChatComposer
+                  adapter={adapter}
+                  conversation={conversation}
+                  protocol={protocol}
+                  placeholder="Reply in thread..."
+                  // Its own draft row, so a half-typed reply and a half-typed
+                  // channel message cannot overwrite each other. Nothing parses
+                  // this key, and logout deletes on the account prefix, so the
+                  // suffix costs nothing (`chat-drafts.ts`).
+                  draftKey={
+                    draftKeyFor
+                      ? `${draftKeyFor}#thread:${threadView.root.id}`
+                      : undefined
+                  }
+                  // The thread itself by default, or whichever message in it the
+                  // reader picked. `onReplyToChange` only once they have picked:
+                  // its absence is what keeps the banner off the common case,
+                  // where the target is the thread the pane is already showing.
+                  replyTo={threadReplyTo ?? threadView.root.id}
+                  onReplyToChange={
+                    threadReplyTo ? () => replyInThread(undefined) : undefined
+                  }
+                  onSend={handleSend}
+                  isSending={isSending}
+                  attachmentEncryption={attachmentEncryption}
+                  searchProfiles={searchMentions}
+                  searchEmojis={searchEmojis}
+                  searchCommands={searchCommands}
+                  onCommandExecute={handleCommandExecute}
+                  handleRef={threadComposer}
+                />
+              ) : undefined
+            }
+          />
+        )}
+      </div>
+    </NicknameProvider>
   );
 }
 
