@@ -15,7 +15,14 @@ import {
   type ChatModeration,
   type OpenedChat,
 } from "@/lib/concord/chat";
-import { KIND_DELETE, KIND_EDIT, KIND_MESSAGE } from "@/lib/concord/kinds";
+import { CHAT_HOLD_SKEW_SECS } from "@/lib/concord/clock";
+import {
+  KIND_COMMENT,
+  KIND_DELETE,
+  KIND_EDIT,
+  KIND_MESSAGE,
+  KIND_REACTION,
+} from "@/lib/concord/kinds";
 
 const ALICE = "a".repeat(64);
 const MOD = "b".repeat(64);
@@ -182,5 +189,82 @@ describe("foldTimeline — moderator removals", () => {
     });
     const timeline = foldTimeline([msg, edit], moderation([MOD]));
     expect(timeline.messages.map((m) => m.content)).toEqual(["fixed"]);
+  });
+});
+
+describe("foldTimeline — messages dated ahead of the clock (CORD-03 §3)", () => {
+  const NOW = 1_700_000_000;
+  const fold = (events: OpenedChat[], at = NOW) =>
+    foldTimeline(events, undefined, at);
+
+  it("holds a message dated more than a few seconds ahead, and says until when", () => {
+    const shown = opened({ author: ALICE, createdAt: NOW - 10 });
+    const edge = opened({
+      author: ALICE,
+      createdAt: NOW + CHAT_HOLD_SKEW_SECS,
+    });
+    const held = opened({
+      author: ALICE,
+      createdAt: NOW + CHAT_HOLD_SKEW_SECS + 1,
+    });
+    const later = opened({ author: ALICE, createdAt: NOW + 600 });
+    const timeline = fold([later, held, shown, edge]);
+    expect(timeline.messages.map((m) => m.rumorId)).toEqual([
+      shown.rumorId,
+      edge.rumorId,
+    ]);
+    // The NEAREST held message, so the reader can re-fold exactly then.
+    expect(timeline.heldUntil).toBe(held.createdAt);
+  });
+
+  it("holds a threaded reply (kind 1111) the same way", () => {
+    const reply = opened({
+      author: ALICE,
+      kind: KIND_COMMENT,
+      createdAt: NOW + 60,
+    });
+    const timeline = fold([reply]);
+    expect(timeline.messages).toEqual([]);
+    expect(timeline.heldUntil).toBe(NOW + 60);
+  });
+
+  it("shows it once the clock arrives, as a late arrival", () => {
+    const early = opened({ author: ALICE, createdAt: NOW - 10 });
+    const held = opened({ author: ALICE, createdAt: NOW + 60 });
+    const before = fold([early, held]);
+    expect(before.messages.map((m) => m.rumorId)).toEqual([early.rumorId]);
+    const after = fold([early, held], NOW + 60 - CHAT_HOLD_SKEW_SECS);
+    expect(after.messages.map((m) => m.rumorId)).toEqual([
+      early.rumorId,
+      held.rumorId,
+    ]);
+    expect(after.heldUntil).toBeUndefined();
+  });
+
+  it("judges a held message when it shows, not when it arrived", () => {
+    // Banned in the meantime: the fold that finally shows it applies the ban.
+    const held = opened({ author: BANNED, createdAt: NOW + 60 });
+    const timeline = foldTimeline([held], moderation([], [BANNED]), NOW + 60);
+    expect(timeline.messages).toEqual([]);
+    expect(timeline.heldUntil).toBeUndefined();
+  });
+
+  it("does not hold a reaction dated ahead — only messages are held", () => {
+    const msg = opened({ author: ALICE, createdAt: NOW - 10 });
+    const reaction = opened({
+      author: MOD,
+      kind: KIND_REACTION,
+      content: "+",
+      tags: [["e", msg.rumorId]],
+      createdAt: NOW + 600,
+    });
+    const timeline = fold([msg, reaction]);
+    expect(timeline.reactions.get(msg.rumorId)?.size).toBe(1);
+    expect(timeline.heldUntil).toBeUndefined();
+  });
+
+  it("reports nothing held for an ordinary timeline", () => {
+    const timeline = fold([opened({ author: ALICE, createdAt: NOW - 1 })]);
+    expect(timeline.heldUntil).toBeUndefined();
   });
 });

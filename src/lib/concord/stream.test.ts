@@ -29,6 +29,7 @@ import {
   resolveMs,
   rewrapSeal,
   sealRumor,
+  StreamError,
   wrapSeal,
 } from "./stream";
 import { _resetVerifyCacheForTests } from "./verify-cache";
@@ -187,6 +188,32 @@ describe("stream envelope (CORD-01)", () => {
     );
   });
 
+  it("accepts a rumor carrying no id, and recomputes it (CORD-01)", async () => {
+    // "a rumor id, if carried, equals the id recomputed from its fields" — the
+    // id is optional on the wire, and the recomputed hash is the identity
+    // either way.
+    const alice = testSigner();
+    const stream = channelGroupKey(secret, channelId, 0);
+    const rumor = buildRumor({
+      kind: KIND_MESSAGE,
+      content: "no id",
+      tags: [],
+      pubkey: alice.pubkey,
+      ms: Date.now(),
+    });
+    const bare = { ...rumor } as Partial<typeof rumor>;
+    delete bare.id;
+    const seal = await sealRumor(
+      bare as typeof rumor,
+      KIND_SEAL_ENCRYPTED,
+      stream,
+      alice,
+    );
+    const opened = openWrap(wrapSeal(seal, stream), stream);
+    expect(opened.rumorId).toBe(rumor.id);
+    expect(opened.content).toBe("no id");
+  });
+
   it("drops an event with a malformed ms tag rather than interpreting it", async () => {
     const alice = testSigner();
     const stream = channelGroupKey(secret, channelId, 0);
@@ -293,6 +320,65 @@ describe("stream envelope (CORD-01)", () => {
     expect(() =>
       checkChannelBinding(openWrap(wrap, stream), channelIdHex, 0n),
     ).toThrow(/duplicate/);
+  });
+
+  describe("the writer-epoch tag at a read address (CORD-03 §3)", () => {
+    /** A correctly bound rumor carrying the given extra tags, opened. */
+    async function boundWith(extra: string[][]) {
+      const alice = testSigner();
+      const stream = channelGroupKey(secret, channelId, 0);
+      const rumor = buildRumor({
+        kind: KIND_MESSAGE,
+        content: "x",
+        tags: [...channelBindingTags(channelIdHex, 0n), ...extra],
+        pubkey: alice.pubkey,
+        ms: Date.now(),
+      });
+      const wrap = wrapSeal(
+        await sealRumor(rumor, KIND_SEAL_ENCRYPTED, stream, alice),
+        stream,
+      );
+      return openWrap(wrap, stream);
+    }
+
+    const judge = (opened: Awaited<ReturnType<typeof boundWith>>) => () =>
+      checkChannelBinding(opened, channelIdHex, 0n);
+
+    it("drops a rumor carrying wepoch at the read address", async () => {
+      // Grimoire opens wraps at read addresses only, so a well-formed `wepoch`
+      // says the rumor was minted for a writer address it did not arrive on.
+      const opened = await boundWith([["wepoch", "3"]]);
+      expect(judge(opened)).toThrow(/wepoch.*read address/);
+      try {
+        judge(opened)();
+      } catch (e) {
+        expect(e).toBeInstanceOf(StreamError);
+        expect((e as StreamError).code).toBe("writer-epoch");
+      }
+    });
+
+    it("drops one carrying wepoch twice, wherever it arrives", async () => {
+      const opened = await boundWith([
+        ["wepoch", "3"],
+        ["wepoch", "3"],
+      ]);
+      expect(judge(opened)).toThrow(/twice/);
+    });
+
+    it("drops one whose wepoch is not a canonical decimal", async () => {
+      // "+3", "03", "3.0", "" and a missing value are all malformed, not 3.
+      for (const bad of ["+3", "03", "3.0", "", " 3", "0x3"]) {
+        const opened = await boundWith([["wepoch", bad]]);
+        expect(judge(opened), bad).toThrow(/malformed/);
+      }
+      const valueless = await boundWith([["wepoch"]]);
+      expect(judge(valueless)).toThrow(/malformed/);
+    });
+
+    it("leaves a rumor without the tag alone", async () => {
+      const opened = await boundWith([]);
+      expect(judge(opened)).not.toThrow();
+    });
   });
 
   it("ephemeral wraps carry the 21059 kind", async () => {

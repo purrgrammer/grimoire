@@ -13,6 +13,7 @@ import { nip19 } from "nostr-tools";
 
 import { bytesToHex, channelGroupKey, random32 } from "@/lib/concord/derive";
 import type { FoldedControl } from "@/lib/concord/control";
+import { CHAT_HOLD_SKEW_SECS } from "@/lib/concord/clock";
 import { KIND_MESSAGE } from "@/lib/concord/kinds";
 import { channelScope, emitWireScopes } from "@/lib/concord/wire-bus";
 import type { Channel, Community } from "@/lib/concord/types";
@@ -586,16 +587,49 @@ describe("unread state", () => {
     expect(await countFor(a)).toBe(0);
   });
 
-  it("is not pinned or blanked by a message dated in the far future", async () => {
-    // `created_at` is whatever its author wrote and ingest has no clock check.
+  it("never stores a message dated more than an hour ahead (CORD-03 §3)", async () => {
+    // "One dated more than an hour ahead isn't held, and stays on the relays
+    // until its date nears." It used to be stored and merely kept out of the
+    // count; now ingest refuses it, so nothing on this device has to hide it.
     const a = adapter();
     await post([{ at: NOW() - 100 }, { at: NOW() + 7200 }]);
-
-    // The future row is invisible to the count…
+    expect(await db.concordRumors.count()).toBe(1);
     expect(await countFor(a)).toBe(1);
-    // …and cannot be stamped, so it does not mark the channel read for hours.
+    // A stamp cannot reach past the hold window either, so a row that is not
+    // on screen can never mark the channel read.
     await a.markRead(conversation, NOW() + 7200);
-    expect(await a.getLastRead(conversation)).toBeLessThanOrEqual(NOW() + 3600);
+    expect(await a.getLastRead(conversation)).toBeLessThanOrEqual(
+      NOW() + CHAT_HOLD_SKEW_SECS,
+    );
+  });
+
+  it("holds a message dated a little ahead: unseen, uncounted, then shown when its time comes", async () => {
+    // CORD-03 §3: "A reader holds a message dated more than a few seconds past
+    // its own clock until that time, and only then judges and shows it, as if
+    // it arrived then." Stored — the next read must not have to fetch it — but
+    // withheld from the timeline and the badge until the clock reaches it.
+    const now = NOW();
+    const a = adapter();
+    const seen: Message[][] = [];
+    const sub = a.loadMessages(conversation).subscribe((m) => seen.push(m));
+    // Due in about a second: held while `createdAt > now + skew`.
+    await post([{ at: now - 100 }, { at: now + CHAT_HOLD_SKEW_SECS + 1 }]);
+    emitWireScopes([channelScope(channelIdHex)]);
+    await vi.waitFor(() => expect(seen[seen.length - 1]).toHaveLength(1));
+    expect(await db.concordRumors.count()).toBe(2);
+    expect(await countFor(a)).toBe(1);
+
+    // The adapter arms a timer for the nearest held message and rings the
+    // channel when it comes due, so the row appears with no new write.
+    await vi.waitFor(() => expect(seen[seen.length - 1]).toHaveLength(2), {
+      timeout: 4000,
+    });
+    expect(seen[seen.length - 1].map((m) => m.timestamp)).toEqual([
+      now - 100,
+      now + CHAT_HOLD_SKEW_SECS + 1,
+    ]);
+    sub.unsubscribe();
+    a.cleanup(conversation.id);
   });
 
   it("stamps nothing for a channel with nothing loaded", async () => {

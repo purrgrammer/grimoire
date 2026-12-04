@@ -36,6 +36,7 @@ import {
   type AuthorityCitation,
 } from "@/lib/concord/edition";
 import { citationSatisfied, type FoldedControl } from "@/lib/concord/control";
+import { isHeldMessage } from "@/lib/concord/clock";
 import { isExpired, timerNoticeSeconds } from "@/lib/concord/disappearing";
 import { canActOnMember, isAuthorized, Permissions } from "@/lib/concord/roles";
 import {
@@ -362,6 +363,15 @@ export interface FoldedTimeline {
    * community's members are entitled to see happened.
    */
   removed: RemovedMessage[];
+  /**
+   * The `created_at` (seconds) of the NEAREST message withheld for being dated
+   * ahead of the fold's clock (CORD-03 §3), or undefined when none was.
+   *
+   * A held message is in the store and in `opened`, just not in `messages`
+   * yet. The reader re-folds when this comes due — see `holdReleaseAtMs` — and
+   * the message then shows, counts and announces as if it had arrived then.
+   */
+  heldUntil?: number;
 }
 
 /**
@@ -413,10 +423,15 @@ export function markReactionDeleted(rumorId: string): void {
  * The removal is not silent for a moderator's delete: `removed` carries the
  * target and the deleter so the reader is told a message was taken down. A
  * self-delete leaves nothing behind — see {@link FoldedTimeline.removed}.
+ *
+ * `nowSecs` is the fold's one clock — for expiry, and for holding a message
+ * dated ahead of it (CORD-03 §3). Injectable so the hold can be tested without
+ * waiting for the wall clock; callers in the app leave it to default.
  */
 export function foldTimeline(
   opened: OpenedChat[],
   moderation?: ChatModeration,
+  nowSecs: number = Math.floor(Date.now() / 1000),
 ): FoldedTimeline {
   const byId = new Map<string, OpenedChat>();
   // target rumor id → (deleter → their citation + the delete's own ms). Both
@@ -448,10 +463,22 @@ export function foldTimeline(
   // public, so anyone can publish an 8333 pointing at someone else's.
   const onchainCandidates: OnchainZapClaim[] = [];
   const timerNotices: OpenedChat[] = [];
-  // ONE clock per fold: a rumor expiring mid-loop must not split the batch.
-  const nowSecs = Math.floor(Date.now() / 1000);
+  // ONE clock per fold (the parameter): a rumor expiring mid-loop must not
+  // split the batch, and a held message must come due for the whole fold at
+  // once.
+  let heldUntil: number | undefined;
 
   for (const ev of opened) {
+    // A message dated more than a few seconds past the clock is held until
+    // that time, "and only then judges and shows it, as if it arrived then"
+    // (CORD-03 §3). Judged FIRST, before the ban and expiry checks: those are
+    // what "judges it then" defers, and a ban landing meanwhile must apply.
+    if (isHeldMessage(ev.kind, ev.createdAt, nowSecs)) {
+      if (heldUntil === undefined || ev.createdAt < heldUntil) {
+        heldUntil = ev.createdAt;
+      }
+      continue;
+    }
     if (moderation?.banned.has(ev.author)) continue;
     // Expired rumors are refused at ingest (CORD-08 §3), but rows stored before
     // their deadline passed — and freshly-decrypted events folded in ahead of
@@ -673,5 +700,6 @@ export function foldTimeline(
     onchainZaps,
     timerNotices: timerNotices.sort((a, b) => a.ms - b.ms),
     removed: removed.sort((a, b) => a.ms - b.ms),
+    ...(heldUntil !== undefined ? { heldUntil } : {}),
   };
 }

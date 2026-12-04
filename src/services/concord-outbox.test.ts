@@ -173,18 +173,24 @@ describe("draining the outbox", () => {
     // accepted wrap came back round through the wire, so the rumor is in the
     // store — rebuilding would post a visible duplicate nothing can undo.
     const rumorId = "ab".repeat(32);
-    await writeChatRumors(idHex, [
-      {
-        rumorId,
-        author: pubkey,
-        kind: KIND_MESSAGE,
-        content: "hello",
-        tags: [],
-        ms: NOW * 1000,
-        createdAt: NOW,
-        channel: channelIdHex,
-      },
-    ]);
+    await writeChatRumors(
+      idHex,
+      [
+        {
+          rumorId,
+          author: pubkey,
+          kind: KIND_MESSAGE,
+          content: "hello",
+          tags: [],
+          ms: NOW * 1000,
+          createdAt: NOW,
+          channel: channelIdHex,
+        },
+        // Clocked at the row: the write refuses a rumor dated more than an hour
+        // ahead of its clock (CORD-03 §3), and NOW is a fixed future instant.
+      ],
+      NOW,
+    );
     const row = await queue();
     await db.concordOutbox.update(row.id, { lastAttemptRumorId: rumorId });
 
@@ -435,18 +441,24 @@ describe("a queued private zap", () => {
   });
 
   it("publishes and stores it through the adapter, target resolved", async () => {
-    await writeChatRumors(idHex, [
-      {
-        rumorId: TARGET,
-        author: "aa".repeat(32),
-        kind: KIND_MESSAGE,
-        content: "zap me",
-        tags: [],
-        ms: NOW * 1000,
-        createdAt: NOW,
-        channel: channelIdHex,
-      },
-    ]);
+    await writeChatRumors(
+      idHex,
+      [
+        {
+          rumorId: TARGET,
+          author: "aa".repeat(32),
+          kind: KIND_MESSAGE,
+          content: "zap me",
+          tags: [],
+          ms: NOW * 1000,
+          createdAt: NOW,
+          channel: channelIdHex,
+        },
+        // Clocked at the row: the write refuses a rumor dated more than an hour
+        // ahead of its clock (CORD-03 §3), and NOW is a fixed future instant.
+      ],
+      NOW,
+    );
 
     const adapter = new ConcordAdapter();
     await adapter.sendZap(conversation, TARGET, {
@@ -468,18 +480,24 @@ describe("a queued private zap", () => {
   });
 
   it("carries the comment's custom emoji into the rumor", async () => {
-    await writeChatRumors(idHex, [
-      {
-        rumorId: TARGET,
-        author: "aa".repeat(32),
-        kind: KIND_MESSAGE,
-        content: "zap me",
-        tags: [],
-        ms: NOW * 1000,
-        createdAt: NOW,
-        channel: channelIdHex,
-      },
-    ]);
+    await writeChatRumors(
+      idHex,
+      [
+        {
+          rumorId: TARGET,
+          author: "aa".repeat(32),
+          kind: KIND_MESSAGE,
+          content: "zap me",
+          tags: [],
+          ms: NOW * 1000,
+          createdAt: NOW,
+          channel: channelIdHex,
+        },
+        // Clocked at the row: the write refuses a rumor dated more than an hour
+        // ahead of its clock (CORD-03 §3), and NOW is a fixed future instant.
+      ],
+      NOW,
+    );
 
     const adapter = new ConcordAdapter();
     await adapter.sendZap(conversation, TARGET, {

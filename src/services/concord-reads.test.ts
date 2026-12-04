@@ -166,7 +166,9 @@ describe("communityUnread", () => {
           channel: channelId,
         },
       ],
-      0,
+      // Clocked at the row: the write refuses a rumor dated more than an hour
+      // ahead of its clock (CORD-03 §3), and these tests post into the future.
+      at,
     );
   }
 
@@ -239,7 +241,9 @@ describe("markCommunityRead", () => {
           channel: channelId,
         },
       ],
-      0,
+      // Clocked at the row: the write refuses a rumor dated more than an hour
+      // ahead of its clock (CORD-03 §3), and these tests post into the future.
+      at,
     );
   }
 
@@ -338,7 +342,9 @@ describe("markAllCommunitiesRead", () => {
           channel: channelId,
         },
       ],
-      0,
+      // Clocked at the row: the write refuses a rumor dated more than an hour
+      // ahead of its clock (CORD-03 §3), and these tests post into the future.
+      at,
     );
   }
 

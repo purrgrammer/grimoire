@@ -106,6 +106,7 @@ import {
   readChannelRumor,
   writeChatRumors,
 } from "@/services/concord-rumor-store";
+import { holdReleaseAtMs } from "@/lib/concord/clock";
 import {
   CONCORD_READ_MAX_FUTURE_SECS,
   markChannelRead,
@@ -168,6 +169,15 @@ export class ConcordAdapter extends ChatProtocolAdapter {
 
   /** Wire-bus unsubscribes, one per live conversation. */
   private doorbells = new Map<string, () => void>();
+
+  /**
+   * One timer per conversation, armed for the nearest HELD message (CORD-03
+   * §3): a message dated ahead of the clock that the fold withheld. When it
+   * comes due the channel's wire scope is rung, exactly as a fresh arrival
+   * rings it — so the doorbell above repaints, and `useConcordNotifier`
+   * announces it then, "as if it arrived then".
+   */
+  private holds = new Map<string, ReturnType<typeof setTimeout>>();
 
   /**
    * How many rows the reader has asked this conversation to show, per paging.
@@ -489,10 +499,11 @@ export class ConcordAdapter extends ChatProtocolAdapter {
    * `latest`, which is by construction the newest row the count counted.
    *
    * The clamp on the other side is for the same reason in the opposite
-   * direction: `created_at` is whatever the author wrote, and chat ingest has no
-   * clock check, so a year-3000 message must not mark the channel read forever.
-   * Both bounds use the SAME allowance the scan does — clamping one and not the
-   * other re-creates whichever bug was not clamped.
+   * direction: `created_at` is whatever the author wrote, and a message dated
+   * up to an hour ahead is stored but HELD off screen (CORD-03 §3), so it must
+   * not mark the channel read before anyone could see it. Both bounds use the
+   * SAME allowance the scan does — clamping one and not the other re-creates
+   * whichever bug was not clamped.
    *
    * A message arriving between the summary and the write is marked read. That is
    * acceptable and matches armada: the channel is open and on screen.
@@ -905,6 +916,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     this.windows.delete(conversationId);
     this.doorbells.get(conversationId)?.();
     this.doorbells.delete(conversationId);
+    this.scheduleHoldRelease(conversationId, undefined, undefined);
   }
 
   cleanupAll(): void {
@@ -912,11 +924,43 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     stopAllGitActivity();
     for (const subject of this.timelines.values()) subject.complete();
     for (const off of this.doorbells.values()) off();
+    for (const timer of this.holds.values()) clearTimeout(timer);
     this.timelines.clear();
     this.started.clear();
     this.lastEmitted.clear();
     this.windows.clear();
     this.doorbells.clear();
+    this.holds.clear();
+  }
+
+  /**
+   * Re-arm (or disarm, with no `heldUntil`) the hold timer for a conversation.
+   *
+   * Armed from every fold, so it always tracks the NEAREST held message: when
+   * one comes due the ring re-folds, and that fold arms the next. A message
+   * held on a channel nobody has open is not timed at all — the fold that
+   * would hold it never runs — and that is right: it shows, counts and
+   * announces on the next read after its time, which is what the spec asks.
+   */
+  private scheduleHoldRelease(
+    conversationId: string,
+    channelIdHex: string | undefined,
+    heldUntil: number | undefined,
+  ): void {
+    const armed = this.holds.get(conversationId);
+    if (armed !== undefined) {
+      clearTimeout(armed);
+      this.holds.delete(conversationId);
+    }
+    if (heldUntil === undefined || channelIdHex === undefined) return;
+    const delay = Math.max(0, holdReleaseAtMs(heldUntil) - Date.now());
+    this.holds.set(
+      conversationId,
+      setTimeout(() => {
+        this.holds.delete(conversationId);
+        emitWireScopes([channelScope(channelIdHex)]);
+      }, delay),
+    );
   }
 
   // ── Internals ──────────────────────────────────────────────────────────────
@@ -1263,6 +1307,14 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     );
 
     const conversationId = conversationIdOf(identifier);
+    // A message the fold withheld for being dated ahead of the clock (CORD-03
+    // §3) comes back into view by a re-read, and nothing else would trigger
+    // one on a quiet channel — so the fold's clock arms it.
+    this.scheduleHoldRelease(
+      conversationId,
+      identifier.channelId,
+      timeline.heldUntil,
+    );
     const messages = timeline.messages.map((ev): Message => {
       const parent = parentPointerOf(ev);
       const threadRoot = threadRootOf(ev);
