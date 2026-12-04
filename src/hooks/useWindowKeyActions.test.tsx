@@ -12,10 +12,14 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { Provider, createStore } from "jotai";
 import { focusedWindowIdAtom } from "@/core/window-focus";
 import { WindowIdContext } from "@/core/window-id-context";
-import type { WindowKeyActions } from "@/lib/window-key-actions";
+import {
+  runWindowKeyAction,
+  type WindowKeyActions,
+} from "@/lib/window-key-actions";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
 import { useWindowKeyActions } from "./useWindowKeyActions";
 
@@ -227,6 +231,46 @@ describe("per-window keys", () => {
 
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("serves a render's handlers the moment that render is on screen", async () => {
+    // A viewer whose state settles outside any act(): what a resolved fetch,
+    // a live query or a relay message does in the app. The DOM shows the new
+    // state as soon as React commits; the key pressed right then must see it
+    // too. Passive effects run in a later task, so a ref written in
+    // `useEffect` lags the DOM — and a `r` in that gap hit the previous
+    // render's closure, where `loading` was still true. The MutationObserver
+    // runs the action from a microtask right after the commit, before any
+    // scheduler task gets a turn, so a lagging ref fails this every time.
+    function Checker() {
+      const [loading, setLoading] = useState(true);
+      useWindowKeyActions({ refresh: () => !loading });
+      useEffect(() => {
+        const timer = setTimeout(() => setLoading(false), 0);
+        return () => clearTimeout(timer);
+      }, []);
+      return <span>{loading ? "Checking" : "Online"}</span>;
+    }
+    const { container } = render(
+      <WindowIdContext.Provider value="feed">
+        <Checker />
+      </WindowIdContext.Provider>,
+    );
+    expect(runWindowKeyAction("feed", "refresh")).toBe(false);
+
+    let handledOnCommit: boolean | undefined;
+    const observer = new MutationObserver(() => {
+      handledOnCommit = runWindowKeyAction("feed", "refresh");
+    });
+    observer.observe(container, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    await screen.findByText("Online");
+    observer.disconnect();
+
+    expect(handledOnCommit).toBe(true);
   });
 
   it("stops when the viewer unmounts", () => {
