@@ -92,6 +92,17 @@ describe("timelineSignature", () => {
     );
   });
 
+  it("repaints when a Channel policy collapses or restores a post", () => {
+    const collapsed = [
+      message("m1", {
+        metadata: { encrypted: true, collapsed: "no-permission" },
+      }),
+    ];
+    expect(timelineSignature(collapsed)).not.toBe(
+      timelineSignature([message("m1")]),
+    );
+  });
+
   it("does not blur a reaction id into the next message's fields", () => {
     const one = [
       message("m1", {

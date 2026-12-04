@@ -657,6 +657,7 @@ const MessageItem = memo(function MessageItem({
   // Extract event ID from reply pointer
   const replyEventId =
     message.replyTo && "id" in message.replyTo ? message.replyTo.id : undefined;
+  const [expanded, setExpanded] = useState(false);
   const replyEvent = use$(
     () => (replyEventId ? eventStore.event(replyEventId) : undefined),
     [replyEventId],
@@ -680,6 +681,29 @@ const MessageItem = memo(function MessageItem({
   // Only a third party's removal ever reaches here. A message its own author
   // deleted leaves no row at all, which is the point — a tombstone would
   // announce exactly the erasure they performed.
+  // A post its author couldn't make here by the Roster as it stands (Concord,
+  // CORD-04 §8): collapsed by default, one press to read, never removed. It
+  // is not a moderator's removal, so nobody is named.
+  if (message.metadata?.collapsed && !expanded) {
+    return (
+      <div className="flex items-center gap-1 px-3 py-1">
+        <span className="min-w-0 truncate text-xs italic text-muted-foreground">
+          Message from{" "}
+          <UserName pubkey={message.author} className="text-xs not-italic" />{" "}
+          collapsed: they can't post in this channel ·{" "}
+          <Timestamp timestamp={message.timestamp} />
+        </span>
+        <button
+          type="button"
+          className="shrink-0 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+          onClick={() => setExpanded(true)}
+        >
+          Show
+        </button>
+      </div>
+    );
+  }
+
   if (message.metadata?.deleted) {
     return (
       <div className="flex items-center px-3 py-1">

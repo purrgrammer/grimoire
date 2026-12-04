@@ -41,6 +41,7 @@ import type { AddressPointer, EventPointer } from "nostr-tools/nip19";
 
 import {
   chatModerationOf,
+  isTimelinePostKind,
   foldTimeline,
   type OpenedChat,
   type ReactionEntry,
@@ -78,6 +79,8 @@ import {
   SendRateLimitError,
 } from "@/lib/concord/send-rate-limit";
 import { KIND_DELETE, KIND_MESSAGE, KIND_REACTION } from "@/lib/concord/kinds";
+import { Permissions } from "@/lib/concord/roles";
+import { channelPermissionsOf } from "@/lib/concord/roles-v2";
 import { messageExpirationOf } from "@/lib/concord/disappearing";
 import { extractMentionTags } from "@/lib/chat/mentions";
 import { timelineSignature } from "@/lib/chat/timeline-signature";
@@ -1022,6 +1025,28 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       throw new Error("You have been banned from this community.");
     }
     const kind = opts.replyTo ? KIND_COMMENT : (opts.kind ?? KIND_MESSAGE);
+    // CORD-04 §8: an honest client doesn't offer what its user lacks in this
+    // Channel. Readers collapse such a post and ignore such a reaction, so
+    // sending one would only publish something nobody shows. An unresolved
+    // policy refuses nothing.
+    const needed =
+      kind === KIND_REACTION
+        ? Permissions.ADD_REACTIONS
+        : kind === KIND_DELETE
+          ? undefined
+          : isTimelinePostKind(kind)
+            ? Permissions.SEND_MESSAGES
+            : undefined;
+    if (needed !== undefined && account.pubkey !== folded.ownerHex) {
+      const perms = channelPermissionsOf(folded, channel.idHex, account.pubkey);
+      if (perms !== undefined && (perms & needed) !== needed) {
+        throw new Error(
+          needed === Permissions.ADD_REACTIONS
+            ? "You can't react in this channel."
+            : "You can't post in this channel.",
+        );
+      }
+    }
     // A dissolved community honors nothing new (CORD-02 §9: the seal is one-way).
     //
     // ONE CARVE-OUT, and it is the spec's: a member's delete of their own past
@@ -1303,7 +1328,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     // search cannot have.
     const timeline = foldTimeline(
       filterEpochCutoff(opened, channel),
-      chatModerationOf(folded, community.id),
+      chatModerationOf(folded, community.id, identifier.channelId),
     );
 
     const conversationId = conversationIdOf(identifier);
@@ -1333,6 +1358,9 @@ export class ConcordAdapter extends ChatProtocolAdapter {
           // never find them. The fold already tallied them; hand them over as
           // the events the reaction UI expects.
           reactions: reactionEventsFor(ev.rumorId, timeline.reactions),
+          ...(timeline.collapsed.has(ev.rumorId)
+            ? { collapsed: "no-permission" as const }
+            : {}),
         },
         protocol: "concord" as const,
         event: toEvent(ev) as NostrEvent,

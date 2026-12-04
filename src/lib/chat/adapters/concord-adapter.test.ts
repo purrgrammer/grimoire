@@ -73,6 +73,11 @@ const { default: db } = await import("@/services/db");
 const { _resetDissolutionForTests } =
   await import("@/services/concord-dissolution");
 const { resetSendLimits } = await import("@/lib/concord/send-rate-limit");
+const { foldControlState, openControlEditions, prepareControlFold } =
+  await import("@/lib/concord/control");
+const { coordinate, EVERYONE_DEFAULTS, v2Community } =
+  await import("@/test/concord-roles-v2");
+const { sha256 } = await import("@noble/hashes/sha2.js");
 
 function community(): Community {
   return {
@@ -1077,5 +1082,69 @@ describe("overlapping timeline reads", () => {
     g.releases[1]();
     expect((await two)[0].id).toBe("read-2");
     expect(g.started()).toBe(2);
+  });
+});
+
+describe("channel permissions on sending (CORD-04 §8)", () => {
+  /** A Roles v2 fold whose @everyone may not post in this channel. */
+  async function v2Folded(): Promise<FoldedControl> {
+    const c = v2Community({ cid: communityId });
+    const kind = new TextEncoder().encode("everyone");
+    const inner = new Uint8Array(kind.length + 32);
+    inner.set(kind, 0);
+    inner.set(c.everyone, kind.length);
+    const outer = new Uint8Array(64);
+    outer.set(channelId, 0);
+    outer.set(sha256(inner), 32);
+    const events = openControlEditions([
+      c.edition({
+        vsk: "13",
+        eid: c.everyone,
+        content: { permissions: EVERYONE_DEFAULTS.toString() },
+        by: c.owner,
+      }).event,
+      c.edition({
+        vsk: "2",
+        eid: channelId,
+        content: { name: "general", private: false },
+        by: c.owner,
+      }).event,
+      c.edition({
+        vsk: "14",
+        eid: coordinate(c.cid, "concord/acl", sha256(outer)),
+        content: {
+          scope: channelIdHex,
+          target: { kind: "everyone" },
+          allow: "0",
+          deny: String(1n << 14n),
+        },
+        by: c.owner,
+      }).event,
+    ]);
+    await prepareControlFold(events, c.cid);
+    return foldControlState(
+      events,
+      c.cid,
+      c.owner.pk,
+      undefined,
+      undefined,
+      true,
+      { root, rootEpoch: 0n },
+    );
+  }
+
+  function adapterWith(f: FoldedControl) {
+    const a = new ConcordAdapter();
+    (a as unknown as { resolve: () => Promise<unknown> }).resolve =
+      async () => ({ community: community(), channel: channel(), folded: f });
+    return a;
+  }
+
+  it("refuses a post its author couldn't make, before anything is signed", async () => {
+    const a = adapterWith(await v2Folded());
+    await expect(a.sendMessage(conversation, "hello")).rejects.toThrow(
+      /can't post in this channel/i,
+    );
+    expect(published).not.toHaveBeenCalled();
   });
 });

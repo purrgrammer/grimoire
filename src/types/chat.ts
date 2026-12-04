@@ -195,6 +195,12 @@ export interface MessageMetadata {
    */
   deletedBy?: string;
   hidden?: boolean; // NIP-28 channel hide
+  /**
+   * Shown collapsed by default, expandable, never removed: a Concord post its
+   * author couldn't make in this Channel by the Roster as it stands (CORD-04
+   * §8). Not a moderator's removal, so nobody is named.
+   */
+  collapsed?: "no-permission";
   // Zap-specific metadata (for type: "zap" messages)
   zapAmount?: number; // Amount in sats
   zapRecipient?: string; // Pubkey of zap recipient

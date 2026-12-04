@@ -99,7 +99,77 @@ export function mayBeRolesV2(
  * ~76 kB that only a Community on Roles v2 needs — keeping it out of the
  * entry chunk is what `main.eager-imports.test.ts` pins.
  */
-let engine: Pick<typeof ConcordHelpers, "foldControl"> | undefined;
+let engine:
+  | Pick<typeof ConcordHelpers, "foldControl" | "communityChannelPermissions">
+  | undefined;
+
+/**
+ * The library's own state for each Roles v2 fold, beside the `FoldedControl`
+ * grimoire's readers consume. Channel permissions (CORD-04 §8) resolve
+ * against it, since they read the overwrites, sync and verified support the
+ * mapping does not carry.
+ *
+ * In memory only, keyed by the fold's identity: a fold rehydrated from Dexie
+ * has none until the next replay, and every reader treats that as "policy
+ * unknown" — reads never block (CORD-04 §5).
+ */
+const states = new WeakMap<FoldedControl, CommunityState>();
+
+/**
+ * Whether a reader collapses posts here by SEND_MESSAGES (CORD-04 §8): only in
+ * an OPEN Channel. Where a Writers ledger routes posts (a restricted Channel,
+ * CORD-03 §1) the writer key decides at posting time, so a later demotion must
+ * not reach back over what was posted — the library's own reader
+ * (`messageCollapseReason`) skips the check there too.
+ */
+export function collapsesPostsIn(
+  folded: FoldedControl,
+  channelIdHex: string,
+): boolean {
+  const state = states.get(folded);
+  const id = channelIdHex.toLowerCase();
+  if (!state || state.controlVerification?.writerLedgers?.has(id)) {
+    return false;
+  }
+  // Restricted by policy (CORD-03 §1: `@everyone` lacks SEND_MESSAGES here)
+  // even before its ledger is folded: still not an open Channel. `@everyone`'s
+  // own standing is a roleless member's, and no member holds this key.
+  const everyone = channelPermissionsOf(folded, id, ROLELESS_PROBE);
+  return everyone !== undefined && (everyone & SEND_MESSAGES) !== 0n;
+}
+
+/** Not a key anyone holds: the x-only point for 1 is `79be…`, not `00…01`. */
+const ROLELESS_PROBE = "00".repeat(31) + "01";
+const SEND_MESSAGES = 1n << 14n;
+
+/**
+ * A member's resolved permissions IN one Channel (CORD-04 §8), or undefined
+ * when this fold cannot say: not on Roles v2, rehydrated without its state,
+ * or the Channel's policy is unsettled. Undefined is never a deny.
+ */
+export function channelPermissionsOf(
+  folded: FoldedControl,
+  channelIdHex: string,
+  memberHex: string,
+): bigint | undefined {
+  const state = states.get(folded);
+  if (!state || !engine) return undefined;
+  const id = channelIdHex.toLowerCase();
+  const channel = state.channels.find((c) => c.channel_id === id);
+  // A Private Channel opens to its sealed `creator` (CORD-04 §8), and this
+  // slice hands the library no channel keys to open the seal: the creator
+  // reads as nobody and the library would deny them. Unknown, not a deny.
+  if (!channel || channel.private) return undefined;
+  try {
+    return engine.communityChannelPermissions(
+      state,
+      id,
+      memberHex.toLowerCase(),
+    );
+  } catch {
+    return undefined;
+  }
+}
 
 /** Load the library's fold. Idempotent; cheap once loaded. */
 export async function loadRolesV2(): Promise<void> {
@@ -414,5 +484,7 @@ export function foldRolesV2(
   if (tracking && state.controlVerification) {
     continuity.set(cidHex, state.controlVerification);
   }
-  return toFoldedControl(state, communityId, ownerHex);
+  const folded = toFoldedControl(state, communityId, ownerHex);
+  states.set(folded, state);
+  return folded;
 }
