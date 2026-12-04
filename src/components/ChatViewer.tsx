@@ -690,8 +690,10 @@ const MessageItem = memo(function MessageItem({
         <span className="min-w-0 truncate text-xs italic text-muted-foreground">
           Message from{" "}
           <UserName pubkey={message.author} className="text-xs not-italic" />{" "}
-          collapsed: they can't post in this channel ·{" "}
-          <Timestamp timestamp={message.timestamp} />
+          {message.metadata.collapsed === "timed-out"
+            ? "collapsed: posted while timed out"
+            : "collapsed: they can't post in this channel"}{" "}
+          · <Timestamp timestamp={message.timestamp} />
         </span>
         <button
           type="button"

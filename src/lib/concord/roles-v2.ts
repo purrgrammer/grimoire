@@ -48,7 +48,9 @@ import {
   pinsLocator,
 } from "@/lib/concord/derive";
 import type { ParsedEdition } from "@/lib/concord/edition";
+import type { OpenedEvent } from "@/lib/concord/stream";
 import {
+  KIND_TIMEOUT,
   VSK_CHANNEL,
   VSK_GRANT,
   VSK_INVITE_REGISTRY,
@@ -67,6 +69,8 @@ export const VSK_ROLE_V2 = "13";
 
 /** The seal form every Control edition rides in (CORD-02 §5). */
 const KIND_SEAL_PLAINTEXT = 20014;
+/** The seal form every other plane's rumor rides in. */
+const KIND_SEAL_ENCRYPTED = 20013;
 
 /**
  * Whether the served set could move this Community onto Roles v2: some `vsk 13`
@@ -100,8 +104,112 @@ export function mayBeRolesV2(
  * entry chunk is what `main.eager-imports.test.ts` pins.
  */
 let engine:
-  | Pick<typeof ConcordHelpers, "foldControl" | "communityChannelPermissions">
+  | Pick<
+      typeof ConcordHelpers,
+      | "foldControl"
+      | "communityChannelPermissions"
+      | "vacVerifier"
+      | "hasMalformedMs"
+    >
   | undefined;
+
+const MODERATE_MEMBERS = 1n << 26n;
+/** CORD-02 §5: a Guestbook entry dated more than an hour ahead is dropped. */
+const HORIZON_MS = 3_600_000;
+/** CORD-04 §8: `until` reads as at most 28 days past the rumor's own time. */
+const MAX_TIMEOUT_SECS = 28 * 24 * 60 * 60;
+
+function singleTag(
+  rumor: DecodedEvent["rumor"],
+  name: string,
+): string | undefined {
+  const tags = rumor.tags.filter(([t]) => t === name);
+  return tags.length === 1 && tags[0].length === 2 ? tags[0][1] : undefined;
+}
+
+function citationOf(
+  rumor: DecodedEvent["rumor"],
+): [string, string, string] | undefined {
+  const pins = rumor.tags.filter(([t]) => t === "vac");
+  return pins.length === 1 && pins[0].length >= 4
+    ? [pins[0][1], pins[0][2], pins[0][3]]
+    : undefined;
+}
+
+/** A running-or-not Timeout (CORD-04 §8): `[from, until)`, unix seconds. */
+export interface MemberTimeout {
+  from: number;
+  until: number;
+}
+
+/**
+ * The Timeouts standing in this Guestbook (CORD-04 §8), per target, judged by
+ * the library against the Roster as it stands: signer holds MODERATE_MEMBERS,
+ * strictly outranks the target, cites their Grant; `until` clamped to 28 days
+ * past the rumor; the newest per target wins. Empty when this fold is not on
+ * Roles v2 or has no library state — Timeouts exist only on Roles v2.
+ */
+export function timeoutsOf(
+  folded: FoldedControl,
+  guestbook: OpenedEvent[],
+  nowMs: number = Date.now(),
+): Map<string, MemberTimeout> {
+  const out = new Map<string, MemberTimeout>();
+  const state = states.get(folded);
+  if (!state || !engine) return out;
+  if (!state.everyone) return out;
+  // The Timeout half of the library's `foldGuestbookPolicy`
+  // (`helpers/guestbook-policy.ts`, MIT), which its `/helpers` entry does not
+  // export. Authority is still the library's own `vacVerifier`.
+  const { vacVerifier, hasMalformedMs } = engine;
+  const owner = state.material.owner;
+  let mayTimeout: ReturnType<typeof vacVerifier>;
+  try {
+    mayTimeout = vacVerifier(state, MODERATE_MEMBERS);
+  } catch {
+    return out;
+  }
+  const newest = new Map<string, DecodedEvent>();
+  for (const o of guestbook) {
+    if (o.kind !== KIND_TIMEOUT || o.content !== "") continue;
+    const event = openedToDecoded(o, KIND_SEAL_ENCRYPTED);
+    const { rumor } = event;
+    if (state.banlist.has(event.author)) continue;
+    if (hasMalformedMs(rumor) || event.ms > nowMs + HORIZON_MS) continue;
+    const member = singleTag(rumor, "p")?.toLowerCase();
+    if (!member || !/^[0-9a-f]{64}$/.test(member) || member === owner) continue;
+    const prior = newest.get(member);
+    if (
+      prior &&
+      !(
+        event.ms > prior.ms ||
+        (event.ms === prior.ms && rumor.id < prior.rumor.id)
+      )
+    ) {
+      continue;
+    }
+    if (!mayTimeout(event.author, citationOf(rumor), member)) continue;
+    const raw = singleTag(rumor, "until");
+    if (!raw || !/^[0-9]+$/.test(raw)) continue;
+    const significant = raw.replace(/^0+(?=[0-9])/, "");
+    if (significant.length > 20 || BigInt(significant) > MAX_U64) continue;
+    const from = Math.floor(event.ms / 1000);
+    newest.set(member, event);
+    out.set(member, {
+      from,
+      until: Math.min(Number(significant), from + MAX_TIMEOUT_SECS),
+    });
+  }
+  return out;
+}
+
+/** Whether `t` runs at `atSecs`: from inclusive, until exclusive. */
+export function timeoutRunsAt(
+  t: MemberTimeout | undefined,
+  atSecs: number,
+): boolean {
+  return !!t && atSecs >= t.from && atSecs < t.until;
+}
 
 /**
  * The library's own state for each Roles v2 fold, beside the `FoldedControl`
@@ -193,7 +301,11 @@ export function needsRolesV2(
 
 /** A grimoire-opened edition, as the library's fold reads one. */
 function toDecoded(p: ParsedEdition): DecodedEvent {
-  const o = p.opened;
+  return openedToDecoded(p.opened, KIND_SEAL_PLAINTEXT);
+}
+
+/** A grimoire-opened rumor, as the library's folds read one. */
+function openedToDecoded(o: OpenedEvent, defaultSeal: number): DecodedEvent {
   // `ms` is grimoire's full ordering time (created_at·1000 + ms tag); the
   // library's `ms` is the same CORD-02 §4 ordering time.
   return {
@@ -210,9 +322,9 @@ function toDecoded(p: ParsedEdition): DecodedEvent {
     // which is all the library uses this for (relay-copy dedupe).
     wrapId: o.wrapId ?? o.rumorId,
     ...(o.streamPk ? { wrapAuthor: o.streamPk } : {}),
-    // Ingest refuses a Control rumor in any other seal (`writeOpened`), and
-    // `parseEdition` refuses one whose seal form is known and wrong.
-    sealKind: o.sealKind ?? KIND_SEAL_PLAINTEXT,
+    // Ingest fences each plane's seal form (`writeOpened`, `PLANE_RULES`), so
+    // a stored rumor's form is its plane's.
+    sealKind: o.sealKind ?? defaultSeal,
     ms: o.ms,
     ...(o.seal ? { seal: o.seal } : {}),
   };

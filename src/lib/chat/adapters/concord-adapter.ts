@@ -78,9 +78,19 @@ import {
   isRateLimitedKind,
   SendRateLimitError,
 } from "@/lib/concord/send-rate-limit";
-import { KIND_DELETE, KIND_MESSAGE, KIND_REACTION } from "@/lib/concord/kinds";
+import {
+  KIND_DELETE,
+  KIND_EDIT,
+  KIND_MESSAGE,
+  KIND_REACTION,
+} from "@/lib/concord/kinds";
 import { Permissions } from "@/lib/concord/roles";
-import { channelPermissionsOf } from "@/lib/concord/roles-v2";
+import {
+  channelPermissionsOf,
+  timeoutRunsAt,
+  timeoutsOf,
+  type MemberTimeout,
+} from "@/lib/concord/roles-v2";
 import { messageExpirationOf } from "@/lib/concord/disappearing";
 import { extractMentionTags } from "@/lib/chat/mentions";
 import { timelineSignature } from "@/lib/chat/timeline-signature";
@@ -106,6 +116,7 @@ import {
   channelAuthors,
   channelUnreadSummary,
   queryChannelRumors,
+  queryPlane,
   readChannelRumor,
   writeChatRumors,
 } from "@/services/concord-rumor-store";
@@ -1010,6 +1021,18 @@ export class ConcordAdapter extends ChatProtocolAdapter {
    * reaction or a delete goes straight through. Every failure in here throws,
    * for both paths, and none of them has a side effect to unwind.
    */
+  /**
+   * The Timeouts standing in this Community's Guestbook (CORD-04 §8). Only a
+   * Community on Roles v2 has any, so a legacy one costs no read.
+   */
+  private async timeouts(
+    community: Community,
+    folded: FoldedControl,
+  ): Promise<Map<string, MemberTimeout>> {
+    if (!folded.rolesV2) return new Map();
+    return timeoutsOf(folded, await queryPlane(community.idHex, "guestbook"));
+  }
+
   private async prepareSend(
     community: Community,
     channel: Channel,
@@ -1037,6 +1060,18 @@ export class ConcordAdapter extends ChatProtocolAdapter {
           : isTimelinePostKind(kind)
             ? Permissions.SEND_MESSAGES
             : undefined;
+    // CORD-04 §8: while a Timeout of theirs runs, a client stops offering its
+    // user composition, edits and reactions; readers collapse what they post.
+    if (
+      kind !== KIND_DELETE &&
+      account.pubkey !== folded.ownerHex &&
+      (isTimelinePostKind(kind) || kind === KIND_REACTION || kind === KIND_EDIT)
+    ) {
+      const mine = (await this.timeouts(community, folded)).get(account.pubkey);
+      if (timeoutRunsAt(mine, Math.floor(Date.now() / 1000))) {
+        throw new Error("You're timed out in this community for now.");
+      }
+    }
     if (needed !== undefined && account.pubkey !== folded.ownerHex) {
       const perms = channelPermissionsOf(folded, channel.idHex, account.pubkey);
       if (perms !== undefined && (perms & needed) !== needed) {
@@ -1328,7 +1363,12 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     // search cannot have.
     const timeline = foldTimeline(
       filterEpochCutoff(opened, channel),
-      chatModerationOf(folded, community.id, identifier.channelId),
+      chatModerationOf(
+        folded,
+        community.id,
+        identifier.channelId,
+        await this.timeouts(community, folded),
+      ),
     );
 
     const conversationId = conversationIdOf(identifier);
@@ -1359,7 +1399,12 @@ export class ConcordAdapter extends ChatProtocolAdapter {
           // the events the reaction UI expects.
           reactions: reactionEventsFor(ev.rumorId, timeline.reactions),
           ...(timeline.collapsed.has(ev.rumorId)
-            ? { collapsed: "no-permission" as const }
+            ? {
+                collapsed:
+                  timeline.collapsed.get(ev.rumorId) === "timeout"
+                    ? ("timed-out" as const)
+                    : ("no-permission" as const),
+              }
             : {}),
         },
         protocol: "concord" as const,

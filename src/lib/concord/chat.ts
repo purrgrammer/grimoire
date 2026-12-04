@@ -44,7 +44,12 @@ import {
   Permissions,
   permsContain,
 } from "@/lib/concord/roles";
-import { channelPermissionsOf, collapsesPostsIn } from "@/lib/concord/roles-v2";
+import {
+  channelPermissionsOf,
+  collapsesPostsIn,
+  timeoutRunsAt,
+  type MemberTimeout,
+} from "@/lib/concord/roles-v2";
 import {
   KIND_CALENDAR_DATE,
   KIND_CALENDAR_TIME,
@@ -284,7 +289,17 @@ export interface ChatModeration {
    * Roster that gives the bit back counts it again.
    */
   canReact?: (author: string) => boolean;
+  /**
+   * Whether a Timeout of `author`'s runs at `atSecs` (CORD-04 §8). A post
+   * dated, or edited, inside the window is collapsed like one its author
+   * couldn't make — in every Channel, since a Timeout reaches the whole
+   * Community.
+   */
+  timedOut?: (author: string, atSecs: number) => boolean;
 }
+
+/** Why a post is collapsed (CORD-04 §8). */
+export type CollapseReason = "permission" | "timeout";
 
 /** The kinds that become a timeline row: what CORD-04 §8 calls a post. */
 export function isTimelinePostKind(kind: number): boolean {
@@ -310,6 +325,7 @@ export function chatModerationOf(
   folded: FoldedControl,
   communityId: Uint8Array,
   channelIdHex?: string,
+  timeouts?: ReadonlyMap<string, MemberTimeout>,
 ): ChatModeration {
   return {
     banned: folded.banned,
@@ -332,6 +348,13 @@ export function chatModerationOf(
       ),
     ...(channelIdHex && folded.rolesV2
       ? channelGates(folded, channelIdHex)
+      : {}),
+    ...(timeouts && timeouts.size > 0
+      ? {
+          timedOut: (author: string, atSecs: number) =>
+            author !== folded.ownerHex &&
+            timeoutRunsAt(timeouts.get(author), atSecs),
+        }
       : {}),
   };
 }
@@ -438,10 +461,11 @@ export interface FoldedTimeline {
    */
   heldUntil?: number;
   /**
-   * Rumor ids of messages in `messages` whose author couldn't post them here
-   * (CORD-04 §8). Collapsed by default, expandable, never removed.
+   * Rumor id → why, for messages in `messages` whose author couldn't post them
+   * here or posted them while timed out (CORD-04 §8). Collapsed by default,
+   * expandable, never removed.
    */
-  collapsed: Set<string>;
+  collapsed: Map<string, CollapseReason>;
 }
 
 /**
@@ -707,11 +731,22 @@ export function foldTimeline(
     removed.push({ target: msg, deleter: actor.deleter, ms: msg.ms });
   }
 
-  // Posts their author couldn't make here: collapsed, never dropped (§8).
-  const collapsed = new Set<string>();
-  if (moderation?.canPost) {
-    for (const [id, msg] of byId) {
-      if (!moderation.canPost(msg.author)) collapsed.add(id);
+  // Posts their author couldn't make here, or made while timed out:
+  // collapsed, never dropped (§8). A Timeout is judged first, as the library's
+  // reader does, since it reaches every Channel.
+  const collapsed = new Map<string, CollapseReason>();
+  for (const [id, msg] of byId) {
+    if (msg.author === undefined) continue;
+    const editedAt = Number(msg.tags.find(([n]) => n === "edited")?.[1]);
+    if (
+      moderation?.timedOut &&
+      (moderation.timedOut(msg.author, msg.createdAt) ||
+        (Number.isFinite(editedAt) &&
+          moderation.timedOut(msg.author, editedAt)))
+    ) {
+      collapsed.set(id, "timeout");
+    } else if (moderation?.canPost && !moderation.canPost(msg.author)) {
+      collapsed.set(id, "permission");
     }
   }
 
