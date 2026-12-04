@@ -107,6 +107,24 @@ describe("edition hash (CORD-04 §1, frozen)", () => {
     ).not.toBe(base);
   });
 
+  it("matches the spec's own vector (CORD-04 §1, spec 7e4eb23)", () => {
+    // Entity id 11×32, version 2, prev 22×32, content {"name":"Mods"}: the
+    // unmarked hash the spec publishes. The marked form (signer 33×32,
+    // `462cc81a…`) appends the `concord/edition-signer` label and the signer to
+    // these signing bytes; grimoire does not compute it yet
+    // (docs/concord-compliance.md, CORD-04 §1).
+    expect(
+      bytesToHex(
+        editionHash(
+          new Uint8Array(32).fill(0x11),
+          2n,
+          new Uint8Array(32).fill(0x22),
+          new TextEncoder().encode('{"name":"Mods"}'),
+        ),
+      ),
+    ).toBe("3c1d4111bff28cea4c1f237dcce34efbc227db6e304cdd1146e1413657972475");
+  });
+
   it("matches the pinned vector", () => {
     // Frozen: this is what every other client's `ep` will cite. Anchored by the
     // independent construction above, so it is not merely this file agreeing
