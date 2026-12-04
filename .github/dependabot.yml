@@ -18,6 +18,12 @@ updates:
       tiptap:
         patterns: ["@tiptap/*"]
         update-types: ["minor", "patch"]
+      # Pre-1.0: a minor is a breaking change (#446 carried a firewall and
+      # frame-identity rewrite), and one would otherwise take the whole
+      # catch-all group's CI down with it.
+      napplet:
+        patterns: ["@kehto/*", "@napplet/*"]
+        update-types: ["minor", "patch"]
       lint-and-format:
         patterns:
           - "eslint"
@@ -39,6 +45,8 @@ updates:
           - "applesauce-*"
           - "@radix-ui/*"
           - "@tiptap/*"
+          - "@kehto/*"
+          - "@napplet/*"
           - "eslint*"
           - "@eslint/*"
           - "typescript-eslint"
