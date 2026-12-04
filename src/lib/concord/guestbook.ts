@@ -43,24 +43,85 @@ export function guestbookGroups(community: Community): GroupKey[] {
   );
 }
 
+/** What {@link snapshotAuthorities} needs to judge a joiner's epoch. */
+export interface SnapshotAuthorityOptions {
+  nowMs: number;
+  /**
+   * Whether the folded roster lets `pubkey` rotate the base: the owner, or an
+   * unbanned holder of `BAN` (CORD-06). The same test the rekey watch applies
+   * to a Refounding itself — the snapshot is that Refounding's last step.
+   */
+  mayRotateBase: (pubkey: string) => boolean;
+}
+
 /**
- * The npubs whose Refoundings minted the epochs this client holds — the
- * snapshot authorities for the guestbooks {@link guestbookGroups} sweeps.
+ * The npubs whose snapshots the guestbooks {@link guestbookGroups} sweeps
+ * honor — CORD-02 §5's two cases, one per held epoch.
  *
- * Genesis (epoch 0) has no snapshot, so it contributes no authority. An epoch
- * whose refounder was never recorded contributes none either: accepting NO
- * snapshot is the safe miss — §5 heals it by observation and by the member's
- * own unsuppressable Join — whereas falling back to the owner would let an npub
- * who never minted an epoch seed arbitrary members into it.
+ * Genesis (epoch 0) has no snapshot, so it contributes no authority.
+ *
+ * An epoch whose refounder was RECORDED is one this client adopted: it "keeps
+ * the Rotator it verified", exactly that npub and no other, however early a
+ * rival snapshot lands.
+ *
+ * An epoch with NO recorded refounder is one this client holds as a joiner
+ * does: the Refounding that minted it was sealed under the prior root, so the
+ * minter is unknowable. §5's rule for that reader is the EARLIEST snapshot in
+ * the epoch from an npub the fold lets rotate the base — the owner or an
+ * unbanned `BAN` holder — the lower npub breaking a tie. The Refounder writes
+ * its snapshot as it mints the epoch, and a racing Refounding's lands under its
+ * own branch's root, never this one, so the earliest eligible one is the
+ * minter's. An epoch with no eligible snapshot honors none: §5 heals the miss
+ * by observation and by the member's own unsuppressable Join.
+ *
+ * `opened` is the swept guestbook, every held epoch at once. Which epoch's
+ * stream carried a snapshot is wire-only (`streamPk`) and not persisted, so
+ * the joiner pick is made over the sweep rather than over one epoch — exact
+ * for the common joiner, who holds one epoch, and for a reader whose every
+ * epoch is recorded, who makes no pick. A reader holding a recorded epoch AND a
+ * joiner epoch picks once across both; a recorded refounder's snapshot is
+ * never displaced by it, since the recorded npub stays honored regardless.
  */
-export function snapshotAuthorities(community: Community): Set<string> {
+export function snapshotAuthorities(
+  community: Community,
+  opened: readonly OpenedEvent[],
+  opts: SnapshotAuthorityOptions,
+): Set<string> {
   const out = new Set<string>();
+  const refounderOf = new Map<bigint, string | undefined>();
   for (const held of community.heldRoots) {
-    if (held.epoch > 0n && held.refounder) out.add(held.refounder);
+    refounderOf.set(held.epoch, held.refounder);
   }
-  if (community.rootEpoch > 0n && community.refounder) {
-    out.add(community.refounder);
+  // The current epoch mirrors its `heldRoots` entry; a refounder recorded only
+  // on the mirror still counts.
+  if (community.refounder && !refounderOf.get(community.rootEpoch)) {
+    refounderOf.set(community.rootEpoch, community.refounder);
   }
+  let joinerEpoch = false;
+  for (const [epoch, refounder] of refounderOf) {
+    if (epoch === 0n) continue;
+    if (refounder) out.add(refounder);
+    else joinerEpoch = true;
+  }
+  if (!joinerEpoch) return out;
+
+  let pick: { author: string; ms: number } | undefined;
+  for (const ev of opened) {
+    if (ev.kind !== KIND_SNAPSHOT) continue;
+    // The same gates the coalesce applies before it reads an entry at all.
+    if (ev.ms > opts.nowMs + GUESTBOOK_MAX_FUTURE_MS) continue;
+    if (ev.sealKind !== undefined && ev.sealKind !== KIND_SEAL_ENCRYPTED)
+      continue;
+    if (!opts.mayRotateBase(ev.author)) continue;
+    if (
+      !pick ||
+      ev.ms < pick.ms ||
+      (ev.ms === pick.ms && ev.author < pick.author)
+    ) {
+      pick = { author: ev.author, ms: ev.ms };
+    }
+  }
+  if (pick) out.add(pick.author);
   return out;
 }
 
@@ -95,18 +156,19 @@ export interface CoalesceOptions {
     atMs: number,
   ) => boolean;
   /**
-   * The npubs whose Refoundings minted the held epochs. A SET, because the
-   * sweep spans every held epoch's guestbook and each was minted by its own
-   * refounder — matching only the current one silently drops every prior
-   * epoch's snapshot. Empty/absent honors NO snapshot rather than falling back
-   * to the owner.
+   * The npubs whose snapshots are honored — {@link snapshotAuthorities}. A SET,
+   * because the sweep spans every held epoch's guestbook and each has its own
+   * authority: the recorded refounder of an adopted epoch, or the earliest
+   * eligible snapshot's author for an epoch held as a joiner — matching only
+   * the current one silently drops every prior epoch's snapshot. Empty/absent
+   * honors NO snapshot: the coalesce never guesses an authority itself.
    *
    * Per-epoch exactness isn't reachable here: which epoch's stream carried a
    * rumor is wire-only (`streamPk`) and deliberately not persisted beside it,
-   * and a snapshot rumor doesn't name its own epoch. The residual is that a
-   * refounder of one held epoch is accepted on another's snapshot — all of them
-   * are npubs that legitimately held that key, and a snapshot only seeds a state
-   * any newer firsthand entry supersedes.
+   * and a snapshot rumor doesn't name its own epoch. The residual is that an
+   * authority for one held epoch is accepted on another's snapshot — all of
+   * them are npubs that legitimately held that key, and a snapshot only seeds a
+   * state any newer firsthand entry supersedes.
    */
   snapshotAuthorities?: ReadonlySet<string>;
   /** Banned npubs (the Banlist fold) — their entries are dropped entirely. */

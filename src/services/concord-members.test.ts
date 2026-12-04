@@ -4,8 +4,9 @@
  *
  * The pure halves are pinned in `guestbook.test.ts`. What is proved here is
  * that they are handed the right things: the KICK gate resolved against the
- * folded roster, `banned` applied on both sides, `bannedAt` in seconds, and the
- * observed half read out of the store by the two chat kinds and no others.
+ * folded roster (KICK or BAN), `banned` applied on both sides, `bannedAt` in
+ * seconds, a joiner's snapshot authority judged by who the roster lets rotate
+ * the base, and the observed half read out of the store by every chat kind.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -15,7 +16,13 @@ import {
   getPublicKey,
 } from "nostr-tools/pure";
 
-import { bytesToHex, guestbookGroupKey, random32 } from "@/lib/concord/derive";
+import {
+  bytesToHex,
+  grantLocator,
+  guestbookGroupKey,
+  hex32,
+  random32,
+} from "@/lib/concord/derive";
 import type { FoldedControl } from "@/lib/concord/control";
 import {
   KIND_COMMENT,
@@ -24,6 +31,7 @@ import {
   KIND_MESSAGE,
   KIND_REACTION,
   KIND_SEAL_ENCRYPTED,
+  KIND_SNAPSHOT,
 } from "@/lib/concord/kinds";
 import { Permissions } from "@/lib/concord/roles";
 import { buildRumor, sealRumor, wrapSeal } from "@/lib/concord/stream";
@@ -232,6 +240,172 @@ describe("readStoredRoster", () => {
     // …and never from the Guestbook, which has nothing about them.
     expect(roster.coalesced.has(speaker.pk)).toBe(false);
   });
+
+  it("honors a kick from a BAN holder as it would one from a KICK holder (CORD-04 §6)", async () => {
+    // Lifting a Ban takes BAN and writes the departure as a Kick dated at the
+    // Ban, so that departure must stand wherever the lift does. The kick cites
+    // the actor's own Grant head, so the CORD-04 §5 sync floor is met and only
+    // the permission bit is under test.
+    const target = keyFor();
+    const lifter = keyFor();
+    await storeGuestbook(KIND_JOIN_LEAVE, "join", [], target.sk, 1000);
+    const eid = bytesToHex(grantLocator(communityId, hex32(lifter.pk)));
+    const hash = random32();
+    await storeGuestbook(
+      KIND_KICK,
+      "",
+      [
+        ["p", target.pk],
+        ["vac", eid, "1", bytesToHex(hash)],
+      ],
+      lifter.sk,
+      2000,
+    );
+    const withBit = (permissions: bigint) =>
+      folded({
+        roster: {
+          roles: [
+            {
+              roleId: "r1",
+              name: "Lifters",
+              position: 1,
+              permissions,
+              scope: { kind: "server" as const },
+              color: 0,
+            },
+          ],
+          grants: [{ member: lifter.pk, roleIds: ["r1"] }],
+        },
+        heads: new Map([[eid, { version: 1n, hash }]]),
+      });
+
+    const asBanHolder = await readStoredRoster(
+      community(),
+      withBit(Permissions.BAN),
+    );
+    expect(asBanHolder.coalesced.get(target.pk)?.state).toBe("kick");
+    expect(asBanHolder.members.has(target.pk)).toBe(false);
+
+    // The same kick from a holder of neither bit is dropped (CORD-04 §6).
+    const asNeither = await readStoredRoster(
+      community(),
+      withBit(Permissions.MANAGE_MESSAGES),
+    );
+    expect(asNeither.coalesced.get(target.pk)?.state).toBe("join");
+
+    // …and BAN buys no more than KICK does: the target must still be outranked.
+    const outranked = await readStoredRoster(
+      community(),
+      folded({
+        roster: {
+          roles: [
+            {
+              roleId: "r1",
+              name: "Lifters",
+              position: 1,
+              permissions: Permissions.BAN,
+              scope: { kind: "server" as const },
+              color: 0,
+            },
+          ],
+          grants: [
+            { member: lifter.pk, roleIds: ["r1"] },
+            { member: target.pk, roleIds: ["r1"] },
+          ],
+        },
+        heads: new Map([[eid, { version: 1n, hash }]]),
+      }),
+    );
+    expect(outranked.coalesced.get(target.pk)?.state).toBe("join");
+  });
+
+  it("seeds a joiner's epoch from the earliest snapshot of an npub the ROSTER lets rotate the base", async () => {
+    // A joiner holds the epoch with no refounder recorded (CORD-02 §5): the
+    // Refounding was sealed under a root they never had. The pick is judged by
+    // the fold — the owner, or an unbanned BAN holder — and nobody else.
+    const rotator = keyFor();
+    const member = keyFor();
+    const seeded = keyFor();
+    const decoy = keyFor();
+    const joiner: Community = {
+      ...community(),
+      rootEpoch: 1n,
+      heldRoots: [{ epoch: 1n, key: root }],
+    };
+    const snapshot = (author: Uint8Array, members: string[], ms: number) =>
+      storeGuestbook(
+        KIND_SNAPSHOT,
+        JSON.stringify(members),
+        [["snap", bytesToHex(random32()), "1", "1"]],
+        author,
+        ms,
+      );
+    // A plain member's snapshot, earliest of all: never a candidate.
+    await snapshot(member.sk, [decoy.pk], 1000);
+    await snapshot(rotator.sk, [seeded.pk], 5000);
+
+    const withBan = (grantee: string, banned: Set<string> = new Set()) =>
+      folded({
+        roster: {
+          roles: [
+            {
+              roleId: "r1",
+              name: "Rotators",
+              position: 1,
+              permissions: Permissions.BAN,
+              scope: { kind: "server" as const },
+              color: 0,
+            },
+          ],
+          grants: [{ member: grantee, roleIds: ["r1"] }],
+        },
+        banned,
+      });
+
+    // Nobody in the fold may rotate: no snapshot is honored, the owner's rank
+    // notwithstanding, because the owner published none.
+    const unseeded = await readStoredRoster(joiner, folded());
+    expect(unseeded.members.has(seeded.pk)).toBe(false);
+    expect(unseeded.members.has(decoy.pk)).toBe(false);
+
+    // The BAN holder's snapshot seeds; the member's still does not.
+    const byBanHolder = await readStoredRoster(joiner, withBan(rotator.pk));
+    expect(byBanHolder.members.has(seeded.pk)).toBe(true);
+    expect(byBanHolder.coalesced.get(seeded.pk)?.fromSnapshot).toBe(true);
+    expect(byBanHolder.members.has(decoy.pk)).toBe(false);
+
+    // A banned BAN holder is nobody (CORD-04 §4).
+    const bannedRotator = await readStoredRoster(
+      joiner,
+      withBan(rotator.pk, new Set([rotator.pk])),
+    );
+    expect(bannedRotator.members.has(seeded.pk)).toBe(false);
+
+    // The owner is a candidate through a snapshot they published.
+    const byOwner = await readStoredRoster(
+      joiner,
+      folded({ ownerHex: member.pk }),
+    );
+    expect(byOwner.members.has(decoy.pk)).toBe(true);
+    expect(byOwner.members.has(seeded.pk)).toBe(false);
+
+    // At genesis there is no snapshot to honor at all.
+    const genesis = await readStoredRoster(community(), withBan(rotator.pk));
+    expect(genesis.members.has(seeded.pk)).toBe(false);
+
+    // An ADOPTED epoch keeps the Rotator it verified: the recorded refounder,
+    // even where the joiner's rule would have picked another.
+    const adopted = await readStoredRoster(
+      {
+        ...joiner,
+        refounder: member.pk,
+        heldRoots: [{ epoch: 1n, key: root, refounder: member.pk }],
+      },
+      withBan(rotator.pk),
+    );
+    expect(adopted.members.has(decoy.pk)).toBe(true);
+    expect(adopted.members.has(seeded.pk)).toBe(false);
+  });
 });
 
 describe("the dissolution gate on kicks", () => {
@@ -379,14 +553,38 @@ describe("observedAuthors", () => {
     expect((await observedAuthors(idHex)).get(victim)).toBe(9000);
   });
 
-  it("counts messages and comments, and NOTHING else", async () => {
-    // A reaction is a weaker signal than a message: admitting it would put a
-    // departed member back on the roster for reacting once.
+  it("counts EVERY chat-plane kind — a reaction is an author seen publishing (CORD-02 §5)", async () => {
+    // "Every valid event a client decrypts names its real author, and an
+    // author seen publishing is observably present." A reaction is sealed
+    // under the same channel key a message is, so it proves presence as well.
     await write(admin, KIND_COMMENT, 3000, "04".repeat(32));
     await write(victim, KIND_REACTION, 8000, "05".repeat(32));
+    await write(owner, 5, 2000, "07".repeat(32));
     const seen = await observedAuthors(idHex);
     expect(seen.get(admin)).toBe(3000);
-    expect(seen.has(victim)).toBe(false);
+    expect(seen.get(victim)).toBe(8000);
+    expect(seen.get(owner)).toBe(2000);
+  });
+
+  it("counts chat rumors only — a guestbook entry is not a sighting", async () => {
+    // The Guestbook is folded by the coalesce, where a Leave is a departure,
+    // not presence; counting it here would re-admit everyone who ever left.
+    const leaver = keyFor();
+    await storeGuestbook(KIND_JOIN_LEAVE, "leave", [], leaver.sk, 3000);
+    expect((await observedAuthors(idHex)).has(leaver.pk)).toBe(false);
+  });
+
+  it("a reaction newer than a Leave re-enters the member; an older one does not", async () => {
+    // Observation counts FORWARD only, whatever the kind that was observed.
+    const returning = keyFor();
+    const gone = keyFor();
+    await storeGuestbook(KIND_JOIN_LEAVE, "leave", [], returning.sk, 3000);
+    await storeGuestbook(KIND_JOIN_LEAVE, "leave", [], gone.sk, 3000);
+    await write(returning.pk, KIND_REACTION, 4000, "08".repeat(32));
+    await write(gone.pk, KIND_REACTION, 2000, "09".repeat(32));
+    const roster = await readStoredRoster(community(), folded());
+    expect(roster.members.has(returning.pk)).toBe(true);
+    expect(roster.members.has(gone.pk)).toBe(false);
   });
 
   it("never crosses the community boundary", async () => {
