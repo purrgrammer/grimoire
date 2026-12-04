@@ -714,7 +714,16 @@ export function foldControlState(
   // snapshotIds is part of the key: attribution can change (a re-wrap arriving)
   // without the edition set changing, and must not serve a stale fold.
   const snapSig = snapshotIds ? [...snapshotIds].sort().join(",") : "";
-  const memoKey = `${cidHex}:${ownerHex}:${floorSig}:${snapSig}:${tracking ? "t" : ""}:${editions
+  // Held channel keys open sealed private metadata (CORD-03 §2), so an
+  // adopted channel rekey must not serve the fold that couldn't open it.
+  const keySig = (keys?.privateChannels ?? [])
+    .map(
+      (ch) =>
+        `${bytesToHex(ch.id)}@${[ch.epoch, ...(ch.priors ?? []).map((p) => p.epoch)].join("/")}`,
+    )
+    .sort()
+    .join(",");
+  const memoKey = `${cidHex}:${ownerHex}:${floorSig}:${snapSig}:${keySig}:${tracking ? "t" : ""}:${editions
     .map((e) => e.opened.rumorId)
     .sort()
     .join(",")}`;
