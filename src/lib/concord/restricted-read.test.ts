@@ -66,6 +66,10 @@ import {
   writeOpened,
 } from "@/services/concord-rumor-store";
 import { rowJudgesOf } from "@/services/concord-writer-judge";
+import { communityUnread } from "@/services/concord-reads";
+import { controlWriteTouches } from "@/services/concord-channel-resolve";
+import db from "@/services/db";
+import Dexie, { type ObservabilitySet } from "dexie";
 import accountManager from "@/services/accounts";
 import type { Conversation } from "@/types/chat";
 import { writerDeparturesOf } from "@/services/concord-members";
@@ -1157,6 +1161,79 @@ describe("review of #486", () => {
       ).toBe("mine, held");
     } finally {
       spy.mockRestore();
+    }
+  });
+});
+
+describe("other communities' unread totals follow the ledger (review of #486)", () => {
+  it("counts a community's total by its Channels' Writers ledger judges", async () => {
+    const r = restricted();
+    const alice = actor();
+    const bob = actor();
+    const opened = await openChatBatch(
+      [
+        await wrap(r, alice, Date.now() - 3 * MIN, {
+          writer: true,
+          tags: [
+            ["wepoch", "1"],
+            ["wcert", cert(r, alice.pk)],
+          ],
+          content: "certified",
+        }),
+        await wrap(r, bob, Date.now() - 2 * MIN, { content: "held one" }),
+        await wrap(r, bob, Date.now() - MIN, { content: "held two" }),
+      ],
+      r.channel,
+    );
+    await writeChatRumors(
+      r.c.cidHex,
+      opened.map((ev) => ({ ...ev, channel: ev.channelIdHex })),
+    );
+    const reader = actor().pk;
+    const judges = rowJudgesOf(r.community, r.folded, [], reader);
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const judged = await communityUnread(
+      reader,
+      r.c.cidHex,
+      [r.channel.idHex],
+      nowSecs,
+      new Set(),
+      judges,
+    );
+    expect(judged.count).toBe(1);
+  });
+
+  it("tells a control write from a chat write", async () => {
+    const r = restricted();
+    const seen: boolean[] = [];
+    const onWrite = (parts: ObservabilitySet) => {
+      seen.push(controlWriteTouches(parts, [r.c.cidHex]));
+    };
+    Dexie.on("storagemutated", onWrite);
+    try {
+      const opened = await openChatBatch(
+        [await wrap(r, actor(), Date.now() - MIN, { content: "chat" })],
+        r.channel,
+      );
+      await writeChatRumors(
+        r.c.cidHex,
+        opened.map((ev) => ({ ...ev, channel: ev.channelIdHex })),
+      );
+      await new Promise((res) => setTimeout(res, 20));
+      expect(seen.some(Boolean)).toBe(false);
+      await db.concordRumors.put({
+        id: "c0".repeat(32),
+        communityId: r.c.cidHex,
+        kind: 3308,
+        created_at: Math.floor(Date.now() / 1000),
+        pubkey: r.c.owner.pk,
+        content: "{}",
+        tags: [],
+      });
+      await new Promise((res) => setTimeout(res, 20));
+      expect(seen.some(Boolean)).toBe(true);
+    } finally {
+      Dexie.on("storagemutated").unsubscribe(onWrite);
     }
   });
 });

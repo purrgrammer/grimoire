@@ -414,6 +414,11 @@ export interface ChatModeration {
   reviewsHeld?: boolean;
   /** The reader: "its own posts it keeps" (CORD-03 §1 "Take-backs"). */
   self?: string;
+  /**
+   * The Community and Channel a held post counts against, for the 16 MiB
+   * Community budget (CORD-03 §1 "Held posts"). Set with `judgeWrite`.
+   */
+  heldScope?: { communityIdHex: string; channelIdHex: string };
 }
 
 /** CORD-03 §1: at most this many held wraps per Channel, and per author. */
@@ -421,6 +426,65 @@ export const HELD_CHANNEL_CAP = 500;
 export const HELD_AUTHOR_CAP = 50;
 /** CORD-03 §1: "4 MiB of them" per Channel. */
 export const HELD_CHANNEL_BYTES = 4 * 1024 * 1024;
+
+/** CORD-03 §1: "past a Community's 16 MiB". */
+export const HELD_COMMUNITY_BYTES = 16 * 1024 * 1024;
+
+/**
+ * How many held wraps each Channel keeps under the Community budget: "past a
+ * Community's 16 MiB, the Channel holding the most gives up its furthest
+ * first, so one Channel's flood never empties another." Each list is a
+ * Channel's held wrap sizes after its own caps, nearest to now first. Ties
+ * between Channels holding as much go to the lower channel id.
+ */
+export function communityHeldKeep(
+  perChannel: ReadonlyMap<string, readonly number[]>,
+  budget: number = HELD_COMMUNITY_BYTES,
+): Map<string, number> {
+  const keep = new Map<string, number>();
+  const bytes = new Map<string, number>();
+  let total = 0;
+  for (const [channel, sizes] of perChannel) {
+    keep.set(channel, sizes.length);
+    const sum = sizes.reduce((n, s) => n + s, 0);
+    bytes.set(channel, sum);
+    total += sum;
+  }
+  while (total > budget) {
+    let most: string | undefined;
+    for (const [channel, sum] of bytes) {
+      if ((keep.get(channel) ?? 0) === 0) continue;
+      const held = bytes.get(most ?? "") ?? -1;
+      if (
+        most === undefined ||
+        sum > held ||
+        (sum === held && channel < most)
+      ) {
+        most = channel;
+      }
+    }
+    if (most === undefined) break;
+    const n = keep.get(most)! - 1;
+    const size = perChannel.get(most)![n];
+    keep.set(most, n);
+    bytes.set(most, bytes.get(most)! - size);
+    total -= size;
+  }
+  return keep;
+}
+
+/**
+ * Each Channel's held wrap sizes as this session last folded them, per
+ * Community: what the Community budget is judged over. A Channel not folded
+ * this session holds nothing here, so the budget is judged over what the
+ * reader has read, like the held posts themselves.
+ */
+const heldSizes = new Map<string, Map<string, number[]>>();
+
+/** Forget the held sizes (tests; an account switch). */
+export function _resetHeldBudgetForTests(): void {
+  heldSizes.clear();
+}
 
 /** NIP-44 v2's padded plaintext length. */
 function nip44PaddedLen(len: number): number {
@@ -630,7 +694,7 @@ function writerJudge(
   ledger: WritersView,
   nowSecs: number,
   context: WriterContext | undefined,
-): Pick<ChatModeration, "judgeWrite" | "reviewsHeld" | "self"> {
+): Pick<ChatModeration, "judgeWrite" | "reviewsHeld" | "self" | "heldScope"> {
   const verdicts = new Map<string, WriterVerdict>();
   const departures = (member: string) => context?.departures?.get(member) ?? [];
   // "A member who left or was removed is no writer or manager"; the owner is
@@ -677,6 +741,7 @@ function writerJudge(
       }
       return verdict;
     },
+    heldScope: { communityIdHex, channelIdHex },
     ...(self
       ? {
           self,
@@ -1023,6 +1088,8 @@ export function foldTimeline(
     const nowMs = nowSecs * 1000;
     const perAuthor = new Map<string, number>();
     let bytes = 0;
+    const kept: OpenedChat[] = [];
+    const keptSizes: number[] = [];
     // Once a post overflows the byte budget, everything farther goes too:
     // "those dated furthest from now going first".
     let bytesFull = false;
@@ -1052,6 +1119,24 @@ export function foldTimeline(
       bytes += size;
       perAuthor.set(ev.author, n + 1);
       heldIds.add(ev.rumorId);
+      keptSizes.push(size);
+      kept.push(ev);
+    }
+    // Then the Community's 16 MiB, across the Channels this session folded.
+    // Only a fold that reviews held posts records or reads it: a search, or a
+    // fold for a reader who manages nothing, holds nothing and must not erase
+    // what a manager's fold recorded.
+    const scope = moderation?.reviewsHeld ? moderation.heldScope : undefined;
+    if (scope) {
+      let channels = heldSizes.get(scope.communityIdHex);
+      if (!channels)
+        heldSizes.set(scope.communityIdHex, (channels = new Map()));
+      channels.set(scope.channelIdHex, keptSizes);
+      const keep = communityHeldKeep(channels).get(scope.channelIdHex) ?? 0;
+      for (const ev of kept.slice(keep)) {
+        heldIds.delete(ev.rumorId);
+        byId.delete(ev.rumorId);
+      }
     }
   }
 

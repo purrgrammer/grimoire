@@ -1485,16 +1485,21 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     // The SAME wiring local search folds with — see `chatModerationOf`. A
     // search result the timeline would refuse to render is the one failure
     // search cannot have.
+    const moderation = chatModerationOf(
+      folded,
+      community.id,
+      identifier.channelId,
+      await this.timeouts(community, folded),
+      undefined,
+      await this.writerContext(community, folded),
+    );
+    // A page of older history holds only that page's posts: it records
+    // nothing toward the Community's held budget, which the timeline window
+    // judges (CORD-03 §1 "Held posts").
+    if (options?.before !== undefined) delete moderation.heldScope;
     const timeline = foldTimeline(
       filterEpochCutoff(opened, channel),
-      chatModerationOf(
-        folded,
-        community.id,
-        identifier.channelId,
-        await this.timeouts(community, folded),
-        undefined,
-        await this.writerContext(community, folded),
-      ),
+      moderation,
     );
 
     const conversationId = conversationIdOf(identifier);

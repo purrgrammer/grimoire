@@ -27,6 +27,7 @@
 
 import { CHAT_HOLD_SKEW_SECS } from "@/lib/concord/clock";
 import { channelUnreadSummary } from "@/services/concord-rumor-store";
+import type { RowStands } from "@/services/concord-writer-judge";
 import db, { type ChatReadRow } from "@/services/db";
 import type { ChatProtocol } from "@/types/chat";
 
@@ -283,6 +284,11 @@ export async function communityUnread(
   nowSecs: number = Math.floor(Date.now() / 1000),
   /** The community's banned authors, whose messages the timeline hides. */
   bannedAuthors?: ReadonlySet<string>,
+  /**
+   * The Writers ledger judges of its Channels that keep one (CORD-03 §1): a
+   * held post is "never counted as unread".
+   */
+  judges?: ReadonlyMap<string, RowStands>,
 ): Promise<CommunityUnread> {
   const total: CommunityUnread = { count: 0, mention: false };
   if (!pubkey || !communityId || channelIdsHex.length === 0) return total;
@@ -295,6 +301,7 @@ export async function communityUnread(
       maxFutureSecs: CONCORD_READ_MAX_FUTURE_SECS,
       selfPubkey: pubkey,
       ...(bannedAuthors ? { bannedAuthors } : {}),
+      ...(judges?.has(id) ? { stands: judges.get(id) } : {}),
     });
     total.count += summary.count;
     total.mention = total.mention || summary.mention;
