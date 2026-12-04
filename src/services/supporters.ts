@@ -100,7 +100,12 @@ class SupportersService {
             this.processZapReceipt(event);
           },
           error: (error) => {
-            console.error("[Supporters] Zap receipt request error:", error);
+            // v7 errors a request once every relay has failed; v6's loader
+            // just completed. Nothing to do but try again next session.
+            console.warn(
+              "[Supporters] No relay answered for zap receipts:",
+              error,
+            );
           },
         });
 
