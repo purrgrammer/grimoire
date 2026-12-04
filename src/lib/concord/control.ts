@@ -76,6 +76,12 @@ import {
   type ChannelMetadata,
   type CommunityMetadata,
 } from "@/lib/concord/types";
+import {
+  foldRolesV2,
+  loadRolesV2,
+  needsRolesV2,
+  type RolesV2Keys,
+} from "@/lib/concord/roles-v2";
 import { bootstrapHead, fold, type Edition } from "@/lib/concord/version";
 
 // ── Parsing ──────────────────────────────────────────────────────────────────
@@ -178,6 +184,11 @@ export interface FoldedControl {
    * next sweep must re-read the whole plane (`markControlPlaneStale`).
    */
   incomplete: string[];
+  /**
+   * The Community is on Roles v2 (CORD-04 §2) and this fold came from
+   * `@applesauce/concord` (`roles-v2.ts`). Absent on the legacy Roster.
+   */
+  rolesV2?: true;
 }
 
 // ── Head selection ───────────────────────────────────────────────────────────
@@ -637,6 +648,38 @@ function authorizeDelegation(
 
 // ── The fold ─────────────────────────────────────────────────────────────────
 
+/**
+ * Make `foldControlState` ready for this edition set: loads the Roles v2 fold
+ * (`@applesauce/concord`) when the set may have switched the Community.
+ * Every caller awaits this first; the fold itself stays synchronous.
+ */
+export async function prepareControlFold(
+  editions: ParsedEdition[],
+  communityId: Uint8Array,
+): Promise<void> {
+  if (needsRolesV2(editions, communityId)) await loadRolesV2();
+}
+
+/**
+ * Narrow to the compaction snapshot entity by entity, as `headCandidates`'
+ * snapshot arm does: an entity with a re-wrapped edition folds from those
+ * alone; one the Refounding has not re-wrapped yet (it is resumable, not
+ * atomic — CORD-06 §5) keeps every edition held, so a half-published
+ * compaction never strips a Grant, `@everyone` or the Banlist.
+ */
+function snapshotPerEntity(
+  editions: ParsedEdition[],
+  snapshotIds: Set<string>,
+): ParsedEdition[] {
+  const key = (e: ParsedEdition) => `${e.vsk}:${bytesToHex(e.entityId)}`;
+  const compacted = new Set<string>();
+  for (const e of editions)
+    if (snapshotIds.has(e.opened.rumorId)) compacted.add(key(e));
+  return editions.filter(
+    (e) => !compacted.has(key(e)) || snapshotIds.has(e.opened.rumorId),
+  );
+}
+
 /** Fold-once memo, keyed on the community + the exact edition set. */
 const foldMemo = new Map<string, FoldedControl>();
 
@@ -658,6 +701,8 @@ export function foldControlState(
   ownerHex: string,
   priorHeads?: Map<string, EntityHead>,
   snapshotIds?: Set<string>,
+  tracking = false,
+  keys?: RolesV2Keys,
 ): FoldedControl {
   const cidHex = bytesToHex(communityId);
   const floorSig = priorHeads
@@ -669,12 +714,34 @@ export function foldControlState(
   // snapshotIds is part of the key: attribution can change (a re-wrap arriving)
   // without the edition set changing, and must not serve a stale fold.
   const snapSig = snapshotIds ? [...snapshotIds].sort().join(",") : "";
-  const memoKey = `${cidHex}:${ownerHex}:${floorSig}:${snapSig}:${editions
+  const memoKey = `${cidHex}:${ownerHex}:${floorSig}:${snapSig}:${tracking ? "t" : ""}:${editions
     .map((e) => e.opened.rumorId)
     .sort()
     .join(",")}`;
   const hit = foldMemo.get(memoKey);
   if (hit) return hit;
+
+  // A Community on Roles v2 (CORD-04 §2) folds by `@applesauce/concord`, whole:
+  // the move changes who is authorized for every entity, not just the Roles,
+  // so a mixed fold would have no single answer. The legacy Roster below stays
+  // grimoire's own for every Community that never published `@everyone`.
+  // A Refounded Community folds its current-epoch snapshot, as the legacy
+  // fold's snapshot arm does: older epochs' fragments would anchor a chain
+  // the compaction left dangling, seat a stale head and report it incomplete
+  // on every sweep (CORD-06 §3).
+  const v2 = foldRolesV2(
+    snapshotIds ? snapshotPerEntity(editions, snapshotIds) : editions,
+    communityId,
+    ownerHex,
+    tracking,
+    keys,
+  );
+  if (v2) {
+    for (const k of foldMemo.keys())
+      if (k.startsWith(`${cidHex}:`)) foldMemo.delete(k);
+    foldMemo.set(memoKey, v2);
+    return v2;
+  }
 
   const first = foldOnce(
     editions,

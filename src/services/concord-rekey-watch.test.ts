@@ -16,7 +16,14 @@ import {
 } from "nostr-tools";
 import type { NostrEvent } from "nostr-tools";
 
-import type { FoldedControl } from "@/lib/concord/control";
+import {
+  _resetControlMemosForTests,
+  foldControlState,
+  openControlEditions,
+  type FoldedControl,
+} from "@/lib/concord/control";
+import { _resetRolesV2ForTests, loadRolesV2 } from "@/lib/concord/roles-v2";
+import { actor, EVERYONE_DEFAULTS, v2Community } from "@/test/concord-roles-v2";
 import {
   baseRekeyGroupKey,
   bytesToHex,
@@ -1764,5 +1771,91 @@ describe("the rekey cursor", () => {
     }
     await watchBaseRekey(community(), folded(), viewer, JOINED_MS, { pool });
     expect(relay.reqFilters()[1].since).toBeUndefined();
+  });
+});
+
+describe("a Refounding under Roles v2 authority (CORD-04 §2)", () => {
+  // The flag day: a client folding only the legacy Roster reads a v2 admin as
+  // roleless, drops their Refounding on the BAN check, and freezes at this
+  // epoch. Here the fold is the real one, over hand-minted v2 editions.
+  const nextEpoch = 2n;
+  const newRoot = random32();
+
+  async function v2Fold() {
+    _resetControlMemosForTests();
+    _resetRolesV2ForTests();
+    await loadRolesV2();
+    const owner = actor();
+    const c = v2Community({ owner, cid: communityId });
+    const roleId = random32();
+    const everyone = c.edition({
+      vsk: "13",
+      eid: c.everyone,
+      content: { permissions: EVERYONE_DEFAULTS.toString() },
+      by: owner,
+    });
+    const role = c.edition({
+      vsk: "13",
+      eid: roleId,
+      content: {
+        role_id: bytesToHex(roleId),
+        name: "Admins",
+        rank: "M",
+        permissions: (Permissions.BAN | Permissions.MANAGE_ROLES).toString(),
+        color: 0,
+      },
+      by: owner,
+    });
+    // The rotator of this file is the v2 admin.
+    const grant = c.edition({
+      vsk: "3",
+      eid: c.grantEid(rotator),
+      content: { member: rotator, role_ids: [bytesToHex(roleId)] },
+      by: owner,
+    });
+    const fold = foldControlState(
+      openControlEditions([everyone.event, role.event, grant.event]),
+      communityId,
+      owner.pk,
+    );
+    return {
+      owner: owner.pk,
+      fold,
+      vac: ["vac", ...c.vac(rotator, 1n, grant.hash)],
+    };
+  }
+
+  it("adopts a Refounding signed by a Roles v2 admin", async () => {
+    const { owner, fold, vac } = await v2Fold();
+    expect(fold.rolesV2).toBe(true);
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: baseRekeyGroupKey(root, communityId, nextEpoch),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [
+            blobForMe(
+              wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+              ROOT_SCOPE_HEX,
+              nextEpoch,
+            ),
+            blobFor(owner, ROOT_SCOPE_HEX, nextEpoch),
+          ],
+          vac,
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      (
+        await watchBaseRekey(community({ owner }), fold, viewer, JOINED_MS, {
+          pool,
+        })
+      ).adopted,
+    ).toBe(true);
   });
 });

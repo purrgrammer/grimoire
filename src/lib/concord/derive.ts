@@ -39,6 +39,7 @@ const LABEL_VOICE_SENDER = "concord/voice-sender";
 const LABEL_DISSOLVED = "concord/dissolved";
 const LABEL_GRANT = "concord/grant";
 const LABEL_BANLIST = "concord/banlist";
+const LABEL_EVERYONE = "concord/everyone";
 const LABEL_INVITE_LINKS = "concord/invite-links";
 const LABEL_PINS = "concord/pins";
 const LABEL_INVITE_KEY = "concord/invite-key";
@@ -554,6 +555,12 @@ export function pinsLocator(
 export function banlistLocator(communityId: Uint8Array): Uint8Array {
   assert32("communityId", communityId);
   return hkdf32(communityId, buildInfo(LABEL_BANLIST, ZERO32));
+}
+
+/** The `@everyone` Role coordinate (CORD-04 §2). */
+export function everyoneLocator(communityId: Uint8Array): Uint8Array {
+  assert32("communityId", communityId);
+  return hkdf32(communityId, buildInfo(LABEL_EVERYONE, ZERO32));
 }
 
 /** A creator's invite-link Registry coordinate (CORD-05 §5). */

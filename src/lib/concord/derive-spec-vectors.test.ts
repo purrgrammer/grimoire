@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   banlistLocator,
+  everyoneLocator,
   baseRekeyGroupKey,
   bytesToHex,
   channelGroupKey,
@@ -51,6 +52,9 @@ describe("CORD-02 Appendix A.6 test vectors (spec 7e4eb23)", () => {
     );
     expect(bytesToHex(banlistLocator(C01))).toBe(
       "cf2767777adcceb8a2ce51d5c3d3c20de9c74bf4867bc2373e5b12eacb5c73d8",
+    );
+    expect(bytesToHex(everyoneLocator(C01))).toBe(
+      "3fbe677b7b2bbddc50d08a428d4e61c8e4c7fdba586d13f1b0f421ab906eeebd",
     );
     expect(bytesToHex(pinsLocator(C01, C02))).toBe(
       "6e1aa2cb6c78baed7d417d2f6432b1b651b8b605db58515d0749f400b0593a00",
