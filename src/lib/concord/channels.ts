@@ -255,7 +255,14 @@ function writersStampOf(
   const view = folded?.writers?.get(channelIdHex);
   if (!view) return undefined;
   return JSON.stringify([
-    view.windows.map((w) => [w.epoch, w.from, w.to, !!w.locked, !!w.retired]),
+    view.windows.map((w) => [
+      w.epoch,
+      w.from,
+      w.to,
+      !!w.locked,
+      !!w.retired,
+      [...w.stops].sort(),
+    ]),
     view.openWindows.map((o) => [o.from, o.to]),
     view.active ? [view.active.epoch, view.active.locked] : null,
     view.seal ? [view.seal.run, view.seal.until] : null,

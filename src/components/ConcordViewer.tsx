@@ -241,10 +241,18 @@ export function ConcordViewer({
   // reader is not looking at — which is the case a per-channel count alone
   // cannot serve.
   const channelIds = useMemo(() => channels.map((ch) => ch.idHex), [channels]);
+  const writerSource = useMemo(
+    () =>
+      community && state?.folded.writers?.size
+        ? { community, folded: state.folded }
+        : undefined,
+    [community, state],
+  );
   const unread = useConcordUnread(
     community?.idHex,
     channelIds,
     state?.folded.banned,
+    writerSource,
   );
   const totals = useConcordUnreadTotals(communities);
 

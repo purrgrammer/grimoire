@@ -388,6 +388,41 @@ export interface ChatModeration {
 /** CORD-03 §1: at most this many held wraps per Channel, and per author. */
 export const HELD_CHANNEL_CAP = 500;
 export const HELD_AUTHOR_CAP = 50;
+/** CORD-03 §1: "4 MiB of them" per Channel. */
+export const HELD_CHANNEL_BYTES = 4 * 1024 * 1024;
+
+/** NIP-44 v2's padded plaintext length. */
+function nip44PaddedLen(len: number): number {
+  if (len <= 32) return 32;
+  const next = 1 << (Math.floor(Math.log2(len - 1)) + 1);
+  const chunk = next <= 256 ? 32 : next / 8;
+  return chunk * (Math.floor((len - 1) / chunk) + 1);
+}
+
+/** The base64 length of a NIP-44 v2 payload over `len` plaintext bytes. */
+function nip44PayloadLen(len: number): number {
+  // version + nonce + length prefix + padded plaintext + MAC
+  return Math.ceil((1 + 32 + 2 + nip44PaddedLen(len) + 32) / 3) * 4;
+}
+
+/** What a signed event's JSON adds around its `content` and `tags`. */
+const EVENT_FRAME_BYTES = 360;
+
+/**
+ * The size of the wrap that carried a rumor, estimated from the rumor: the
+ * store keeps rumors, not wraps, and the held cap is counted in wraps. An
+ * encrypted seal around the rumor, an encrypted wrap around the seal.
+ */
+export function estimatedWrapBytes(ev: {
+  content: string;
+  tags: string[][];
+}): number {
+  const rumor =
+    new TextEncoder().encode(JSON.stringify([ev.content, ev.tags])).length +
+    EVENT_FRAME_BYTES;
+  const seal = nip44PayloadLen(rumor) + EVENT_FRAME_BYTES;
+  return nip44PayloadLen(seal) + EVENT_FRAME_BYTES + 80;
+}
 
 /** The Community facts a Writers ledger judgment reads (CORD-03 §1). */
 export interface WriterContext {
@@ -934,12 +969,16 @@ export function foldTimeline(
     if (isTimelinePostKind(ev.kind)) byId.set(ev.rumorId, ev);
   }
 
-  // A Channel holds at most 500 held wraps, 50 from any one author, "those
-  // dated furthest from now going first".
+  // A Channel holds at most 500 held wraps, 4 MiB of them and 50 from any one
+  // author, "those dated furthest from now going first".
   const heldIds = new Set<string>();
   {
     const nowMs = nowSecs * 1000;
     const perAuthor = new Map<string, number>();
+    let bytes = 0;
+    // Once a post overflows the byte budget, everything farther goes too:
+    // "those dated furthest from now going first".
+    let bytesFull = false;
     held.sort(
       (a, b) =>
         Math.abs(a.ms - nowMs) - Math.abs(b.ms - nowMs) ||
@@ -947,10 +986,23 @@ export function foldTimeline(
     );
     for (const ev of held) {
       const n = perAuthor.get(ev.author) ?? 0;
-      if (heldIds.size >= HELD_CHANNEL_CAP || n >= HELD_AUTHOR_CAP) {
+      const size = estimatedWrapBytes(ev);
+      if (
+        !bytesFull &&
+        n < HELD_AUTHOR_CAP &&
+        bytes + size > HELD_CHANNEL_BYTES
+      ) {
+        bytesFull = true;
+      }
+      if (
+        heldIds.size >= HELD_CHANNEL_CAP ||
+        n >= HELD_AUTHOR_CAP ||
+        bytesFull
+      ) {
         byId.delete(ev.rumorId);
         continue;
       }
+      bytes += size;
       perAuthor.set(ev.author, n + 1);
       heldIds.add(ev.rumorId);
     }

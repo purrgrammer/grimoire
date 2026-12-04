@@ -11,7 +11,15 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { finalizeEvent } from "nostr-tools/pure";
 import type { NostrEvent } from "nostr-tools";
 import { RelayPool } from "applesauce-relay";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   _resetControlMemosForTests,
@@ -23,7 +31,9 @@ import { channelsView } from "./channels";
 import {
   _resetChatDecodeForTests,
   chatModerationOf,
+  estimatedWrapBytes,
   foldTimeline,
+  HELD_CHANNEL_BYTES,
   openChatBatch,
   writerContextOf,
   type WriterContext,
@@ -49,7 +59,14 @@ import { buildWireSpec } from "./wire-spec";
 import { inQuietSpan, writerCertificateId } from "./writers";
 import { ConcordAdapter } from "@/lib/chat/adapters/concord-adapter";
 import { syncChannel } from "@/services/concord-channel-sync";
-import { writeChatRumors, writeOpened } from "@/services/concord-rumor-store";
+import {
+  channelRumorsSince,
+  channelUnreadSummary,
+  writeChatRumors,
+  writeOpened,
+} from "@/services/concord-rumor-store";
+import { rowJudgesOf } from "@/services/concord-writer-judge";
+import accountManager from "@/services/accounts";
 import type { Conversation } from "@/types/chat";
 import { writerDeparturesOf } from "@/services/concord-members";
 import { startMockRelay, type MockRelay } from "@/test/mock-relay";
@@ -844,5 +861,302 @@ describe("the Writers ledger stamp a presence watch keys on (review of #485)", (
     expect(lockedNow.channel.presenceStands!(actor().pk, Date.now())).toBe(
       false,
     );
+  });
+});
+
+// ── Badges, notifications and byte caps (B3b) ───────────────────────────────
+
+describe("unread and notify by the Writers ledger (CORD-03 §1 Held posts)", () => {
+  it("counts a certified writer post and not a read-address post the ledger holds", async () => {
+    const r = restricted();
+    const alice = actor();
+    const bob = actor();
+    const opened = await openChatBatch(
+      [
+        await wrap(r, alice, Date.now() - 2 * MIN, {
+          writer: true,
+          tags: [
+            ["wepoch", "1"],
+            ["wcert", cert(r, alice.pk)],
+          ],
+          content: "certified",
+        }),
+        await wrap(r, bob, Date.now() - MIN, {
+          content: "held at the read address",
+        }),
+      ],
+      r.channel,
+    );
+    expect(opened).toHaveLength(2);
+    await writeChatRumors(
+      r.c.cidHex,
+      opened.map((ev) => ({ ...ev, channel: ev.channelIdHex })),
+    );
+    const stands = rowJudgesOf(r.community, r.folded, [], actor().pk).get(
+      r.channel.idHex,
+    );
+    expect(stands).toBeDefined();
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const summary = await channelUnreadSummary(r.c.cidHex, r.channel.idHex, {
+      after: 0,
+      nowSecs,
+      maxFutureSecs: 60,
+      stands: stands!,
+    });
+    expect(summary.count).toBe(1);
+    const rows = await channelRumorsSince(r.c.cidHex, r.channel.idHex, {
+      after: 0,
+      nowSecs,
+      maxFutureSecs: 60,
+      stands: stands!,
+    });
+    expect(rows.map((row) => row.content)).toEqual(["certified"]);
+    // Without a judge, as before: the writer row never counts, the read row does.
+    const unjudged = await channelUnreadSummary(r.c.cidHex, r.channel.idHex, {
+      after: 0,
+      nowSecs,
+      maxFutureSecs: 60,
+    });
+    expect(unjudged.count).toBe(1);
+    expect(
+      (
+        await channelRumorsSince(r.c.cidHex, r.channel.idHex, {
+          after: 0,
+          nowSecs,
+          maxFutureSecs: 60,
+        })
+      ).map((row) => row.content),
+    ).toEqual(["held at the read address"]);
+  });
+
+  it("keeps no judge for a Channel without a ledger, and never throws on a bad row", () => {
+    const r = restricted();
+    const judges = rowJudgesOf(r.community, r.folded, [], undefined);
+    expect([...judges.keys()]).toEqual([r.channel.idHex]);
+    const stands = judges.get(r.channel.idHex)!;
+    expect(
+      stands({
+        id: "zz",
+        communityId: r.c.cidHex,
+        pubkey: "not hex",
+        kind: 9,
+        created_at: Number.NaN,
+        content: "",
+        tags: [["wepoch", "x"]],
+      } as never),
+    ).toBe(false);
+  });
+});
+
+describe("held posts' byte cap (CORD-03 §1: 4 MiB of them)", () => {
+  it("estimates a wrap no smaller than the real one", async () => {
+    const r = restricted();
+    for (const size of [1, 500, 5_000, 30_000]) {
+      const w = await wrap(r, actor(), Date.now() - MIN, {
+        content: "x".repeat(size),
+      });
+      const real = JSON.stringify(w).length;
+      const est = estimatedWrapBytes({
+        content: "x".repeat(size),
+        tags: w.tags,
+      });
+      expect(est).toBeGreaterThanOrEqual(real * 0.95);
+      expect(est).toBeLessThanOrEqual(real * 1.25 + 600);
+    }
+  });
+
+  it("flags held messages only up to 4 MiB, nearest to now first", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const big = "y".repeat(150_000);
+    const evs = Array.from({ length: 40 }, (_, i) => ({
+      rumorId: i.toString(16).padStart(64, "0"),
+      author: i.toString(16).padStart(64, "a"),
+      kind: 9,
+      content: big,
+      tags: [],
+      ms: (now - 60 - i) * 1000,
+      createdAt: now - 60 - i,
+      channelIdHex: "00".repeat(32),
+      epoch: 0n,
+    }));
+    const t = foldTimeline(
+      evs,
+      {
+        banned: new Set(),
+        canDelete: () => false,
+        judgeWrite: () => "held",
+        reviewsHeld: true,
+      },
+      now,
+    );
+    const shown = t.messages.length;
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(40);
+    expect(shown * estimatedWrapBytes(evs[0])).toBeLessThanOrEqual(
+      HELD_CHANNEL_BYTES,
+    );
+    // The nearest to now stay.
+    expect(t.messages.map((m) => m.rumorId)).toContain(evs[0].rumorId);
+    expect(t.messages.map((m) => m.rumorId)).not.toContain(evs[39].rumorId);
+  });
+});
+
+describe("reply previews by the Writers ledger (B3b)", () => {
+  it("previews no read-address post the ledger holds, and a certified writer post", async () => {
+    const r = restricted();
+    const alice = actor();
+    const bob = actor();
+    const opened = await openChatBatch(
+      [
+        await wrap(r, alice, Date.now() - 2 * MIN, {
+          writer: true,
+          tags: [
+            ["wepoch", "1"],
+            ["wcert", cert(r, alice.pk)],
+          ],
+          content: "certified",
+        }),
+        await wrap(r, bob, Date.now() - MIN, { content: "held" }),
+      ],
+      r.channel,
+    );
+    await writeChatRumors(
+      r.c.cidHex,
+      opened.map((ev) => ({ ...ev, channel: ev.channelIdHex })),
+    );
+    const adapter = new ConcordAdapter();
+    (adapter as unknown as { resolve: () => Promise<unknown> }).resolve =
+      async () => ({
+        community: r.community,
+        channel: r.channel,
+        folded: r.folded,
+      });
+    const conversation = {
+      id: `${r.c.cidHex}:${r.channel.idHex}`,
+    } as Conversation;
+    const byContent = (c: string) => opened.find((ev) => ev.content === c)!;
+    expect(
+      await adapter.loadReplyMessage(conversation, {
+        id: byContent("held").rumorId,
+      }),
+    ).toBeNull();
+    expect(
+      (
+        await adapter.loadReplyMessage(conversation, {
+          id: byContent("certified").rumorId,
+        })
+      )?.content,
+    ).toBe("certified");
+  });
+});
+
+describe("review of #486", () => {
+  it("never drops a nearer held post for the byte cap while keeping a farther one", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const big = "y".repeat(150_000);
+    const mk = (i: number, ageSecs: number, content: string) => ({
+      rumorId: i.toString(16).padStart(64, "0"),
+      author: i.toString(16).padStart(64, "a"),
+      kind: 9,
+      content,
+      tags: [],
+      ms: (now - ageSecs) * 1000,
+      createdAt: now - ageSecs,
+      channelIdHex: "00".repeat(32),
+      epoch: 0n,
+    });
+    const near = Array.from({ length: 16 }, (_, i) => mk(i, 60 + i, big));
+    const far = mk(99, 86_400, "small and a day old");
+    const t = foldTimeline(
+      [...near, far],
+      {
+        banned: new Set(),
+        canDelete: () => false,
+        judgeWrite: () => "held",
+        reviewsHeld: true,
+      },
+      now,
+    );
+    const kept = new Set(t.messages.map((m) => m.rumorId));
+    expect(kept.has(far.rumorId)).toBe(false);
+    const nearKept = near.filter((e) => kept.has(e.rumorId)).length;
+    expect(nearKept).toBeGreaterThan(0);
+    // Kept are exactly the nearest ones.
+    expect(near.slice(0, nearKept).every((e) => kept.has(e.rumorId))).toBe(
+      true,
+    );
+  });
+
+  it("moves the Writers stamp on a stop, which moves no address", () => {
+    const c = v2Community();
+    const ch = random32();
+    const writer = writerGroupKey(random32(), ch, 1);
+    const certifier = actor();
+    const at = (Math.floor(Date.now() / 1000) - 30 * 60) * 1000;
+    const entries: Array<Record<string, unknown> & { at: number }> = [
+      {
+        at,
+        epoch: 1,
+        writer: writer.pk,
+        root: 0,
+        by: c.owner.pk,
+        certifier: certifier.pk,
+      },
+    ];
+    const view = (es: typeof entries) => {
+      const community = communityOf(c);
+      const folded = foldControlState(
+        openControlEditions([...base(c, ch), ...writersChain(c, ch, es)]),
+        c.cid,
+        c.owner.pk,
+        undefined,
+        undefined,
+        true,
+        community,
+      );
+      return channelsView(community, folded).find(
+        (x) => x.idHex === bytesToHex(ch),
+      )!;
+    };
+    const before = view(entries);
+    const after = view([...entries, { at: at + 5 * MIN, stop: actor().pk }]);
+    expect(after.writers).toEqual(before.writers);
+    expect(after.writersStamp).not.toBe(before.writersStamp);
+  });
+
+  it("previews the reader's own held post, which its timeline keeps", async () => {
+    const r = restricted();
+    const bob = actor();
+    const [held] = await openChatBatch(
+      [await wrap(r, bob, Date.now() - MIN, { content: "mine, held" })],
+      r.channel,
+    );
+    await writeChatRumors(r.c.cidHex, [{ ...held, channel: r.channel.idHex }]);
+    const adapter = new ConcordAdapter();
+    (adapter as unknown as { resolve: () => Promise<unknown> }).resolve =
+      async () => ({
+        community: r.community,
+        channel: r.channel,
+        folded: r.folded,
+      });
+    const conversation = {
+      id: `${r.c.cidHex}:${r.channel.idHex}`,
+    } as Conversation;
+    const spy = vi.spyOn(accountManager.active$, "value", "get");
+    try {
+      spy.mockReturnValue(undefined);
+      expect(
+        await adapter.loadReplyMessage(conversation, { id: held.rumorId }),
+      ).toBeNull();
+      spy.mockReturnValue({
+        pubkey: bob.pk,
+      } as unknown as typeof accountManager.active$.value);
+      expect(
+        (await adapter.loadReplyMessage(conversation, { id: held.rumorId }))
+          ?.content,
+      ).toBe("mine, held");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

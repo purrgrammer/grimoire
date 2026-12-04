@@ -33,7 +33,9 @@ import {
   invalidateChannelDirectory,
   resolveChannel,
 } from "@/services/concord-channel-directory";
+import { resolveChannel as resolveFold } from "@/services/concord-channel-resolve";
 import { resolveLevel } from "@/services/concord-notif-prefs";
+import { readRowJudges } from "@/services/concord-writer-judge";
 import {
   CONCORD_READ_MAX_FUTURE_SECS,
   readLastRead,
@@ -133,6 +135,16 @@ export function useConcordNotifier(): void {
       );
       if (!live) return;
       const nowSecs = Math.floor(Date.now() / 1000);
+      // A held post is never "notified" (CORD-03 §1); a certified writer post
+      // is. A channel this can't resolve falls back to skipping writer rows.
+      const stands = await resolveFold(entry.communityId, channelIdHex)
+        .then(async ({ community, folded }) =>
+          (await readRowJudges(community, folded, pubkey)).get(
+            channelIdHex.toLowerCase(),
+          ),
+        )
+        .catch(() => undefined);
+      if (!live) return;
       const rows = await channelRumorsSince(entry.communityId, channelIdHex, {
         // The floor and the stamp both bound the scan, so a channel read an
         // hour ago does not re-read an hour of rows on every ring.
@@ -141,6 +153,7 @@ export function useConcordNotifier(): void {
         maxFutureSecs: CONCORD_READ_MAX_FUTURE_SECS,
         selfPubkey: pubkey,
         bannedAuthors: entry.banned,
+        ...(stands ? { stands } : {}),
         cap: NOTIFY_SCAN_CAP,
       });
       if (!live || rows.length === 0) return;
