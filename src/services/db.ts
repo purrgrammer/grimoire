@@ -470,6 +470,20 @@ export interface DmRumorRow {
    * way it treats a rumor's.
    */
   legacy?: true;
+  /**
+   * Where one of the viewer's OWN outgoing messages has got to.
+   *
+   * Absent is the normal case and means a relay took it. The sender's copy is
+   * echoed into this table BEFORE anything is wrapped or published — they wrote
+   * it, and it must survive a reload — so without this field a message every
+   * relay refused is indistinguishable from one that was delivered. `"sending"`
+   * while relays are being tried, `"failed"` once none took it; the row then
+   * waits for a retry or a discard. Only ever set by `src/lib/dm/send.ts`, never
+   * on a row that came in through the inbox.
+   *
+   * Not indexed, so adding it needed no schema version.
+   */
+  delivery?: "sending" | "failed";
 }
 
 /**

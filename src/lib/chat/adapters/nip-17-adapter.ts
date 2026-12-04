@@ -56,7 +56,13 @@ import type { DmRumorRow } from "@/services/db";
 import { conversationScope, onDmScope } from "@/services/dm-bus";
 import { pageDmInboxBefore, topUpDmInbox } from "@/services/dm-pipeline";
 import { resolveDmRelays, warmDmRelays } from "@/lib/dm/relays";
-import { sendDirectMessage, sendDirectReaction } from "@/lib/dm/send";
+import {
+  DmNotSentError,
+  discardUnsentMessage,
+  retryDirectMessage,
+  sendDirectMessage,
+  sendDirectReaction,
+} from "@/lib/dm/send";
 import { timelineSignature } from "@/lib/chat/timeline-signature";
 import { nip10Parent, nip10ThreadRoot } from "@/lib/chat/thread-root";
 import { dmConversationIdFor, dmOthersIn } from "@/lib/dm/conversation-id";
@@ -138,6 +144,9 @@ function toMessage(
     event: toEvent(row),
     ...(parent ? { replyTo: { id: parent } as EventPointer } : {}),
     ...(threadRoot ? { threadRoot } : {}),
+    // Only ever on the viewer's own rows, and only until a relay takes the
+    // message — see `DmRumorRow.delivery`.
+    ...(row.delivery ? { delivery: row.delivery } : {}),
     metadata: {
       encrypted: true,
       // ALWAYS present, even when empty — see the module docstring. Absent is
@@ -471,13 +480,53 @@ export class Nip17Adapter extends ChatProtocolAdapter {
         };
     }
 
-    await sendDirectMessage({
-      viewer: self,
-      signer: this.signer(),
-      peers,
-      content,
-      ...(replyTo ? { replyTo } : {}),
-    });
+    try {
+      await sendDirectMessage({
+        viewer: self,
+        signer: this.signer(),
+        peers,
+        content,
+        ...(replyTo ? { replyTo } : {}),
+      });
+    } catch (error) {
+      // The row is already in the timeline marked "Not sent", with Retry and
+      // Discard on it. Rethrowing would ALSO put the text back in the composer
+      // and toast — two copies of one message, one of them editable. The
+      // Concord adapter resolves the same way once its outbox holds the row.
+      // Anything that failed before the echo still throws: there is no row.
+      if (!(error instanceof DmNotSentError)) throw error;
+      console.warn("[dm] message not sent:", error.cause);
+    }
+  }
+
+  /**
+   * Try an unsent message again — the same rumor, re-wrapped and republished.
+   * The row flips back to "sending" before any relay is asked, so the badge
+   * moves at the click rather than at the timeout.
+   */
+  async retrySend(
+    _conversation: Conversation,
+    messageId: string,
+  ): Promise<void> {
+    try {
+      await retryDirectMessage({
+        viewer: this.self(),
+        signer: this.signer(),
+        id: messageId,
+      });
+    } catch (error) {
+      // Marked failed again already; the badge says so. The reason goes to
+      // the toast, which is the one place it can be read.
+      throw error instanceof DmNotSentError ? error.cause : error;
+    }
+  }
+
+  /** Give up on an unsent message. Nothing reached a relay, so nothing leaks. */
+  async discardSend(
+    _conversation: Conversation,
+    messageId: string,
+  ): Promise<void> {
+    await discardUnsentMessage(this.self(), messageId);
   }
 
   /**
@@ -586,6 +635,9 @@ export class Nip17Adapter extends ChatProtocolAdapter {
       // it, is a query that announces the conversation happened.
       messageIdsArePrivate: true,
       supportsDeletion: false,
+      // Outgoing rows carry `delivery` until a relay takes them, and the
+      // failed ones can be retried or discarded — see `src/lib/dm/send.ts`.
+      supportsDeliveryStatus: true,
     };
   }
 

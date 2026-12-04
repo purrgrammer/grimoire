@@ -34,7 +34,8 @@ vi.mock("@/services/hub", () => ({ publishEventToRelays }));
 // Loaded after the mocks above: their factories close over the plain consts
 // they sit next to, and a static import of the module under test would run
 // them before those consts are initialised.
-const { sendDirectMessage } = await import("./send");
+const { sendDirectMessage, retryDirectMessage, discardUnsentMessage } =
+  await import("./send");
 
 const alice = PrivateKeySigner.fromKey(
   "0000000000000000000000000000000000000000000000000000000000000001",
@@ -65,6 +66,9 @@ beforeEach(async () => {
   publishGiftWrap.mockImplementation(async (_wrap, relays) =>
     relays.map((relay) => ({ relay, ok: true, authRequired: false })),
   );
+  // `clearAllMocks` keeps implementations, so a rejection queued by one test
+  // would otherwise fail the self-copy in the next.
+  publishEventToRelays.mockResolvedValue(undefined);
   await db.dmRumors.clear();
   await db.dmConversations.clear();
   await db.dmSeenWraps.clear();
@@ -78,6 +82,25 @@ function send(content = "hi bob") {
     peers: [BOB],
     content,
   });
+}
+
+/** Every relay says no. */
+function refuseEverywhere(authRequired = false) {
+  publishGiftWrap.mockImplementation(async (_wrap, relays) =>
+    relays.map((relay) => ({
+      relay,
+      ok: false,
+      authRequired,
+      error: authRequired ? "auth-required: need auth" : "down",
+    })),
+  );
+}
+
+/** Alice's one stored row. */
+async function storedRow() {
+  const rows = await db.dmRumors.toArray();
+  expect(rows).toHaveLength(1);
+  return rows[0];
 }
 
 describe("sendDirectMessage", () => {
@@ -256,6 +279,196 @@ describe("sendDirectMessage", () => {
     // One unreachable member is a caveat, not a failed send — everyone else
     // has the message and it is already in the sender's own history.
     expect(publishGiftWrap).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("delivery state", () => {
+  it("carries no mark once a relay accepted the peer's copy", async () => {
+    await send();
+
+    expect((await storedRow()).delivery).toBeUndefined();
+  });
+
+  it("shows the message as sending while relays are being tried", async () => {
+    let settle!: () => void;
+    publishGiftWrap.mockImplementation(
+      (_wrap, relays) =>
+        new Promise((resolve) => {
+          settle = () =>
+            resolve(
+              relays.map((relay) => ({ relay, ok: true, authRequired: false })),
+            );
+        }),
+    );
+
+    const sending = send();
+    await vi.waitFor(() => expect(publishGiftWrap).toHaveBeenCalled());
+    expect((await storedRow()).delivery).toBe("sending");
+
+    settle();
+    await sending;
+    expect((await storedRow()).delivery).toBeUndefined();
+  });
+
+  it("marks the message not sent when every relay refuses it", async () => {
+    refuseEverywhere();
+
+    await expect(send()).rejects.toThrow(/No relay accepted/);
+
+    expect((await storedRow()).delivery).toBe("failed");
+  });
+
+  it("marks the message not sent when every relay demands auth", async () => {
+    refuseEverywhere(true);
+
+    await expect(send()).rejects.toThrow(/identifying you as the sender/);
+
+    expect((await storedRow()).delivery).toBe("failed");
+  });
+
+  it("marks the message not sent when the signer refuses to wrap it", async () => {
+    // A NIP-07 extension's user clicked Cancel. The rumor was already echoed
+    // by then, so without a mark it sits in the timeline looking delivered.
+    const refusing = {
+      getPublicKey: () => alice.getPublicKey(),
+      signEvent: async () => {
+        throw new Error("User rejected");
+      },
+      nip44: alice.nip44,
+    };
+
+    await expect(
+      sendDirectMessage({
+        viewer: ALICE,
+        signer: refusing,
+        peers: [BOB],
+        content: "cancelled",
+      }),
+    ).rejects.toThrow(/User rejected/);
+
+    expect(publishGiftWrap).not.toHaveBeenCalled();
+    expect((await storedRow()).delivery).toBe("failed");
+  });
+
+  it("keeps a message to someone with no inbox, marked not sent", async () => {
+    // They wrote it, and the recipient may publish an inbox later — a failed
+    // row with a Retry is more honest than a message that vanishes.
+    resolveDmRelays.mockResolvedValue({ relays: [], source: "none" });
+
+    await expect(send()).rejects.toThrow(/has not published anywhere/);
+
+    expect((await storedRow()).delivery).toBe("failed");
+  });
+
+  it("marks a note to oneself not sent when its own relays refuse it", async () => {
+    // For a self-note the self-copy IS the message, so a self-copy that
+    // reached nothing is a message that reached nothing.
+    publishEventToRelays.mockRejectedValue(
+      new Error("Failed to publish to any relay"),
+    );
+
+    await expect(
+      sendDirectMessage({
+        viewer: ALICE,
+        signer: alice,
+        peers: [ALICE],
+        content: "reminder",
+      }),
+    ).rejects.toThrow(/No relay/);
+
+    expect((await storedRow()).delivery).toBe("failed");
+  });
+
+  it("does not fail a message to a peer over a lost self-copy", async () => {
+    // Losing the self-copy costs another device its history, not the peer
+    // their message. Best effort, as before.
+    publishEventToRelays.mockRejectedValue(new Error("mine is down"));
+
+    await expect(send()).resolves.toBeDefined();
+
+    expect((await storedRow()).delivery).toBeUndefined();
+  });
+
+  it("fails rather than reports sent when a peer had no relay to publish to", async () => {
+    // Zero deliveries used to pass the "did anyone take it" check vacuously.
+    publishGiftWrap.mockResolvedValue([]);
+
+    await expect(send()).rejects.toThrow(/No relay/);
+
+    expect((await storedRow()).delivery).toBe("failed");
+  });
+
+  it("retries the same message and clears the mark once a relay accepts", async () => {
+    refuseEverywhere();
+    await expect(send("second try")).rejects.toThrow();
+    const failed = await storedRow();
+    expect(failed.delivery).toBe("failed");
+
+    publishGiftWrap.mockImplementation(async (_wrap, relays) =>
+      relays.map((relay) => ({ relay, ok: true, authRequired: false })),
+    );
+    const result = await retryDirectMessage({
+      viewer: ALICE,
+      signer: alice,
+      id: failed.id,
+    });
+
+    // The SAME rumor, re-wrapped: the id the timeline shows is the id the
+    // recipient gets, so a reply to it from either side points at one thing.
+    expect(result.rumor.id).toBe(failed.id);
+    const [wrap] = publishGiftWrap.mock.calls.at(-1)!;
+    expect(wrap.tags).toContainEqual(["p", BOB]);
+    const row = await storedRow();
+    expect(row.id).toBe(failed.id);
+    expect(row.delivery).toBeUndefined();
+  });
+
+  it("marks a retry that failed again as not sent", async () => {
+    refuseEverywhere();
+    await expect(send()).rejects.toThrow();
+    const { id } = await storedRow();
+
+    await expect(
+      retryDirectMessage({ viewer: ALICE, signer: alice, id }),
+    ).rejects.toThrow(/No relay accepted/);
+
+    expect((await storedRow()).delivery).toBe("failed");
+  });
+
+  it("retries a message to someone who has since published an inbox", async () => {
+    resolveDmRelays.mockResolvedValue({ relays: [], source: "none" });
+    await expect(send()).rejects.toThrow(/has not published anywhere/);
+    const { id } = await storedRow();
+
+    resolveDmRelays.mockResolvedValue({
+      relays: ["wss://peer-inbox.example.com/"],
+      source: "dm-relays",
+    });
+    await retryDirectMessage({ viewer: ALICE, signer: alice, id });
+
+    expect(publishGiftWrap).toHaveBeenCalledTimes(1);
+    expect((await storedRow()).delivery).toBeUndefined();
+  });
+
+  it("discards an unsent message along with its conversation", async () => {
+    refuseEverywhere();
+    await expect(send()).rejects.toThrow();
+    const { id } = await storedRow();
+
+    await discardUnsentMessage(ALICE, id);
+
+    expect(await db.dmRumors.toArray()).toEqual([]);
+    // A sidebar row pointing at nothing is a ghost conversation.
+    expect(await listDmConversations(ALICE)).toEqual([]);
+  });
+
+  it("refuses to discard a message a relay accepted", async () => {
+    await send();
+    const { id } = await storedRow();
+
+    await expect(discardUnsentMessage(ALICE, id)).rejects.toThrow(/sent/);
+
+    expect(await db.dmRumors.toArray()).toHaveLength(1);
   });
 });
 
