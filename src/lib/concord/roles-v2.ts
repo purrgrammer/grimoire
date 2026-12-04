@@ -248,7 +248,10 @@ export function nicknamesOf(
     vac: [string, string, string] | undefined,
     target: string,
   ) => boolean = () => false;
-  if (state && engine) {
+  // With `@everyone` not standing (a tracking reader whose relay withholds
+  // it), the library lets every member name themselves and nobody name
+  // anyone else; so does this.
+  if (state && engine && state.everyone) {
     try {
       mayNameSelf = engine.refoundAuthority(state, CHANGE_NICKNAME);
       mayNameOther = engine.vacVerifier(state, MANAGE_NICKNAMES);

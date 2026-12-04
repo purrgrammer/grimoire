@@ -34,4 +34,26 @@ describe("buildNicknameLookup", () => {
     const lookup = buildNicknameLookup({ [A]: "Mod", [B]: "M​od" })!;
     expect(lookup(B)?.collides).toBe(true);
   });
+
+  it("suffixes a name typed to imitate another member's suffix (review of #480)", () => {
+    const lookup = buildNicknameLookup({
+      [A]: "Mod",
+      [B]: "Mod",
+      [C]: "Mod (aaaa)",
+    })!;
+    expect(lookup(A)?.text).toBe("Mod (aaaa)");
+    expect(lookup(C)?.text).toBe("Mod (aaaa) (cccc)");
+  });
+
+  it("treats names that render alike after normalization as the same (review of #480)", () => {
+    const lookup = buildNicknameLookup({
+      [A]: "Caf\u00e9",
+      [B]: "Cafe\u0301",
+      [C]: "\uFF2D\uFF4F\uFF44",
+    })!;
+    expect(lookup(A)?.collides).toBe(true);
+    expect(lookup(B)?.collides).toBe(true);
+    const mod = buildNicknameLookup({ [A]: "Mod", [C]: "\uFF2D\uFF4F\uFF44" })!;
+    expect(mod(C)?.collides).toBe(true);
+  });
 });
