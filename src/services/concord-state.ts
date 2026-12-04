@@ -86,6 +86,12 @@ const floorKey = (community: Community) =>
 const materialized = new Map<string, FoldedControl>();
 
 /**
+ * Fold writes still in flight. The write is fire-and-forget on purpose — a
+ * resolve must not wait on storage — so this is the only handle on it.
+ */
+const foldWrites = new Set<Promise<void>>();
+
+/**
  * Forget which folds were materialized — the logout wipe's door. The table it
  * mirrors was just emptied, and the folds name the account's rosters and
  * channels.
@@ -98,6 +104,17 @@ export function resetMaterializedFolds(): void {
 export function _resetConcordStateForTests(): void {
   floors.clear();
   materialized.clear();
+}
+
+/**
+ * Test seam: settle every fold write in flight.
+ *
+ * A Dexie put reaches its `creating`/`updating` hook some forty `setImmediate`
+ * turns after it is issued, so a `setTimeout(0)` is a bet on the runner being
+ * fast — and lost it twice in CI. Await the writes themselves instead.
+ */
+export async function _settleFoldWritesForTests(): Promise<void> {
+  await Promise.all(foldWrites);
 }
 
 /**
@@ -153,7 +170,12 @@ export async function foldStoredControl(
   // never be re-served, so it would report `incomplete` forever).
   if (materialized.get(key) !== folded) {
     materialized.set(key, folded);
-    void writeFoldedControl(community.idHex, community.rootEpoch, folded);
+    const write = writeFoldedControl(
+      community.idHex,
+      community.rootEpoch,
+      folded,
+    ).finally(() => foldWrites.delete(write));
+    foldWrites.add(write);
   }
   return folded;
 }

@@ -27,6 +27,7 @@ import { heldControlPlanes } from "@/lib/concord/control-address";
 
 import {
   _resetConcordStateForTests,
+  _settleFoldWritesForTests,
   foldStoredControl,
   readStoredState,
 } from "./concord-state";
@@ -296,10 +297,10 @@ describe("the materialized fold", () => {
       // second is a new object too. From there the answer is stable.
       await foldStoredControl(c);
       await foldStoredControl(c);
-      await new Promise((r) => setTimeout(r, 0));
+      await _settleFoldWritesForTests();
       const warm = writes;
       for (let i = 0; i < 5; i++) await foldStoredControl(c);
-      await new Promise((r) => setTimeout(r, 0));
+      await _settleFoldWritesForTests();
       expect(writes).toBe(warm);
 
       // A new edition is a new fold, and that one is written.
@@ -318,7 +319,7 @@ describe("the materialized fold", () => {
         { refounded: false },
       );
       await foldStoredControl(c);
-      await new Promise((r) => setTimeout(r, 0));
+      await _settleFoldWritesForTests();
       expect(writes).toBeGreaterThan(warm);
     } finally {
       db.concordKv.hook("creating").unsubscribe(count);
