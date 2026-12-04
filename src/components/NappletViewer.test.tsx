@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+// happy-dom 21 refuses to load any iframe page unless asked; the viewer mounts
+// an about:blank shield and a srcdoc frame, so these tests need it on.
+// @vitest-environment-options {"settings":{"enableIframePageLoading":true}}
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 
