@@ -52,6 +52,8 @@ import type { FoldedControl } from "@/lib/concord/control";
 import { isExpired } from "@/lib/concord/disappearing";
 import {
   KIND_COMMENT,
+  KIND_DELETE,
+  KIND_EDIT,
   KIND_MESSAGE,
   KIND_REKEY,
   PLANE_KINDS,
@@ -855,6 +857,41 @@ export async function channelRumorsSince(
  * The community and channel are re-checked rather than trusted: the id alone
  * would let one channel's action name another channel's rumor.
  */
+/**
+ * The Chat-plane deletes and Edits this client holds that name one of
+ * `rumorIds` in `channelIdHex`: what amends a pin (CORD-04 §7, `amendPins`).
+ *
+ * Read by kind, not by date: a pinned message can be old and its Edit or
+ * delete arbitrarily newer, so no page window would reach both.
+ */
+export async function readPinAmendments(
+  communityId: string,
+  channelIdHex: string,
+  rumorIds: ReadonlySet<string>,
+): Promise<OpenedEvent[]> {
+  const channel = channelIdHex.toLowerCase();
+  if (!communityId || !channel || rumorIds.size === 0) return [];
+  try {
+    const rows = await db.concordRumors
+      .where("[communityId+kind]")
+      .anyOf([
+        [communityId, KIND_DELETE],
+        [communityId, KIND_EDIT],
+      ])
+      .filter(
+        (row) =>
+          row.channel === channel &&
+          row.tags.some(
+            (t) => t[0] === "e" && !!t[1] && rumorIds.has(t[1].toLowerCase()),
+          ),
+      )
+      .toArray();
+    return rows.map(rowToOpened);
+  } catch {
+    return [];
+  }
+}
+
 export async function readChannelRumor(
   communityId: string,
   channelIdHex: string,

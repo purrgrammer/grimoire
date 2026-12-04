@@ -115,7 +115,11 @@ function PinRow({
         {pin.edited && (
           <span
             className="rounded border border-dotted px-1 text-[10px]"
-            title="A later edit by the same author, proven the same way as the pin itself."
+            title={
+              pin.edited.local
+                ? "The author edited this message after it was pinned; this is the edited text."
+                : "A later edit by the same author, proven the same way as the pin itself."
+            }
           >
             edited
           </span>

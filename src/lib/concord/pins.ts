@@ -27,10 +27,12 @@ import { nip44 } from "nostr-tools";
 import { hexToBytes } from "@/lib/concord/derive";
 import {
   KIND_COMMENT,
+  KIND_DELETE,
   KIND_EDIT,
   KIND_MESSAGE,
   KIND_SEAL_ENCRYPTED,
 } from "@/lib/concord/kinds";
+import { resolveMs } from "@/lib/concord/stream";
 import type { NostrRumor } from "@/lib/concord/rumor";
 import { verifyEventOnce } from "@/lib/concord/verify-cache";
 import type { NostrEvent } from "nostr-tools/pure";
@@ -104,8 +106,16 @@ export interface VerifiedPin {
   /** The author's own signed timestamp, in seconds. */
   createdAt: number;
   tags: string[][];
-  /** The proven Edit, when the entry carries one that verifies. */
-  edited?: { content: string; createdAt: number; rumorId: string };
+  /**
+   * The Edit shown: the entry's proven bundle, or a newer one this client
+   * holds on the Chat plane (`local`, see {@link amendPins}).
+   */
+  edited?: {
+    content: string;
+    createdAt: number;
+    rumorId: string;
+    local?: boolean;
+  };
   /** Untrusted locator hint (§7): detected by mismatch, never relied on. */
   wrapHint?: string;
 }
@@ -370,4 +380,124 @@ export function verifyPinEntries(
     }
   }
   return [...seen.values()];
+}
+
+/** A Chat-plane rumor this client holds that may amend a pin. */
+export interface PinAmendment {
+  rumorId: string;
+  author: string;
+  kind: number;
+  content: string;
+  tags: string[][];
+  createdAt: number;
+  ms: number;
+}
+
+export interface PinAmendOptions {
+  /** Banned authors: a pin of theirs is suppressed like their posts. */
+  banned?: ReadonlySet<string>;
+  /** Whether a moderator's delete of `author`'s message stands (§5, `vac`). */
+  canDelete?: (
+    deleter: string,
+    author: string,
+    action: { ms: number; tags: string[][] },
+  ) => boolean;
+  /** A dissolved Community honors nothing new but a self-delete (CORD-02 §9). */
+  dissolvedAtMs?: number;
+}
+
+/** The newest-first ms a proof shows: its Edit's, else the original's. */
+function proofMs(pin: VerifiedPin): number {
+  // The bundle's Edit carries no `ms` here, so the whole second stands for
+  // it: a local Edit has to be strictly newer than anything in that second.
+  if (pin.edited) return pin.edited.createdAt * 1000 + 999;
+  try {
+    return resolveMs(pin.createdAt, pin.tags);
+  } catch {
+    return pin.createdAt * 1000;
+  }
+}
+
+/**
+ * Apply the Chat-plane rumors this client holds to verified pins (CORD-04 §7).
+ *
+ * - "A reader holding the delete MUST hide the entry immediately": a kind 5
+ *   whose `e` names the entry's recomputed id, signed by its proven author.
+ * - "A client that can apply an Edit locally MUST do so", and one "holding an
+ *   Edit newer than the entry's proof MUST mark the pin as edited": the
+ *   author's newest Edit of it (by `ms`, the lower id breaking a tie) replaces
+ *   the text when it is newer than the proof, and is marked `local`.
+ * - "Moderation suppression SHOULD extend to the pin entry": a banned author's
+ *   pin, and one an authorized moderator deleted, are hidden too.
+ *
+ * Pure; the order of `local` is irrelevant.
+ */
+export function amendPins(
+  pins: VerifiedPin[],
+  local: PinAmendment[],
+  opts: PinAmendOptions = {},
+): VerifiedPin[] {
+  if (pins.length === 0) return pins;
+  const byId = new Map(pins.map((p) => [p.rumorId, p]));
+  const hidden = new Set<string>();
+  const edits = new Map<string, PinAmendment>();
+  const dead = opts.dissolvedAtMs;
+
+  for (const ev of local) {
+    if (ev.kind === KIND_DELETE) {
+      for (const t of ev.tags) {
+        if (t[0] !== "e" || !t[1]) continue;
+        const pin = byId.get(t[1].toLowerCase());
+        if (!pin) continue;
+        const author = ev.author.toLowerCase();
+        if (author === pin.authorHex) {
+          hidden.add(pin.rumorId); // self-erasure, even past a dissolution
+        } else if (
+          (dead === undefined || ev.ms <= dead) &&
+          opts.canDelete?.(author, pin.authorHex, { ms: ev.ms, tags: ev.tags })
+        ) {
+          hidden.add(pin.rumorId);
+        }
+      }
+      continue;
+    }
+    if (ev.kind !== KIND_EDIT) continue;
+    if (dead !== undefined && ev.ms > dead) continue;
+    const target = tagValue(ev.tags, "e")?.toLowerCase();
+    const pin = target ? byId.get(target) : undefined;
+    if (!pin || ev.author.toLowerCase() !== pin.authorHex) continue;
+    const best = edits.get(pin.rumorId);
+    if (
+      !best ||
+      ev.ms > best.ms ||
+      (ev.ms === best.ms && ev.rumorId < best.rumorId)
+    ) {
+      edits.set(pin.rumorId, ev);
+    }
+  }
+
+  const out: VerifiedPin[] = [];
+  for (const pin of pins) {
+    if (hidden.has(pin.rumorId)) continue;
+    if (opts.banned?.has(pin.authorHex)) continue;
+    const edit = edits.get(pin.rumorId);
+    if (
+      edit &&
+      edit.rumorId !== pin.edited?.rumorId &&
+      edit.ms > proofMs(pin)
+    ) {
+      out.push({
+        ...pin,
+        edited: {
+          content: edit.content,
+          createdAt: edit.createdAt,
+          rumorId: edit.rumorId,
+          local: true,
+        },
+      });
+    } else {
+      out.push(pin);
+    }
+  }
+  return out;
 }

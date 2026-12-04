@@ -37,9 +37,9 @@ to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 365 |
-| partial | 77 |
-| missing | 55 |
+| implemented | 369 |
+| partial | 76 |
+| missing | 52 |
 | divergent | 21 |
 | n/a | 60 |
 
@@ -51,7 +51,7 @@ Per section:
 | 02 Communities | 121 | 90 | 12 | 6 | 3 | 10 | Community List fragment split on overflow |
 | 03 Channels | 66 | 28 | 16 | 12 | 6 | 4 | the Community held-post budget; conversion key fetch; Categories; access plane |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
-| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 42 | 13 | 9 | 1 | 13 | role mentions, call moderation, live-epoch Nicknames; pins vs deletes |
+| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 46 | 12 | 6 | 1 | 13 | role mentions, call moderation, live-epoch Nicknames |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
 | 06 Rekeys | 57 | 36 | 7 | 4 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
 | 07 + 08 Calls, Disappearing | 74 | 44 | 4 | 15 | 4 | 7 | call moderation (SPEAK/VIDEO, directives); iroh presence; mute/deafen tags |
@@ -359,8 +359,9 @@ means it depends on Roles v2 and is deferred to the library adoption above.
     a `joined` on a transport grimoire does not speak is dropped instead of
     shown as "in the call elsewhere"; staleness is timed from the rumor's
     stamp, not arrival. Presence fix is small; moderation is program.
-13. **Pins ignore deletes and local edits** (CORD-04 §7): a self-deleted
-    message stays pinned; a pin whose message was edited is not marked.
+13. ~~**Pins ignore deletes and local edits** (CORD-04 §7)~~: fixed — a
+    deleted pin hides, a local Edit shows and marks it, and moderation
+    suppression reaches the entry.
 14. **Deletions** (CORD-01): the wrap's `p` key is random and discarded, so
     a member cannot delete their own ciphertext from relays
     (`concord/wrap-owner` not derived); no check that a relay rejects
@@ -763,18 +764,18 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §7 | Step 5: "Recomputes the rumor's id… an embedded `id` is never trusted"; identity for dedupe | MUST | implemented | `pins.ts:224-232,248,365-370` | |
 | §7 | Any failure → entry dropped, edition folds normally; misshapen entry "dropped alone" | MUST | implemented | `pins.ts:244-247,361-373` | |
 | §7 | `wrap` "MUST treat it as untrusted"; jump-to-context only for members able to derive epoch; "fresh joiner… hides the affordance" | MUST / SHOULD | partial | `pins.ts:257` (unused); `src/components/ConcordViewer.tsx:376-379`; `ConcordPinsBar.tsx:106-111` | Jump by rumorId from local store (safe); affordance always shown |
-| §7 | "A client that can apply an Edit locally MUST do so" | MUST | partial | `src/lib/concord/chat.ts:578-592` | Timeline only; not applied to the pin row |
+| §7 | "A client that can apply an Edit locally MUST do so" | MUST | implemented | `src/lib/concord/pins.ts` (`amendPins`); `concord-rumor-store.ts` (`readPinAmendments`); `useConcordPins.ts`; `pins-amend.test.ts` | The author's newest Edit this client holds on the Chat plane (by `ms`, lower id on a tie) replaces the pin's text when newer than its proof; re-read whenever the channel's store rings |
 | §7 | Curator SHOULD republish with `edit` bundle; MUST NOT republish text in another form | SHOULD/MUST | n/a | — | Writer-only |
-| §7 | "A client holding an Edit newer than the entry's proof MUST mark the pin as edited" | MUST | missing | `useConcordPins.ts:34-64`; `ConcordPinsBar.tsx:115-122` | Edited badge only from bundle; timeline edits never consulted |
+| §7 | "A client holding an Edit newer than the entry's proof MUST mark the pin as edited" | MUST | implemented | `pins.ts` (`amendPins`); `ConcordPinsBar.tsx` | Marked `edited` (local), the tooltip saying it was edited after pinning; a bundle's Edit counts at its whole second, so only a strictly newer local Edit replaces it |
 | §7 | `edit` bundle: same 5 steps, kind `3302`; "proven author MUST equal the original's"; `e` MUST name recomputed id | MUST | implemented | `pins.ts:263-282` | |
 | §7 | At most ONE bundle, newest; SHOULD offer refresh only when holding newer | SHOULD | n/a | `pins.ts:93` | Reader reads one |
 | §7 | Limits "25 entries" and "32,768 bytes of `content`" | MUST | implemented | `pins.ts:78-79` | |
 | §7 | Violating edition "NOT refused from the fold"; "every reader MUST treat its content as an empty list" | MUST | implemented | `pins.ts:306-308,331,351`; `control.ts:964` | Byte cap on exact carried bytes |
 | §7 | SHOULD surface remaining budget instead of bare count | SHOULD | n/a | — | No pin composer |
 | §7 | SHOULD bound backlog; "SHOULD cache entry verification by entry identity" | SHOULD | partial | `pins.ts:186`, `src/lib/concord/verify-cache.ts`; `useConcordPins.ts:39` | Sig cached; MAC+decrypt redone per content change |
-| §7 | Self-delete (kind 5, `e` = recomputed id, pubkey = proven author): "reader holding the delete MUST hide the entry immediately" | MUST | missing | `useConcordPins.ts:38` | Pins never cross-checked with chat deletes |
+| §7 | Self-delete (kind 5, `e` = recomputed id, pubkey = proven author): "reader holding the delete MUST hide the entry immediately" | MUST | implemented | `pins.ts` (`amendPins`); `readPinAmendments`; `pins-amend.test.ts` | Hidden on the next read, and the hook re-reads when the delete lands in the store; honored past a dissolution (CORD-02 §9) |
 | §7 | PIN_MESSAGES holders MUST ensure head drops entry; staggered omission edition | MUST | n/a | — | Writer-only |
-| §7 | "moderation suppression SHOULD extend to the pin entry" | SHOULD | missing | `chat.ts:594-618` (timeline only) | Banned/moderated author's pinned message still shown |
+| §7 | "moderation suppression SHOULD extend to the pin entry" | SHOULD | implemented | `pins.ts` (`amendPins`); `useConcordPins.ts` | A banned author's pin and one an authorized moderator deleted (`chatModerationOf().canDelete`, `vac` included) are hidden |
 | §8 | Overwrite entity vsk 14 at `acl_locator(community_id, scope, kind, target)`; `scope/target/allow/deny` | MUST | implemented | `roles-v2.ts` (library fold) | v2: folded by `@applesauce/concord`; resolved per Channel (`channel-permissions.test.ts`) |
 | §8 | Reader ignores overwrite missing fields, wrong coordinate, non-standing Role, banned member, owner; keeps settled when unserved | MUST | implemented | `roles-v2.ts` (library fold) | v2: library's `parseChannelOverwrite` and fold; not re-tested here |
 | §8 | Sync entity vsk 17 at `sync_locator`; bad `sync` reads as absent | MUST | implemented | `roles-v2.ts` (library fold) | v2: library fold |
