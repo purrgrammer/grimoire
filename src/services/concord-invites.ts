@@ -22,6 +22,8 @@ import type { InviteStanding } from "@/lib/concord/invite";
 import {
   InviteError,
   inviteExpired,
+  isBundleCoordinateEvent,
+  isBundleTombstone,
   parseBundleEvent,
   parseInviteLink,
   STOCK_RELAYS,
@@ -38,6 +40,7 @@ import { loadStoredCommunities } from "@/services/concord-communities";
 import eventStore from "@/services/event-store";
 import { selectRelaysForFilter } from "@/services/relay-selection";
 import type { NostrEvent } from "@/types/nostr";
+import type { RelayPool } from "applesauce-relay";
 
 /**
  * How many wraps to pull, and how many to actually open.
@@ -50,6 +53,17 @@ import type { NostrEvent } from "@/types/nostr";
  */
 const MAX_INVITE_WRAPS = 60;
 const MAX_INVITE_UNWRAPS = 20;
+
+/**
+ * How many events to pull from a link's coordinate.
+ *
+ * A coordinate is addressable, so a well-behaved relay holds ONE event there —
+ * but a revocation tombstone is terminal at any `created_at` (CORD-05 §2), and
+ * a relay that kept an older tombstone beside a fresher bundle, or that indexes
+ * the empty `d` oddly, only shows it when more than the newest is asked for.
+ * Small, because the signer's other events are filtered client-side.
+ */
+const MAX_BUNDLE_FETCH = 20;
 
 /** The NIP-17 DM relay list — where a Direct Invite is delivered first. */
 const KIND_DM_RELAYS = 10050;
@@ -189,10 +203,18 @@ export async function readDirectInvites(
  * server ever sees — and the coordinate is fetched from the link's own
  * bootstrap relays, since a community's relays are only known once the bundle
  * is open.
+ *
+ * The fetch asks for `kinds` and `authors` only. Relays index an empty `d`
+ * inconsistently, so a `#d` filter would miss the bundle on some of them; the
+ * empty `d` is checked here instead (CORD-05 §2). And a revocation tombstone is
+ * terminal — one seen at ANY `created_at` revokes the link — so every event the
+ * signer posted at the coordinate is examined before the newest live bundle is
+ * trusted, not just the newest event.
  */
 export async function openInviteLink(
   url: string,
   pubkey?: string,
+  opts: { pool?: RelayPool } = {},
 ): Promise<PendingInvite> {
   const link = parseInviteLink(url);
   if (!link) {
@@ -201,22 +223,36 @@ export async function openInviteLink(
   const filter = {
     kinds: [KIND_INVITE_BUNDLE],
     authors: [link.linkSigner],
-    "#d": [""],
-    limit: 1,
+    limit: MAX_BUNDLE_FETCH,
   };
-  const events = await requestEvents(link.bootstrapRelays, [filter]);
-  const newest = events.sort((a, b) => b.created_at - a.created_at)[0];
-  if (!newest) {
+  // NOT through the event store. The store applies NIP-01 replacement to an
+  // addressable kind, so an older event at the same coordinate is answered
+  // with the newer one and never surfaces — which is exactly how an older
+  // tombstone would vanish behind a fresher bundle. Raw events instead, with
+  // the cross-relay duplicates removed by id below.
+  const fetched = await requestEvents(link.bootstrapRelays, [filter], {
+    pool: opts.pool,
+    eventStore: null,
+  });
+  // Only what genuinely sits at the coordinate counts: the signer's events
+  // under another `d`, or anything unsigned, are neither bundle nor tombstone.
+  const atCoordinate = [
+    ...new Map((fetched as NostrEvent[]).map((e) => [e.id, e])).values(),
+  ]
+    .filter((e) => isBundleCoordinateEvent(e, link.linkSigner))
+    .sort((a, b) => b.created_at - a.created_at);
+  if (atCoordinate.length === 0) {
     throw new InviteError(
       "bad-bundle",
       "no bundle at this link's coordinate — the relays it names may be unreachable",
     );
   }
-  const bundle = parseBundleEvent(
-    newest as NostrEvent,
-    link.linkSigner,
-    link.token,
-  );
+  // Terminal: an older tombstone beside a fresher bundle still revokes.
+  if (atCoordinate.some(isBundleTombstone)) {
+    throw new InviteError("revoked", "this invite link has been revoked");
+  }
+  const newest = atCoordinate[0];
+  const bundle = parseBundleEvent(newest, link.linkSigner, link.token);
   const joined = pubkey
     ? new Set(
         (await loadStoredCommunities(pubkey).catch(() => [])).map(

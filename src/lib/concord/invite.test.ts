@@ -165,7 +165,11 @@ describe("parseBundleEvent", () => {
   const linkSigner = getPublicKey(linkSk);
   const token = random32().slice(0, 16);
 
-  const event = (bundle: InviteBundle, vsk = VSK_INVITE_LIVE): NostrEvent =>
+  const event = (
+    bundle: InviteBundle,
+    vsk = VSK_INVITE_LIVE,
+    dTag: string[] | null = ["d", ""],
+  ): NostrEvent =>
     finalizeEvent(
       {
         kind: KIND_INVITE_BUNDLE,
@@ -173,10 +177,7 @@ describe("parseBundleEvent", () => {
           vsk === VSK_INVITE_LIVE
             ? nip44.encrypt(JSON.stringify(bundle), inviteBundleKey(token))
             : "",
-        tags: [
-          ["d", ""],
-          ["vsk", vsk],
-        ],
+        tags: [...(dTag ? [dTag] : []), ["vsk", vsk]],
         created_at: 1_700_000_000,
       },
       linkSk,
@@ -202,6 +203,38 @@ describe("parseBundleEvent", () => {
       parseBundleEvent(
         event(bundleOf()),
         getPublicKey(generateSecretKey()),
+        token,
+      ),
+    ).toThrow(/not a valid invite bundle/);
+  });
+
+  // The coordinate is (33301, link_signer, d=""), and the fetcher checks the
+  // empty `d` itself rather than trusting the relay's index (CORD-05 §2).
+  it("refuses the signer's event under another `d`, decryptable or not", () => {
+    expect(() =>
+      parseBundleEvent(
+        event(bundleOf(), VSK_INVITE_LIVE, ["d", "other"]),
+        linkSigner,
+        token,
+      ),
+    ).toThrow(/not a valid invite bundle/);
+  });
+
+  it("refuses the signer's event with no `d` tag at all", () => {
+    expect(() =>
+      parseBundleEvent(
+        event(bundleOf(), VSK_INVITE_LIVE, null),
+        linkSigner,
+        token,
+      ),
+    ).toThrow(/not a valid invite bundle/);
+  });
+
+  it("refuses a `d` tag with no value as not the empty identifier", () => {
+    expect(() =>
+      parseBundleEvent(
+        event(bundleOf(), VSK_INVITE_LIVE, ["d"]),
+        linkSigner,
         token,
       ),
     ).toThrow(/not a valid invite bundle/);

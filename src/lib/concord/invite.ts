@@ -127,25 +127,53 @@ export function inviteExpired(bundle: InviteBundle, nowMs = Date.now()) {
 }
 
 /**
+ * Whether an event genuinely sits at a link's coordinate: the bundle kind,
+ * signed by the link signer, and carrying the EMPTY `d` identifier.
+ *
+ * The coordinate is `(33301, link_signer, d="")`, and the `d` is checked here
+ * rather than asked of the relay: relays index an empty `d` inconsistently, so
+ * a fetcher filters by `kinds` and `authors` only and checks `d` itself
+ * (CORD-05 §2). The same signer's events under any OTHER `d` — or none — are
+ * not the bundle, whatever they carry.
+ */
+export function isBundleCoordinateEvent(
+  event: NostrEvent,
+  expectedSigner: string,
+): boolean {
+  return (
+    event.kind === KIND_INVITE_BUNDLE &&
+    event.pubkey === expectedSigner &&
+    event.tags.some((t) => t[0] === "d" && t[1] === "") &&
+    verifyEvent(event)
+  );
+}
+
+/** The bundle event's sub-kind marker: live, revoked, or something unknown. */
+export function bundleMarker(event: NostrEvent): string | undefined {
+  return event.tags.find((t) => t[0] === "vsk")?.[1];
+}
+
+/** Whether a coordinate event is the revocation tombstone (CORD-05 §2). */
+export function isBundleTombstone(event: NostrEvent): boolean {
+  return bundleMarker(event) === VSK_INVITE_REVOKED;
+}
+
+/**
  * Verify and decrypt a fetched bundle event.
  *
  * The coordinate is the anti-squat guard — a different author is a different
- * coordinate — but the signature and author are re-checked anyway, so a relay
- * handing back garbage is refused rather than parsed.
+ * coordinate — but the signature, author and empty `d` are checked anyway, so a
+ * relay handing back garbage is refused rather than parsed.
  */
 export function parseBundleEvent(
   event: NostrEvent,
   expectedSigner: string,
   token: Uint8Array,
 ): InviteBundle {
-  if (
-    event.kind !== KIND_INVITE_BUNDLE ||
-    event.pubkey !== expectedSigner ||
-    !verifyEvent(event)
-  ) {
+  if (!isBundleCoordinateEvent(event, expectedSigner)) {
     throw new InviteError("bad-bundle", "not a valid invite bundle event");
   }
-  const vsk = event.tags.find((t) => t[0] === "vsk")?.[1];
+  const vsk = bundleMarker(event);
   if (vsk === VSK_INVITE_REVOKED) {
     throw new InviteError("revoked", "this invite link has been revoked");
   }
