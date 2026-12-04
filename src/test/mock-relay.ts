@@ -41,7 +41,7 @@ export type MockRelayBehaviour =
    */
   | { kind: "nip42-gated"; events?: NostrEvent[] }
   /**
-   * Serves `events` through REAL filter semantics — `authors`, `kinds`,
+   * Serves `events` through REAL filter semantics — `ids`, `authors`, `kinds`,
    * `since`, `until` (inclusive), newest-first, capped at `limit` and at the
    * relay's own `pageLimit`.
    *
@@ -56,6 +56,11 @@ export type MockRelayBehaviour =
       events: NostrEvent[];
       /** The relay's own cap, applied after `limit`. Default: no extra cap. */
       pageLimit?: number;
+      /**
+       * Answer CLOSED to a filter naming more `ids` than this, as a relay
+       * that caps ids per filter does.
+       */
+      maxIds?: number;
       /**
        * Hold each answer for this long before sending it. A slow relay is the
        * only way to make "something happened WHILE a read was in flight"
@@ -382,6 +387,13 @@ export async function startMockRelay(
 
       if (behaviour.kind === "paged") {
         const filters = message.slice(2) as MockFilter[];
+        if (
+          behaviour.maxIds !== undefined &&
+          filters.some((f) => (f.ids?.length ?? 0) > behaviour.maxIds!)
+        ) {
+          socket.send(JSON.stringify(["CLOSED", subId, "error: too many ids"]));
+          return;
+        }
         const matched = new Map<string, NostrEvent>();
         for (const filter of filters) {
           for (const event of servePage(behaviour, filter)) {
@@ -548,6 +560,7 @@ function servePage(
 ): NostrEvent[] {
   const matched = behaviour.events
     .filter((e) => {
+      if (filter.ids && !filter.ids.includes(e.id)) return false;
       if (filter.authors && !filter.authors.includes(e.pubkey)) return false;
       if (filter.kinds && !filter.kinds.includes(e.kind)) return false;
       if (filter.since !== undefined && e.created_at < filter.since)

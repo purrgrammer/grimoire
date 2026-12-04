@@ -84,10 +84,12 @@ import {
   judgeWrite,
   postBitFor,
   reviewableHeld,
+  type LedgerSeal,
   type WriterDepartureSpan,
   type WriterVerdict,
   type WritersView,
 } from "@/lib/concord/writers";
+import { sealedRumorIds } from "@/lib/concord/sealed-history";
 
 /** An opened chat event with its VERIFIED channel/epoch coordinate. */
 export interface OpenedChat extends OpenedEvent {
@@ -146,7 +148,17 @@ function openOne(wrap: NostrRumor, channel: Channel): OpenedChat | null {
     skippedNoKey.add(memoKey);
     return null;
   }
-  let opened: OpenedChat | null;
+  const opened = openReadWrap(wrap, channel, stream);
+  decodeMemo.set(memoKey, opened);
+  return opened;
+}
+
+/** The read-address half of {@link openOne}, uncached. */
+function openReadWrap(
+  wrap: NostrRumor,
+  channel: Channel,
+  stream: Channel["streams"][number],
+): OpenedChat | null {
   try {
     const ev = openWrap(wrap, stream.group);
     // Chat seals MUST be encrypted (CORD-02 §5). A plaintext seal would make
@@ -163,12 +175,31 @@ function openOne(wrap: NostrRumor, channel: Channel): OpenedChat | null {
     if (stream.retiredAt !== undefined && ev.createdAt > stream.retiredAt) {
       throw new Error("sealed under a retired epoch after its rotation");
     }
-    opened = { ...ev, channelIdHex: channel.idHex, epoch: stream.epoch };
+    return { ...ev, channelIdHex: channel.idHex, epoch: stream.epoch };
   } catch {
-    opened = null;
+    return null;
   }
-  decodeMemo.set(memoKey, opened);
-  return opened;
+}
+
+/**
+ * Open a wrap a seal page lists (CORD-03 §1 "Sealed history"), at the plane
+ * `planePk`, bypassing the decode memo. The memo is keyed by the wrap id a
+ * relay CLAIMS; a listed id is trusted only once recomputed (`listedBy`), and
+ * a forged copy opened earlier under the same claimed id must not answer for
+ * the real one.
+ */
+export function openListedWrap(
+  wrap: NostrRumor,
+  channel: Channel,
+  planePk: string,
+): OpenedChat | null {
+  if (wrap.pubkey !== planePk) return null;
+  for (const stream of channel.streams) {
+    if (stream.group.pk !== planePk) continue;
+    const opened = openReadWrap(wrap, channel, stream);
+    if (opened) return opened;
+  }
+  return null;
 }
 
 /**
@@ -433,13 +464,26 @@ export interface WriterContext {
   departures?: ReadonlyMap<string, readonly WriterDepartureSpan[]>;
   /** The reader's pubkey. */
   self?: string;
+  /**
+   * The rumor ids a Channel's seal chain names (CORD-03 §1 "Sealed
+   * history"), as far as this session walked it.
+   */
+  sealed?: (channelIdHex: string, seal: LedgerSeal) => ReadonlySet<string>;
 }
 
 /** {@link WriterContext} from the held Community. */
 export function writerContextOf(
-  community: Pick<Community, "rootEpoch" | "heldRoots">,
+  community: Pick<Community, "rootEpoch" | "heldRoots"> &
+    Partial<Pick<Community, "idHex">>,
 ): WriterContext {
+  const communityIdHex = community.idHex;
   return {
+    ...(communityIdHex
+      ? {
+          sealed: (channelIdHex: string, seal: LedgerSeal) =>
+            sealedRumorIds(communityIdHex, channelIdHex, seal),
+        }
+      : {}),
     rootEpoch: Number(community.rootEpoch),
     rootCutoverMs: (root) => {
       const held = community.heldRoots.find((r) => Number(r.epoch) === root);
@@ -619,6 +663,9 @@ function writerJudge(
       holds(member, Permissions[postBitFor(kind)]),
     isMember,
     departures,
+    ...(ledger.seal && context?.sealed
+      ? { sealed: context.sealed(channelIdHex, ledger.seal) }
+      : {}),
   };
   const self = context?.self;
   return {

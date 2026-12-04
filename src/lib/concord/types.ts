@@ -268,6 +268,16 @@ export interface Channel {
    */
   readQuiet?: { live: boolean; spans: Array<{ from: number; to?: number }> };
   /**
+   * A Locked Channel's sealed history (CORD-03 §1): below `seal.until` the
+   * read address is read by id from the seal chain, never by date.
+   * `mayVouch` says who may sign a page: the owner, or a member holding
+   * MANAGE_CHANNELS by the Roster as it stands. Absent when no seal stands.
+   */
+  sealedHistory?: {
+    seal: { page: string | null; read: number; until: number; run: number };
+    mayVouch: (pubkey: string) => boolean;
+  };
+  /**
    * Whether voice presence by `author` at `ms` at the read address counts
    * (CORD-03 §1: "nobody shows in [a Locked window's] calls without
    * CONNECT"). Absent where the Channel keeps no Writers ledger: every one

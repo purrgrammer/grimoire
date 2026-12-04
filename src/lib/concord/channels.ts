@@ -26,6 +26,7 @@ import {
 } from "@/lib/concord/chat";
 import type { FoldedControl } from "@/lib/concord/control";
 import { KIND_VOICE_PRESENCE } from "@/lib/concord/kinds";
+import { isAuthorized, Permissions } from "@/lib/concord/roles";
 import { quietSpans, type WriterVerdict } from "@/lib/concord/writers";
 import { activeGitRepositories } from "@/lib/concord/git";
 import {
@@ -247,6 +248,27 @@ function readQuietOf(
   return { live, spans };
 }
 
+/** See `Channel.sealedHistory`. */
+function sealedHistoryOf(
+  folded: FoldedControl | undefined,
+  channelIdHex: string,
+): Channel["sealedHistory"] {
+  const seal = folded?.writers?.get(channelIdHex)?.seal;
+  if (!folded || !seal) return undefined;
+  return {
+    seal,
+    mayVouch: (pubkey) =>
+      pubkey === folded.ownerHex ||
+      (!folded.banned.has(pubkey) &&
+        isAuthorized(
+          folded.roster,
+          pubkey,
+          folded.ownerHex,
+          Permissions.MANAGE_CHANNELS,
+        )),
+  };
+}
+
 /** See `Channel.writersStamp`. */
 function writersStampOf(
   folded: FoldedControl | undefined,
@@ -369,8 +391,10 @@ export function channelsView(
     const readQuiet = readQuietOf(folded, def.channelIdHex);
     const presenceStands = presenceJudgeOf(community, folded, def.channelIdHex);
     const writersStamp = writersStampOf(folded, def.channelIdHex);
+    const sealedHistory = sealedHistoryOf(folded, def.channelIdHex);
     const lockedFields = {
       ...(readQuiet ? { readQuiet } : {}),
+      ...(sealedHistory ? { sealedHistory } : {}),
       ...(presenceStands ? { presenceStands } : {}),
       ...(writersStamp ? { writersStamp } : {}),
     };

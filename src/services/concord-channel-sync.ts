@@ -19,6 +19,7 @@ import { streamAuthsSettled } from "@/lib/concord/stream-auth";
 import { readUntilBelowQuiet } from "@/lib/concord/writers";
 import type { Channel, Community } from "@/lib/concord/types";
 import { writeChatRumors } from "@/services/concord-rumor-store";
+import { walkSealedHistory } from "@/services/concord-sealed-history";
 import type { RelayPool } from "applesauce-relay";
 
 /** Per-request page size. Chat is read forward from the store, so this only
@@ -73,26 +74,38 @@ export async function syncChannel(
   const readUntil = channel.readQuiet
     ? readUntilBelowQuiet(opts.until, channel.readQuiet.spans)
     : opts.until;
+  // Below a seal's `until` the read address is read by id from the seal
+  // chain, never by date (CORD-03 §1 "Sealed history"). A read by date still
+  // meets the seal's own second, and what it brings from below `until` the
+  // fold sets aside.
+  const seal = channel.sealedHistory?.seal;
+  const readTopMs =
+    readUntil === undefined ? Date.now() : readUntil * 1000 + 999;
+  const sealSince = seal ? Math.floor(seal.until / 1000) : undefined;
+  const readByDate = !seal || readTopMs >= seal.until;
   const addresses = [
-    ...channel.streams.map((stream) => ({
+    ...(readByDate ? channel.streams : []).map((stream) => ({
       pk: stream.group.pk,
       auth: true,
       until: readUntil,
+      since: sealSince,
     })),
     ...(channel.writers ?? []).map((w) => ({
       pk: w.pk,
       auth: false,
       until: opts.until,
+      since: undefined,
     })),
   ];
 
   const reads = community.relays.flatMap((url) =>
-    addresses.map(async ({ pk, auth, until }) => {
+    addresses.map(async ({ pk, auth, until, since }) => {
       const filter = {
         kinds: [KIND_WRAP],
         authors: [pk],
         limit,
         ...(until !== undefined ? { until } : {}),
+        ...(since !== undefined ? { since } : {}),
       };
       let result = await planeRequest(url, filter, { pool: opts.pool });
       // Same discipline as the control sweep: a plane REQ racing the NIP-42
@@ -123,6 +136,33 @@ export async function syncChannel(
     }),
   );
 
-  await Promise.all(reads);
+  // The seal chain, walked as far as the reader has scrolled: to the seal
+  // itself on a first read, below the oldest row held on a page back.
+  const walk = seal
+    ? walkSealedHistory(community, channel, sealTargetMs(readUntil, seal), {
+        ...(opts.pool ? { pool: opts.pool } : {}),
+        onPage: (opened) => {
+          fresh.push(...opened);
+          // Even a page whose wraps were all held already moves the fold.
+          opts.onFresh?.(opened);
+        },
+      }).catch(() => undefined)
+    : undefined;
+
+  await Promise.all([...reads, walk]);
   return { fresh, answered, refused };
+}
+
+/**
+ * How far back a seal walk must reach: the bottom of the second the reader
+ * asked below (the viewer's `before` is its oldest row's own second, whose
+ * rows it already holds), or the seal itself on a first read.
+ */
+function sealTargetMs(
+  readUntil: number | undefined,
+  seal: { until: number },
+): number {
+  return readUntil === undefined
+    ? seal.until
+    : Math.min(readUntil * 1000, seal.until);
 }
