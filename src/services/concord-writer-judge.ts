@@ -15,6 +15,7 @@ import {
   type OpenedChat,
 } from "@/lib/concord/chat";
 import type { FoldedControl } from "@/lib/concord/control";
+import type { WriterVerdict } from "@/lib/concord/writers";
 import type { OpenedEvent } from "@/lib/concord/stream";
 import type { Community } from "@/lib/concord/types";
 import { writerDeparturesOf } from "@/services/concord-members";
@@ -39,6 +40,54 @@ export function rowJudgesOf(
   self?: string,
 ): Map<string, RowStands> {
   const out = new Map<string, RowStands>();
+  for (const [id, verdictOf] of rowVerdictsOf(
+    community,
+    folded,
+    guestbook,
+    self,
+  )) {
+    out.set(id, (row) => {
+      const verdict = verdictOf(row);
+      return verdict === "stands" || verdict === "roster";
+    });
+  }
+  return out;
+}
+
+/**
+ * Whether a row is a sign of presence (CORD-02 §5), per Channel that keeps a
+ * Writers ledger: "a held post is never … taken as a sign of membership"
+ * (CORD-03 §1). At a writer address only what the ledger stands behind
+ * counts; at the read address everything counts but a held post, as before
+ * the ledger — a row dropped for another reason (below a seal whose chain
+ * this session hasn't walked, say) is no claim against its author.
+ */
+export function presenceJudgesOf(
+  community: Community,
+  folded: FoldedControl,
+  guestbook: readonly OpenedEvent[],
+): Map<string, RowStands> {
+  const out = new Map<string, RowStands>();
+  for (const [id, verdictOf] of rowVerdictsOf(community, folded, guestbook)) {
+    out.set(id, (row) => {
+      const atWriter = row.tags.some((t) => t[0] === "wepoch");
+      const verdict = verdictOf(row);
+      return atWriter ? verdict === "stands" : verdict !== "held";
+    });
+  }
+  return out;
+}
+
+function rowVerdictsOf(
+  community: Community,
+  folded: FoldedControl,
+  guestbook: readonly OpenedEvent[],
+  self?: string,
+): Map<string, (row: ConcordRumorRow) => WriterVerdict | undefined> {
+  const out = new Map<
+    string,
+    (row: ConcordRumorRow) => WriterVerdict | undefined
+  >();
   if (!folded.writers || folded.writers.size === 0) return out;
   let departures: ReturnType<typeof writerDeparturesOf> | undefined;
   try {
@@ -69,10 +118,9 @@ export function rowJudgesOf(
           channelIdHex: id,
           epoch: 0n,
         };
-        const verdict = judge(opened);
-        return verdict === "stands" || verdict === "roster";
+        return judge(opened);
       } catch {
-        return false;
+        return undefined;
       }
     });
   }

@@ -61,11 +61,12 @@ import { ConcordAdapter } from "@/lib/chat/adapters/concord-adapter";
 import { syncChannel } from "@/services/concord-channel-sync";
 import {
   channelRumorsSince,
+  observedAuthors,
   channelUnreadSummary,
   writeChatRumors,
   writeOpened,
 } from "@/services/concord-rumor-store";
-import { rowJudgesOf } from "@/services/concord-writer-judge";
+import { presenceJudgesOf, rowJudgesOf } from "@/services/concord-writer-judge";
 import { communityUnread } from "@/services/concord-reads";
 import { controlWriteTouches } from "@/services/concord-channel-resolve";
 import db from "@/services/db";
@@ -931,6 +932,56 @@ describe("unread and notify by the Writers ledger (CORD-03 §1 Held posts)", () 
         })
       ).map((row) => row.content),
     ).toEqual(["held at the read address"]);
+  });
+
+  it("takes no held post as a sign of presence, and at a writer address only what stands", async () => {
+    const r = restricted();
+    const alice = actor();
+    const bob = actor();
+    const carol = actor();
+    const opened = await openChatBatch(
+      [
+        await wrap(r, alice, Date.now() - 2 * MIN, {
+          writer: true,
+          tags: [
+            ["wepoch", "1"],
+            ["wcert", cert(r, alice.pk)],
+          ],
+          content: "certified",
+        }),
+        await wrap(r, bob, Date.now() - MIN, {
+          content: "held at the read address",
+        }),
+      ],
+      r.channel,
+    );
+    await writeChatRumors(
+      r.c.cidHex,
+      opened.map((ev) => ({ ...ev, channel: ev.channelIdHex })),
+    );
+    const judges = presenceJudgesOf(r.community, r.folded, []);
+    const seen = await observedAuthors(r.c.cidHex, judges);
+    expect(seen.has(alice.pk)).toBe(true);
+    expect(seen.has(bob.pk)).toBe(false);
+    // An uncertified delete at a writer address is judged by the Roster
+    // ("roster"), which stands for a badge, but is no presence there.
+    const judge = judges.get(r.channel.idHex)!;
+    expect(
+      judge({
+        id: "d".repeat(64),
+        communityId: r.c.cidHex,
+        kind: 5,
+        channel: r.channel.idHex,
+        created_at: Math.floor(Date.now() / 1000) - 30,
+        pubkey: carol.pk,
+        content: "",
+        tags: [
+          ...channelBindingTags(r.channel.idHex, 0n),
+          ["wepoch", "1"],
+          ["e", "e".repeat(64)],
+        ],
+      }),
+    ).toBe(false);
   });
 
   it("keeps no judge for a Channel without a ledger, and never throws on a bad row", () => {

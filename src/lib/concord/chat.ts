@@ -482,14 +482,14 @@ export function communityHeldKeep(
 
 /**
  * Each Channel's held wrap sizes as this session last folded them, per
- * Community: what the Community budget is judged over. A Channel not folded
+ * reader and Community: what the Community budget is judged over. A Channel not folded
  * this session holds nothing here, so the budget is judged over what the
  * reader has read, like the held posts themselves.
  */
 const heldSizes = new Map<string, Map<string, number[]>>();
 
-/** Forget the held sizes (tests; an account switch). */
-export function _resetHeldBudgetForTests(): void {
+/** Forget the held sizes (tests; sign-out). */
+export function resetHeldBudget(): void {
   heldSizes.clear();
 }
 
@@ -1144,9 +1144,11 @@ export function foldTimeline(
     // what a manager's fold recorded.
     const scope = moderation?.reviewsHeld ? moderation.heldScope : undefined;
     if (scope) {
-      let channels = heldSizes.get(scope.communityIdHex);
-      if (!channels)
-        heldSizes.set(scope.communityIdHex, (channels = new Map()));
+      // Per reader as well: what one account reviewed must not judge the
+      // next one's budget after an account switch.
+      const key = `${moderation?.self ?? ""}|${scope.communityIdHex}`;
+      let channels = heldSizes.get(key);
+      if (!channels) heldSizes.set(key, (channels = new Map()));
       channels.set(scope.channelIdHex, keptSizes);
       const keep = communityHeldKeep(channels).get(scope.channelIdHex) ?? 0;
       for (const ev of kept.slice(keep)) {
