@@ -187,6 +187,17 @@ describe("sealed private-channel metadata (CORD-03 §2)", () => {
     ]);
   });
 
+  it("re-folds when a held key is replaced at the same epoch", () => {
+    const c = v2Community();
+    const s = sealedChannel(c);
+    const events = [...switched(c), s.first.event];
+    // A wrong key first (say a bad invite), then the right one at epoch 1.
+    const wrong = communityOf(c, [{ ...s.held, key: random32() }]);
+    expect(fold(wrong, events).channels.get(s.idHex)?.name).toBe("");
+    const right = communityOf(c, [s.held]);
+    expect(fold(right, events).channels.get(s.idHex)?.name).toBe("mods");
+  });
+
   it("lists a seal at an epoch it doesn't hold under the held name", () => {
     const c = v2Community();
     const s = sealedChannel(c);
