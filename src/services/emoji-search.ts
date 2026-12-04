@@ -3,7 +3,6 @@ import type { NostrEvent } from "nostr-tools";
 import type { IEventStore } from "applesauce-core/event-store";
 import type { Subscription } from "rxjs";
 import { getEmojiTags } from "@/lib/emoji-helpers";
-import { UNICODE_EMOJIS, EMOJI_KEYWORDS } from "@/lib/unicode-emojis";
 import { emojiSetCache } from "./emoji-set-cache";
 import { getRecentEmojiKeys } from "./emoji-usage";
 import { addressLoader } from "./loaders";
@@ -11,6 +10,18 @@ import { fetchRelayList } from "./relay-selection";
 
 /** How long to wait for a set author's relay list before asking without it. */
 const RELAY_LIST_TIMEOUT_MS = 5_000;
+
+/**
+ * The Unicode emoji table (unicode-emoji-json + emojilib keywords) is ~435 kB
+ * of JSON — larger than the rest of this service and its callers together. It
+ * is loaded on demand rather than imported, because this service is a
+ * singleton created at startup by `useEmojiSearchSync` in the shell, and a
+ * static import put the whole table in the eager graph of every page load.
+ * `search()` waits for it, so the first query still sees every emoji.
+ */
+const loadUnicodeEmojis = () => import("@/lib/unicode-emojis");
+
+type UnicodeEmojiTable = Awaited<ReturnType<typeof loadUnicodeEmojis>>;
 
 export interface EmojiSearchResult {
   shortcode: string;
@@ -33,13 +44,24 @@ export class EmojiSearchService {
   private currentPubkey: string | null = null;
   private eventStore: IEventStore | null = null;
 
-  constructor() {
+  /** The Unicode table once it has arrived; `clearCustom` re-indexes from it. */
+  private unicode: UnicodeEmojiTable | null = null;
+  /** Resolves once the Unicode emojis are indexed. Already settled if none were requested. */
+  readonly ready: Promise<void>;
+
+  constructor(options: { unicode?: () => Promise<UnicodeEmojiTable> } = {}) {
     this.emojis = new Map();
     this.index = new Index({
       tokenize: "forward",
       cache: true,
       resolution: 9,
     });
+    this.ready = options.unicode
+      ? options.unicode().then((table) => {
+          this.unicode = table;
+          this.addUnicodeEmojis(table.UNICODE_EMOJIS, table.EMOJI_KEYWORDS);
+        })
+      : Promise.resolve();
   }
 
   /**
@@ -325,6 +347,10 @@ export class EmojiSearchService {
   ): Promise<EmojiSearchResult[]> {
     const { limit = 24 } = options;
 
+    // The Unicode table loads on demand; a query that lands before it has
+    // must not come back without the standard emojis.
+    await this.ready;
+
     // Normalize query
     const normalizedQuery = query.toLowerCase().replace(/^:|:$/g, "");
 
@@ -414,11 +440,18 @@ export class EmojiSearchService {
 
   /**
    * Clear only custom emojis (keep unicode).
-   * Re-indexes unicode emojis synchronously with keyword-enriched search.
+   * Re-indexes unicode emojis synchronously with keyword-enriched search —
+   * from the table already loaded; if it is still on its way, `ready` indexes
+   * it into the fresh index when it lands.
    */
   clearCustom(): void {
     this.clear();
-    this.addUnicodeEmojis(UNICODE_EMOJIS, EMOJI_KEYWORDS);
+    if (this.unicode) {
+      this.addUnicodeEmojis(
+        this.unicode.UNICODE_EMOJIS,
+        this.unicode.EMOJI_KEYWORDS,
+      );
+    }
   }
 
   /**
@@ -429,8 +462,10 @@ export class EmojiSearchService {
   }
 }
 
-// Singleton instance with Unicode emojis pre-loaded (with keyword-enriched search)
-const emojiSearchService = new EmojiSearchService();
-emojiSearchService.addUnicodeEmojis(UNICODE_EMOJIS, EMOJI_KEYWORDS);
+// Singleton instance; the Unicode emojis (with keyword-enriched search) are
+// fetched as their own chunk and indexed as soon as they arrive.
+const emojiSearchService = new EmojiSearchService({
+  unicode: loadUnicodeEmojis,
+});
 
 export default emojiSearchService;

@@ -7,7 +7,7 @@ import { UserName } from "./nostr/UserName";
 import {
   subscribeNappletSigning,
   type NappletSigningRequest,
-} from "@/services/napplet-consent";
+} from "@/services/napplet-consent-requests";
 
 /**
  * A manifest `title` is author-chosen. It is signed, so it cannot be forged by

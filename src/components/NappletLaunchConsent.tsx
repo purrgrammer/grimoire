@@ -16,7 +16,7 @@ import {
   subscribeNappletLaunch,
   describeCapability,
   type NappletLaunchRequest,
-} from "@/services/napplet-consent";
+} from "@/services/napplet-consent-requests";
 import { REMOTE_MEDIA_CAPABILITY } from "@/services/napplet-capabilities";
 
 /** Author-chosen and unbounded — clamp it and pair it with the signing pubkey. */

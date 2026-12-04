@@ -10,10 +10,13 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+// Not `@/services/napplet-intent`: this dialog is mounted in the shell at
+// startup, and that module re-exports Kehto's resolver. The choice store
+// alone imports nothing heavy.
 import {
   subscribeNappletIntentChoice,
   type NappletIntentChoice,
-} from "@/services/napplet-intent";
+} from "@/services/napplet-intent-choice";
 
 function ChooserDialog({ choice }: { choice: NappletIntentChoice }) {
   const [selected, setSelected] = useState(choice.candidates[0]?.dTag ?? "");
