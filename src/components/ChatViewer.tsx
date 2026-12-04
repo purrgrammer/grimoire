@@ -2669,7 +2669,7 @@ export function ChatViewer({
               This space carries live audio and video, not messages.
             </div>
           ) : composerNotice ? (
-            <div className="truncate border-t px-2 py-1 text-center text-sm text-muted-foreground">
+            <div className="border-t px-2 py-1 text-center text-sm text-muted-foreground">
               {composerNotice}
             </div>
           ) : cannotWrite ? (
