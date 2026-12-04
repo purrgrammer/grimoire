@@ -9,8 +9,9 @@ import { Subscription } from "rxjs";
 import { firstValueFrom, timeout as rxTimeout, of } from "rxjs";
 import { catchError } from "rxjs/operators";
 import pool from "./relay-pool";
+import eventStore from "./event-store";
 import relayListCache from "./relay-list-cache";
-import { createTimelineLoader, addressLoader } from "./loaders";
+import { addressLoader } from "./loaders";
 import {
   getZapRecipient,
   getZapAmount,
@@ -78,25 +79,35 @@ class SupportersService {
 
       // Subscribe to zap receipts (kind 9735) for Grimoire
       // Using 'p' tag filter for recipient (NIP-57 zap receipts tag the recipient)
-      const loader = createTimelineLoader(pool, grimRelays, [
-        {
-          kinds: [9735],
-          "#p": [GRIMOIRE_DONATE_PUBKEY],
-          limit: 500, // Many relays reject limits over 500
-        },
-      ]);
-
-      // Subscribe directly to the loader's observable
-      // TimelineLoader returns Observable<NostrEvent> - emits individual events from relays
-      const loaderSubscription = loader().subscribe({
-        next: (event: NostrEvent) => {
-          // Process each event as it arrives from relays
-          this.processZapReceipt(event);
-        },
-        error: (error) => {
-          console.error("[Supporters] Timeline loader error:", error);
-        },
-      });
+      // One page of the newest receipts. This was applesauce's timeline
+      // loader's first page; v7 rewrote that loader around explicit time
+      // windows, and a single page is just a one-shot request.
+      const loaderSubscription = pool
+        .request(
+          grimRelays,
+          [
+            {
+              kinds: [9735],
+              "#p": [GRIMOIRE_DONATE_PUBKEY],
+              limit: 500, // Many relays reject limits over 500
+            },
+          ],
+          { eventStore },
+        )
+        .subscribe({
+          next: (event: NostrEvent) => {
+            // Process each event as it arrives from relays
+            this.processZapReceipt(event);
+          },
+          error: (error) => {
+            // v7 errors a request once every relay has failed; v6's loader
+            // just completed. Nothing to do but try again next session.
+            console.warn(
+              "[Supporters] No relay answered for zap receipts:",
+              error,
+            );
+          },
+        });
 
       // Store subscription for cleanup
       this.subscription = loaderSubscription;

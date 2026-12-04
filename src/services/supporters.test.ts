@@ -97,6 +97,17 @@ describe("supporters zap receipt processing", () => {
     );
 
     expect(await supportersService.isSupporter(victim)).toBe(false);
+    // Since applesauce v7, `isValidZap` rejects a receipt whose `P` tag
+    // contradicts the zap request's signer (NIP-57: `P` is the sender), so
+    // the inconsistent receipt credits nobody rather than the real signer.
+    expect(await db.grimoireZaps.count()).toBe(0);
+  });
+
+  it("credits the request's signer when the P tag agrees", async () => {
+    await supportersService.processZapReceipt(
+      receipt(zapRequest(sender), [["P", senderPubkey]]),
+    );
+
     expect(await supportersService.isSupporter(senderPubkey)).toBe(true);
   });
 

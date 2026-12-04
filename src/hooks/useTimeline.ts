@@ -1,7 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import type { NostrEvent, Filter } from "nostr-tools";
 import { useEventStore, use$ } from "applesauce-react/hooks";
-import { createTimelineLoader } from "@/services/loaders";
 import pool from "@/services/relay-pool";
 import { FALLBACK_RELAYS } from "@/services/loaders";
 import { useStableValue, useStableArray } from "./useStable";
@@ -18,7 +17,7 @@ interface UseTimelineReturn {
 
 /**
  * Hook for subscribing to a timeline of events from relays
- * Uses applesauce loaders for efficient event loading and caching
+ * Loads one page into the event store and watches the store's timeline
  * @param id - Unique identifier for this timeline (for caching)
  * @param filters - Nostr filter object
  * @param relays - Array of relay URLs
@@ -57,17 +56,19 @@ export function useTimeline(
   useEffect(() => {
     if (run.relays.length === 0) return;
 
-    const loader = createTimelineLoader(
-      pool,
-      run.relays.concat(FALLBACK_RELAYS),
-      run.filters,
-      {
-        eventStore,
-        limit: run.limit,
-      },
+    // The newest `limit` events per filter, once. This was applesauce's
+    // timeline loader's first page; v7 rewrote that loader around explicit
+    // time windows, and a single page is just a one-shot request.
+    const filters = (
+      Array.isArray(run.filters) ? run.filters : [run.filters]
+    ).map((filter) =>
+      run.limit !== undefined ? { ...filter, limit: run.limit } : filter,
     );
+    const request = pool.request(run.relays.concat(FALLBACK_RELAYS), filters, {
+      eventStore,
+    });
 
-    const subscription = loader().subscribe({
+    const subscription = request.subscribe({
       error: (err: Error) => {
         console.error("Timeline error:", err);
         setOutcome({ run, error: err });

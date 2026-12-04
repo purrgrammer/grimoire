@@ -8,7 +8,7 @@ Grimoire is a Nostr protocol explorer and developer tool. It's a tiling window
 manager where each window is a Nostr "app" (profile viewer, event feed, NIP
 documentation, …). Commands are launched Unix-style via a Cmd+K palette.
 
-**Stack**: React 19 + TypeScript + Vite + TailwindCSS v4 + Jotai + Dexie + Applesauce v6
+**Stack**: React 19 + TypeScript + Vite + TailwindCSS v4 + Jotai + Dexie + Applesauce v7
 
 ## Reference docs
 
@@ -17,7 +17,7 @@ deliberately omits:
 
 | Area | File |
 | --- | --- |
-| Applesauce v6 APIs, factories, helpers, relay semantics | `docs/applesauce.md` |
+| Applesauce v7 APIs, factories, helpers, relay semantics | `docs/applesauce.md` |
 | Custom React hooks (`useAccount`, `useTimeline`, …) | `docs/hooks.md` |
 | Chat protocol adapters (NIP-29) | `docs/chat-system.md` |
 | Tailwind v4 conventions | `docs/tailwind-v4.md` |
@@ -176,9 +176,28 @@ Use `Intl.NumberFormat` for numbers and currencies.
 - **`NIPBadge`** — a NIP reference; clickable to open the NIP document. Shows
   deprecation state.
 
-## applesauce v6 relay gotchas
+## applesauce relay gotchas (v6 → v7)
 
-These bit us during the v6 upgrade and the compiler cannot catch them.
+These bit us during the v6 and v7 upgrades and the compiler cannot catch them.
+
+**v7: `pool.req()` / `relay.req()` are raw.** One attempt — no auth wait, no
+reconnect, no resubscribe, and an `auth-required` CLOSED is thrown as
+`AuthRequiredError`. That policy lives in `request()` / `subscription()` now.
+Only Concord plane reads want the raw form (`plane-request.ts`).
+
+**v7: auth is per operation and bounded.** The relay-wide
+`authRequiredForRead$` / `authRequiredForPublish$` flags are gone;
+`src/services/relay-auth-required.ts` rebuilds them (relay-auth-manager,
+`streamWithEose` and `publish-service` read them). An auth phase gives up after
+`authTimeout` (30s); `BlockingRelayPool`'s group defaults live subscriptions to
+`authTimeout: false` (v6's indefinite wait) and keeps a subscription whose
+relays all failed open and silent instead of erroring — no call site handles
+that error. A per-relay `relay.subscription()` that should survive a late
+NIP-42 answer passes `authTimeout: false` itself.
+
+**v7: `createTimelineLoader` takes time windows** (`loader({ since, until })`)
+and is no longer "first page, then older". For one page, use a one-shot
+request.
 
 **`pool.subscription()` no longer emits `"EOSE"`.** In v5 it returned
 `NostrEvent | "EOSE"`; in v6 it returns `NostrEvent` only, and

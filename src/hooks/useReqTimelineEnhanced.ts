@@ -342,6 +342,9 @@ export function useReqTimelineEnhanced(
           // Not `true`: applesauce turns that into repeat({ delay: of(null) }),
           // which hammers a relay that closes the subscription after EOSE.
           resubscribe: { delay: RESUBSCRIBE_DELAY_MS },
+          // v6 waited for authentication indefinitely; v7 fails the REQ after
+          // 30s. A user answering the NIP-42 prompt later must still get data.
+          authTimeout: false,
         })
         .subscribe(
           (response) => {
