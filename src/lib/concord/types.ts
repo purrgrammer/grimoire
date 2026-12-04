@@ -275,6 +275,12 @@ export interface Channel {
    */
   presenceStands?: (author: string, ms: number) => boolean;
   /**
+   * What of the Writers ledger the read address's judgment depends on, as a
+   * string: it changes when the ledger moves, so a watch keyed on it picks up
+   * the new {@link presenceStands}. Absent where the Channel keeps no ledger.
+   */
+  writersStamp?: string;
+  /**
    * Call coordinates for the CURRENT epoch (CORD-07 §1), derived LAZILY: only a
    * join needs them, while a fold rebuilds every channel of every community. The
    * sidebar's presence counts read the channel's *stream* address, not the room,

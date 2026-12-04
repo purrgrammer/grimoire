@@ -46,7 +46,7 @@ import {
 } from "./stream";
 import type { Channel, Community } from "./types";
 import { buildWireSpec } from "./wire-spec";
-import { writerCertificateId } from "./writers";
+import { inQuietSpan, writerCertificateId } from "./writers";
 import { ConcordAdapter } from "@/lib/chat/adapters/concord-adapter";
 import { syncChannel } from "@/services/concord-channel-sync";
 import { writeChatRumors, writeOpened } from "@/services/concord-rumor-store";
@@ -750,5 +750,99 @@ describe("Locked Channel sync over a relay (CORD-03 §1)", () => {
       { pool },
     );
     expect(result.fresh.map((ev) => ev.content)).toEqual(["before the lock"]);
+  });
+});
+
+describe("a sealed Locked run past the ledger's cap (review of #485)", () => {
+  it("stays quiet over its retired windows", async () => {
+    const c = v2Community();
+    const ch = random32();
+    const certifier = actor();
+    const T0 = (Math.floor(Date.now() / 1000) - 4 * 3600) * 1000;
+    const w = [1, 2, 3].map((e) => writerGroupKey(random32(), ch, e));
+    const entries: Array<Record<string, unknown> & { at: number }> = [
+      1, 2, 3,
+    ].map((epoch, i) => ({
+      at: T0 + i * 60 * MIN,
+      epoch,
+      writer: w[i].pk,
+      root: 0,
+      by: c.owner.pk,
+      certifier: certifier.pk,
+      locked: true,
+    }));
+    // 63 stops push epochs 1 and 2 past the 64-entry cap into `retired`.
+    for (let i = 0; i < 63; i++) {
+      entries.push({ at: T0 + 121 * MIN + i, stop: actor().pk });
+    }
+    const seal = {
+      page: null,
+      read: 0,
+      until: T0 + 10 * MIN,
+      run: T0,
+      count: 0,
+    };
+    const retiredFor = (n: number) => [
+      ...(n > 64 ? [[1, w[0].pk, T0, T0 + 60 * MIN, certifier.pk]] : []),
+      ...(n > 65
+        ? [[2, w[1].pk, T0 + 60 * MIN, T0 + 120 * MIN, certifier.pk]]
+        : []),
+    ];
+    const events = [
+      ...base(c, ch),
+      ...writersChain(c, ch, entries, c.owner, (i) => {
+        const n = i + 1;
+        const retired = retiredFor(n);
+        return {
+          ledger: entries.slice(Math.max(0, n - 64), n),
+          ...(retired.length ? { retired } : {}),
+          seal,
+        };
+      }),
+    ];
+    const community = communityOf(c);
+    await prepareControlFold(openControlEditions(events), c.cid);
+    const folded = foldControlState(
+      openControlEditions(events),
+      c.cid,
+      c.owner.pk,
+      undefined,
+      undefined,
+      true,
+      community,
+    );
+    const view = folded.writers!.get(bytesToHex(ch))!;
+    // The retired windows read as retired, and keep no `locked` flag.
+    expect(
+      view.windows.map((x) => [x.epoch, x.retired === true, x.locked === true]),
+    ).toEqual([
+      [1, true, false],
+      [2, true, false],
+      [3, false, true],
+    ]);
+    // "over the seal's own run … which holds even once the run's early
+    // entries retire".
+    expect(inQuietSpan(view, T0 + 90 * MIN)).toBe(true);
+    expect(inQuietSpan(view, T0 + 30 * MIN)).toBe(true);
+    expect(inQuietSpan(view, T0 + 5 * MIN)).toBe(false);
+  });
+});
+
+describe("the Writers ledger stamp a presence watch keys on (review of #485)", () => {
+  it("moves when the ledger reopens a Locked Channel, and the judge with it", () => {
+    const lockedNow = locked();
+    const reopened = locked([], () => ({}), [
+      { at: (Math.floor(Date.now() / 1000) - 60) * 1000, open: true },
+    ]);
+    expect(lockedNow.channel.writersStamp).toBeDefined();
+    expect(reopened.channel.writersStamp).not.toBe(
+      lockedNow.channel.writersStamp,
+    );
+    // Reopened: the read address takes presence again.
+    expect(reopened.channel.readQuiet?.live).toBe(false);
+    expect(reopened.channel.presenceStands!(actor().pk, Date.now())).toBe(true);
+    expect(lockedNow.channel.presenceStands!(actor().pk, Date.now())).toBe(
+      false,
+    );
   });
 });

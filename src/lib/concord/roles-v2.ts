@@ -466,6 +466,13 @@ export function writersViewOf(
     lockedByEpoch.set(entry.epoch, entry.raw?.locked === true);
   }
   const seal = readLedgerSeal(ledger.head?.rawBody?.seal);
+  // The library merges a retired window over its earlier live form, so a
+  // retired window can still carry `root`; the head's `retired` list is what
+  // says it retired.
+  const retiredEpochs = new Set<number>();
+  for (const r of ledger.head?.retired ?? []) {
+    if (Number.isSafeInteger(r?.epoch)) retiredEpochs.add(r.epoch);
+  }
   const windows: WriterWindowView[] = [];
   for (const w of ledger.windows ?? []) {
     if (!Number.isSafeInteger(w.epoch) || typeof w.writer !== "string") {
@@ -489,6 +496,7 @@ export function writersViewOf(
         : {}),
       stops,
       ...(lockedByEpoch.get(w.epoch) ? { locked: true } : {}),
+      ...(retiredEpochs.has(w.epoch) ? { retired: true } : {}),
     });
   }
   const openWindows = (ledger.openWindows ?? [])

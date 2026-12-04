@@ -71,6 +71,11 @@ export interface WriterWindowView {
   stops: Map<string, number>;
   /** A Locked window (`"locked": true` on its live entry). */
   locked?: boolean;
+  /**
+   * Moved to the ledger's `retired` list by the cap. Its `locked` flag is
+   * gone, so it can't say whether it was unlocked.
+   */
+  retired?: boolean;
 }
 
 /**
@@ -171,9 +176,7 @@ export function quietSpans(view: WritersView): Span[] {
     const from = seal.run + TEN_MINUTES;
     const ends = [
       ...view.openWindows.map((o) => o.from),
-      ...view.windows
-        .filter((w) => w.root !== undefined && !w.locked)
-        .map((w) => w.from),
+      ...view.windows.filter((w) => !w.retired && !w.locked).map((w) => w.from),
     ].filter((at) => at > seal.run);
     const to = ends.length > 0 ? Math.min(...ends) : undefined;
     if (to === undefined || to > from) {
