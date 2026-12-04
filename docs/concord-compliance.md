@@ -37,8 +37,8 @@ to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 364 |
-| partial | 78 |
+| implemented | 365 |
+| partial | 77 |
 | missing | 55 |
 | divergent | 21 |
 | n/a | 60 |
@@ -48,7 +48,7 @@ Per section:
 | CORD | Rules | implemented | partial | missing | divergent | n/a | What is missing, in one line |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
-| 02 Communities | 121 | 89 | 13 | 6 | 3 | 10 | Community List fragment split on overflow |
+| 02 Communities | 121 | 90 | 12 | 6 | 3 | 10 | Community List fragment split on overflow |
 | 03 Channels | 66 | 28 | 16 | 12 | 6 | 4 | the Community held-post budget; conversion key fetch; Categories; access plane |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 42 | 13 | 9 | 1 | 13 | role mentions, call moderation, live-epoch Nicknames; pins vs deletes |
@@ -365,8 +365,9 @@ means it depends on Roles v2 and is deferred to the library adoption above.
     a member cannot delete their own ciphertext from relays
     (`concord/wrap-owner` not derived); no check that a relay rejects
     giftwrap deletions by author.
-15. **Dissolution does not halt subscriptions** (CORD-02 §9): the UI goes
-    read-only but the wire keeps decrypting and storing a dead Community.
+15. ~~**Dissolution does not halt subscriptions** (CORD-02 §9)~~: fixed —
+    a dissolved Community leaves the wire, stops sweeping, and honors
+    nothing dated past its tombstone but a self-delete.
 
 ## Backward compatibility
 
@@ -535,7 +536,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §9 | `dissolved_pk = group_key("concord/dissolved", community_id, 0…0)` | rule | implemented | `src/lib/concord/derive.ts:494-497` | Spec vector reproduces. |
 | §9 | Presence of one valid owner-signed edition is the state; "only the owner's signature counts" | rule | implemented | `src/lib/concord/dissolution.ts:52`, `concord-dissolution.ts:93-143` | Verified against committed owner. |
 | §9 | Tombstone: kind 3308, `vsk 10`, plaintext seal | rule | implemented | `src/lib/concord/dissolution.ts:55-67` | — |
-| §9 | On sight client seals: "read-only, subscriptions halted" | rule | partial | `src/lib/chat/adapters/concord-adapter.ts:991-997`, `concord-outbox.ts:284-291`, `ConcordViewer.tsx:1154-1159` | Sends refused and badge shown; wire subscriptions and sweeps continue (`wire-spec.ts` has no dissolution gate). |
+| §9 | On sight client seals: "read-only, subscriptions halted" | rule | implemented | `useConcordWire.ts` (`buildWireInputs`); `concord-state.ts` (`syncCommunityState`); `concord-members.ts` (`syncRoster`); `concord-channel-sync.ts`; `concord-call.ts` (`joinCall`); `ConcordViewer.tsx`; `chat.ts` (`dissolvedAtMs`); `concord-dissolution-halt.test.ts`, `chat.test.ts` | A dissolved Community leaves the wire (no control, Guestbook or channel REQ; the grave rings its control scope so a running wire rebuilds without it), its Control and Guestbook sweeps stop, call presence is neither watched nor announced, and the composer reads "This community has been dissolved; it accepts nothing new." History pages in from relays up to the tombstone; the timeline and search honor nothing dated after it (posts, edits, reactions, moderator deletes) but a member's delete of their own message. The dissolution probe itself keeps no subscription. |
 | §9 | Seal one-way; terminal memo | rule | implemented | `src/services/concord-dissolution.ts:43-67,97-99` | Persisted to Dexie, never re-derived. |
 | §9 | "a Refounding cannot cross a tombstone (no epoch advance past it is honored)" | rule | implemented | `src/services/concord-rekey-watch.ts:329-333,513-517` | Both base and channel watches. |
 | §9 | Kick after tombstone refused, before honored (ordering) | rule | implemented | `src/services/concord-members.ts:55-60` | — |

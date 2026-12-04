@@ -21,12 +21,17 @@ import { dissolvedGroupKey } from "@/lib/concord/derive";
 import { findTombstone, isDissolvedOpened } from "@/lib/concord/dissolution";
 import { KIND_WRAP } from "@/lib/concord/kinds";
 import { planeRequest } from "@/lib/concord/plane-request";
+import { controlScope, emitWireScopes } from "@/lib/concord/wire-bus";
 import type { Community } from "@/lib/concord/types";
 import { queryPlane, writeOpened } from "@/services/concord-rumor-store";
 import { openWrap, type OpenedWireEvent } from "@/lib/concord/stream";
 import db from "@/services/db";
 
 const KEY_PREFIX = "concord-dissolved:";
+
+/** What a reader shows, and a send refuses with, once the grave is seen. */
+export const DISSOLVED_POSTING_NOTICE =
+  "This community has been dissolved; it accepts nothing new.";
 const PROBE_TIMEOUT_MS = 10_000;
 /** The grave is one chainless event; a handful of slots covers impostor noise. */
 const PROBE_LIMIT = 10;
@@ -58,7 +63,11 @@ export async function dissolvedAt(idHex: string): Promise<number | undefined> {
 }
 
 async function remember(idHex: string, ms: number): Promise<void> {
+  const fresh = !memo.has(idHex);
   memo.set(idHex, ms);
+  // The wire rebuilds on its Community's control scope, and drops a dissolved
+  // one (`buildWireInputs`), so the standing REQs halt on sight.
+  if (fresh) emitWireScopes([controlScope(idHex)]);
   try {
     await db.concordKv.put({ key: `${KEY_PREFIX}${idHex}`, value: ms });
   } catch {

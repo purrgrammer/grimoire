@@ -284,6 +284,9 @@ export async function syncRoster(
   community: Community,
   folded: FoldedControl,
 ): Promise<Roster | undefined> {
+  // A dissolved Community sweeps nothing (CORD-02 §9: subscriptions halted);
+  // its stored Guestbook still reads.
+  if ((await dissolvedAt(community.idHex)) !== undefined) return undefined;
   // Off-consensus: a failed sweep folds whatever the store already holds rather
   // than failing the read. Nothing in Control or Chat depends on this plane.
   const fresh = await sweepGuestbook(community).catch((error: unknown) => {

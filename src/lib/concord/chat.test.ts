@@ -268,3 +268,64 @@ describe("foldTimeline — messages dated ahead of the clock (CORD-03 §3)", () 
     expect(timeline.heldUntil).toBeUndefined();
   });
 });
+
+describe("foldTimeline — a dissolved Community honors nothing new (CORD-02 §9)", () => {
+  const GRAVE = 2_000;
+  const sealed = (allowed: string[] = [MOD]): ChatModeration => ({
+    ...moderation(allowed),
+    dissolvedAtMs: GRAVE * 1000,
+  });
+
+  it("keeps history from before the tombstone and drops a post after it", () => {
+    const before = opened({ author: ALICE, content: "old", createdAt: 1_500 });
+    const after = opened({ author: ALICE, content: "new", createdAt: 2_500 });
+    const timeline = foldTimeline([before, after], sealed());
+    expect(timeline.messages.map((m) => m.content)).toEqual(["old"]);
+  });
+
+  it("drops a post-seal edit and reaction on a pre-seal message", () => {
+    const msg = opened({ author: ALICE, content: "old", createdAt: 1_500 });
+    const edit = opened({
+      author: ALICE,
+      kind: KIND_EDIT,
+      content: "rewritten",
+      tags: [["e", msg.rumorId]],
+      createdAt: 2_500,
+    });
+    const reaction = opened({
+      author: MOD,
+      kind: KIND_REACTION,
+      content: "+",
+      tags: [["e", msg.rumorId]],
+      createdAt: 2_500,
+    });
+    const timeline = foldTimeline([msg, edit, reaction], sealed());
+    expect(timeline.messages[0].content).toBe("old");
+    expect(timeline.reactions.get(msg.rumorId)).toBeUndefined();
+  });
+
+  it("still honors a member's delete of their own past message after the seal", () => {
+    const msg = opened({ author: ALICE, content: "mine", createdAt: 1_500 });
+    const timeline = foldTimeline(
+      [msg, deleteOf(ALICE, msg.rumorId, 2_500)],
+      sealed(),
+    );
+    expect(timeline.messages).toEqual([]);
+  });
+
+  it("refuses a moderator's delete after the seal, and honors one before it", () => {
+    const kept = opened({ author: ALICE, content: "kept", createdAt: 1_500 });
+    const gone = opened({ author: ALICE, content: "gone", createdAt: 1_501 });
+    const timeline = foldTimeline(
+      [
+        kept,
+        gone,
+        deleteOf(MOD, kept.rumorId, 2_500),
+        deleteOf(MOD, gone.rumorId, 1_900),
+      ],
+      sealed(),
+    );
+    expect(timeline.messages.map((m) => m.content)).toEqual(["kept"]);
+    expect(timeline.removed.map((r) => r.target.content)).toEqual(["gone"]);
+  });
+});

@@ -46,7 +46,10 @@ import {
 } from "@/lib/concord/wire-bus";
 import accountManager from "@/services/accounts";
 import { resolveChannel } from "@/services/concord-channel-resolve";
-import { dissolvedAt } from "@/services/concord-dissolution";
+import {
+  DISSOLVED_POSTING_NOTICE,
+  dissolvedAt,
+} from "@/services/concord-dissolution";
 import { publishWrap } from "@/services/concord-publish";
 import {
   readChannelRumor,
@@ -300,11 +303,7 @@ async function attemptRow(
   // CORD-02 §9: the seal is one-way, and a queued message is new content.
   const dead = await dissolvedAt(community.idHex).catch(() => undefined);
   if (dead !== undefined) {
-    await markOutboxFailed(
-      row.id,
-      "This community has been dissolved; it accepts nothing new.",
-      OUTBOX_NEVER,
-    );
+    await markOutboxFailed(row.id, DISSOLVED_POSTING_NOTICE, OUTBOX_NEVER);
     ring();
     return "next";
   }
