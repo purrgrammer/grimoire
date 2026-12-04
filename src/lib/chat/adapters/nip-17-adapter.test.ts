@@ -10,7 +10,7 @@ import { writeDmRows } from "@/services/dm-store";
 import { _resetDmBusForTests } from "@/services/dm-bus";
 import { sendDirectReaction } from "@/lib/dm/send";
 import { EMPTY_TIMELINE_DEADLINE_MS, Nip17Adapter } from "./nip-17-adapter";
-import type { Conversation } from "@/types/chat";
+import type { Conversation, Message } from "@/types/chat";
 
 /**
  * The adapter is the seam where private mail meets a protocol-agnostic UI, and
@@ -110,6 +110,21 @@ async function seed(content = "hello") {
 
 async function conversation(adapter: Nip17Adapter): Promise<Conversation> {
   return adapter.resolveConversation({ type: "chat-partner", value: BOB });
+}
+
+/** The first timeline emission satisfying `when`. */
+function timelineWhere(
+  adapter: Nip17Adapter,
+  c: Conversation,
+  when: (messages: Message[]) => boolean,
+): Promise<Message[]> {
+  return new Promise((resolve) => {
+    const sub = adapter.loadMessages(c).subscribe((next) => {
+      if (!when(next)) return;
+      sub.unsubscribe();
+      resolve(next);
+    });
+  });
 }
 
 describe("parseIdentifier", () => {
@@ -312,6 +327,92 @@ describe("reactions", () => {
     );
 
     expect(messages.map((m) => m.content)).toContain("still here");
+  });
+});
+
+describe("delivery state", () => {
+  /** Every relay refuses the peer's copy. */
+  function refuseEverywhere() {
+    publishGiftWrap.mockImplementation(async (_wrap, relays: string[]) =>
+      relays.map((relay) => ({
+        relay,
+        ok: false,
+        authRequired: false,
+        error: "down",
+      })),
+    );
+  }
+
+  it("tracks delivery, so the UI shows a badge and offers retry and discard", () => {
+    const adapter = new Nip17Adapter();
+    expect(adapter.getCapabilities().supportsDeliveryStatus).toBe(true);
+    expect(adapter.retrySend).toBeTypeOf("function");
+    expect(adapter.discardSend).toBeTypeOf("function");
+  });
+
+  it("shows a message no relay took as not sent, and keeps the composer clear", async () => {
+    refuseEverywhere();
+    const adapter = new Nip17Adapter();
+    const c = await conversation(adapter);
+
+    // Resolves rather than throws: the row carries the failure, and a rethrow
+    // would put the text back in the composer under a timeline already showing
+    // it with a badge — the Concord adapter's shape.
+    await expect(adapter.sendMessage(c, "lost")).resolves.toBeUndefined();
+
+    const messages = await timelineWhere(adapter, c, (m) => m.length > 0);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      content: "lost",
+      author: ALICE,
+      delivery: "failed",
+    });
+  });
+
+  it("carries no delivery mark on a message a relay accepted", async () => {
+    const adapter = new Nip17Adapter();
+    const c = await conversation(adapter);
+
+    await adapter.sendMessage(c, "landed");
+
+    const [message] = await timelineWhere(adapter, c, (m) => m.length > 0);
+    expect(message.delivery).toBeUndefined();
+  });
+
+  it("clears the mark when a retry is accepted, under the same id", async () => {
+    refuseEverywhere();
+    const adapter = new Nip17Adapter();
+    const c = await conversation(adapter);
+    await adapter.sendMessage(c, "again");
+    const [failed] = await timelineWhere(adapter, c, (m) => m.length > 0);
+    expect(failed.delivery).toBe("failed");
+
+    publishGiftWrap.mockImplementation(async (_wrap, relays: string[]) =>
+      relays.map((relay) => ({ relay, ok: true, authRequired: false })),
+    );
+    await adapter.retrySend!(c, failed.id);
+
+    const messages = await timelineWhere(
+      adapter,
+      c,
+      (m) => m.length > 0 && m[0].delivery === undefined,
+    );
+    expect(messages).toHaveLength(1);
+    expect(messages[0].id).toBe(failed.id);
+  });
+
+  it("discards an unsent message, and the row disappears", async () => {
+    refuseEverywhere();
+    const adapter = new Nip17Adapter();
+    const c = await conversation(adapter);
+    await adapter.sendMessage(c, "never mind");
+    const [failed] = await timelineWhere(adapter, c, (m) => m.length > 0);
+
+    await adapter.discardSend!(c, failed.id);
+
+    const messages = await timelineWhere(adapter, c, (m) => m.length === 0);
+    expect(messages).toEqual([]);
+    expect(await db.dmRumors.toArray()).toEqual([]);
   });
 });
 

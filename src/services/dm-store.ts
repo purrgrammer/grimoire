@@ -224,6 +224,12 @@ export interface WriteResult {
 export async function writeDmRumors(
   viewer: string,
   rumors: Rumor[],
+  /**
+   * `delivery`: the state to echo the viewer's OWN outgoing rumors with, for
+   * the send path alone. Inbound rumors never carry one — a rumor that arrived
+   * through the inbox was, by definition, on a relay.
+   */
+  opts: { delivery?: DmDelivery } = {},
 ): Promise<WriteResult> {
   const rows: DmRumorRow[] = [];
   const participantsById = new Map<string, string[]>();
@@ -234,7 +240,7 @@ export async function writeDmRumors(
       refused.set(result.rejected, (refused.get(result.rejected) ?? 0) + 1);
       continue;
     }
-    rows.push(result);
+    rows.push(opts.delivery ? { ...result, delivery: opts.delivery } : result);
     participantsById.set(result.conversationId, participantsOf(rumor).sort());
   }
 
@@ -309,6 +315,88 @@ export async function writeDmRows(
 /** One row, for callers that vet and write one at a time. */
 export async function writeDmRow(row: DmRumorRow): Promise<string[]> {
   return writeDmRows(row.viewer, [row]);
+}
+
+/** Where one of the viewer's own outgoing messages has got to. */
+export type DmDelivery = NonNullable<DmRumorRow["delivery"]>;
+
+/** One stored rumor, by id. */
+export async function getDmRumor(
+  viewer: string,
+  id: string,
+): Promise<DmRumorRow | undefined> {
+  return db.dmRumors.get([viewer, id]);
+}
+
+/**
+ * Move one of the viewer's own messages between delivery states.
+ *
+ * `undefined` clears the mark: a relay took it, and the row becomes an
+ * ordinary message. Returns the conversation the row belongs to, so the caller
+ * can ring the doorbell — or nothing, when the row is gone (discarded while
+ * its retry was in flight, say), in which case there is nothing to repaint.
+ */
+export async function setDmDelivery(
+  viewer: string,
+  id: string,
+  delivery: DmDelivery | undefined,
+): Promise<string | undefined> {
+  return db.transaction("rw", db.dmRumors, async () => {
+    const row = await db.dmRumors.get([viewer, id]);
+    if (!row) return undefined;
+    // Rebuilt without the key rather than set to `undefined`: a row that reads
+    // `delivery: undefined` is the same to the fold but not to a `toEqual`.
+    const { delivery: _previous, ...rest } = row;
+    await db.dmRumors.put(delivery ? { ...rest, delivery } : rest);
+    return row.conversationId;
+  });
+}
+
+/**
+ * Remove one row for good, and correct the summary it leaves behind.
+ *
+ * The one case where a rumor is deleted rather than folded away: an outgoing
+ * message no relay ever took, which the sender has given up on. Nothing else
+ * holds it, so there is nothing a tombstone could be reconciled against.
+ */
+export async function deleteDmRumor(
+  viewer: string,
+  id: string,
+): Promise<string | undefined> {
+  return db.transaction("rw", db.dmRumors, db.dmConversations, async () => {
+    const row = await db.dmRumors.get([viewer, id]);
+    if (!row) return undefined;
+    await db.dmRumors.delete([viewer, id]);
+    await refreshDmSummaries(viewer, [row.conversationId]);
+    return row.conversationId;
+  });
+}
+
+/**
+ * Recompute each conversation's `lastAt` from the rows it still holds, and
+ * drop the summary of one that holds none. Inside the caller's transaction.
+ */
+async function refreshDmSummaries(
+  viewer: string,
+  conversationIds: Iterable<string>,
+): Promise<void> {
+  for (const conversationId of conversationIds) {
+    const newest = await db.dmRumors
+      .where("[viewer+conversationId+created_at]")
+      .between(
+        [viewer, conversationId, Dexie.minKey],
+        [viewer, conversationId, Dexie.maxKey],
+      )
+      .reverse()
+      .filter((r) => DM_ROW_KINDS.includes(r.kind))
+      .first();
+
+    if (newest)
+      await db.dmConversations.update([viewer, conversationId], {
+        lastAt: newest.created_at,
+      });
+    else await db.dmConversations.delete([viewer, conversationId]);
+  }
 }
 
 /** Conversations this account has, newest first. */
@@ -563,24 +651,7 @@ export async function sweepExpiredDms(
 
   await db.transaction("rw", db.dmRumors, db.dmConversations, async () => {
     await db.dmRumors.bulkDelete(expired.map((r) => [r.viewer, r.id]));
-
-    for (const conversationId of touched) {
-      const newest = await db.dmRumors
-        .where("[viewer+conversationId+created_at]")
-        .between(
-          [viewer, conversationId, Dexie.minKey],
-          [viewer, conversationId, Dexie.maxKey],
-        )
-        .reverse()
-        .filter((r) => DM_ROW_KINDS.includes(r.kind))
-        .first();
-
-      if (newest)
-        await db.dmConversations.update([viewer, conversationId], {
-          lastAt: newest.created_at,
-        });
-      else await db.dmConversations.delete([viewer, conversationId]);
-    }
+    await refreshDmSummaries(viewer, touched);
   });
 
   return expired.length;
