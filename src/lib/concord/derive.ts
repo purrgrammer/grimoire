@@ -27,6 +27,7 @@ import { getConversationKey } from "nostr-tools/nip44";
 // ── Labels (A.6, frozen) ─────────────────────────────────────────────────────
 
 const LABEL_CHANNEL = "concord/channel";
+const LABEL_CHANNEL_WRITER = "concord/channel-writer";
 const LABEL_CONTROL = "concord/control";
 const LABEL_CONTROL_SIGNER = "concord/control-signer";
 const LABEL_REKEY_PSEUDONYM = "concord/rekey-pseudonym";
@@ -368,6 +369,27 @@ export function channelGroupKey(
   assert32("secret", secret);
   assert32("channelId", channelId);
   return groupKeyCached(LABEL_CHANNEL, secret, channelId, toEpoch(epoch));
+}
+
+/**
+ * A restricted Channel's writer address (CORD-03 §1):
+ * `group_key("concord/channel-writer", writer_secret, channel_id,
+ * writer_epoch)`. Its `pk` is the address and its `sk` signs the wraps; the
+ * wraps are encrypted under the Channel's READ key, never this one's.
+ */
+export function writerGroupKey(
+  writerSecret: Uint8Array,
+  channelId: Uint8Array,
+  writerEpoch: number | bigint,
+): GroupKey {
+  assert32("writerSecret", writerSecret);
+  assert32("channelId", channelId);
+  return groupKeyCached(
+    LABEL_CHANNEL_WRITER,
+    writerSecret,
+    channelId,
+    toEpoch(writerEpoch),
+  );
 }
 
 /**

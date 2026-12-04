@@ -442,18 +442,17 @@ function uniqueTag(tags: string[][], name: string): string | undefined {
  * strict-equal the coordinate whose key decrypted the wrap, or a keyholder
  * could splice one author's rumor into a context they never chose.
  *
- * Then the writer-epoch rule (CORD-03 §3): on a restricted Channel a rumor
- * served at a WRITER address also commits `["wepoch", "<n>"]`, canonical
- * decimal, strict-equal to the writer epoch whose address served it — and "a
- * reader drops a rumor carrying `wepoch` at the read address, and one carrying
- * it twice or malformed wherever it arrives". Grimoire holds no writer key and
- * opens wraps at read addresses only, so here a well-formed `wepoch` is a drop
- * too: it says the rumor was minted for a writer address it did not arrive on.
+ * Then the writer-epoch rule (CORD-03 §3): a rumor served at a restricted
+ * Channel's WRITER address commits `["wepoch", "<n>"]`, canonical decimal,
+ * strict-equal to the writer epoch whose address served it (`writerEpoch`),
+ * and "a reader drops a rumor carrying `wepoch` at the read address, and one
+ * carrying it twice or malformed wherever it arrives".
  */
 export function checkChannelBinding(
   opened: OpenedEvent,
   channelIdHex: string,
   epoch: bigint,
+  writerEpoch?: number,
 ): void {
   if (uniqueTag(opened.tags, TAG_CHANNEL) !== channelIdHex) {
     throw new StreamError(
@@ -467,7 +466,22 @@ export function checkChannelBinding(
       "epoch-binding mismatch (splice)",
     );
   }
-  checkWriterEpochAbsent(opened.tags);
+  if (writerEpoch === undefined) {
+    checkWriterEpochAbsent(opened.tags);
+    return;
+  }
+  const values = opened.tags.filter((t) => t[0] === TAG_WRITER_EPOCH);
+  if (
+    values.length !== 1 ||
+    values[0].length !== 2 ||
+    !CANONICAL_DECIMAL.test(values[0][1] ?? "") ||
+    values[0][1] !== String(writerEpoch)
+  ) {
+    throw new StreamError(
+      "writer-epoch",
+      "wepoch missing, repeated, malformed or not this writer address's",
+    );
+  }
 }
 
 /**

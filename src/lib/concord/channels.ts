@@ -210,6 +210,24 @@ export function voiceKeysOf(
 }
 
 /**
+ * The writer addresses a Channel's folded Writers ledger names (CORD-03 §1),
+ * or undefined when it keeps none. Every window, retired ones too: a post
+ * stands by its window, and a reader pages back across all of them.
+ */
+function writerAddressesOf(
+  folded: FoldedControl | undefined,
+  channelIdHex: string,
+): Channel["writers"] {
+  const view = folded?.writers?.get(channelIdHex);
+  if (!view || view.windows.length === 0) return undefined;
+  return view.windows.map((w) => ({
+    epoch: w.epoch,
+    pk: w.writer,
+    live: w.to === undefined && view.active?.epoch === w.epoch,
+  }));
+}
+
+/**
  * Assemble the channels the member can actually read, from the Control fold plus
  * the keys they hold:
  *
@@ -264,6 +282,8 @@ export function channelsView(
         ]
       : [];
 
+    const writers = writerAddressesOf(folded, def.channelIdHex);
+
     if (!def.isPrivate) {
       out.push({
         id,
@@ -276,6 +296,7 @@ export function channelsView(
         // Writes go to the root stream; private-era streams stay readable.
         streams: [...rootStreams, ...channelStreams],
         current: rootStreams[0],
+        ...(writers ? { writers } : {}),
         voice: voiceKeysOf(
           community.heldRoots[0].key,
           id,
@@ -306,6 +327,7 @@ export function channelsView(
       // absent from the private view.
       streams: channelStreams,
       current: channelStreams[0],
+      ...(writers ? { writers } : {}),
       voice: voiceKeysOf(held.key, id, held.epoch),
     });
   }

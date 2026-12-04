@@ -866,6 +866,15 @@ function isCurrentFold(value: unknown): value is FoldedControl {
   if (!Array.isArray(fold.incomplete)) return false;
   if (!fold.roster || !Array.isArray(fold.roster.roles)) return false;
   if (!Array.isArray(fold.roster.grants)) return false;
+  // A Roles v2 fold from a build before the Writers projection would judge
+  // a restricted Channel as open; re-fold it instead.
+  if (fold.rolesV2 && !(fold.writers instanceof Map)) return false;
+  for (const view of fold.writers?.values() ?? []) {
+    if (!Array.isArray(view?.windows) || !Array.isArray(view.openWindows)) {
+      return false;
+    }
+    if (!view.windows.every((w) => w?.stops instanceof Map)) return false;
+  }
   for (const def of fold.channels.values()) {
     if (!def || typeof def.metadata !== "object" || def.metadata === null) {
       return false;

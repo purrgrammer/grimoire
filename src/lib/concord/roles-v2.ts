@@ -70,6 +70,15 @@ import type {
   FoldedChannel,
   FoldedControl,
 } from "@/lib/concord/control";
+import type { WriterWindowView, WritersView } from "@/lib/concord/writers";
+
+type WritersLedgerState =
+  NonNullable<ControlVerification["writerLedgers"]> extends ReadonlyMap<
+    string,
+    infer S
+  >
+    ? S
+    : never;
 
 /** `vsk 13`: a rank-key Role, or `@everyone` at its own coordinate. */
 export const VSK_ROLE_V2 = "13";
@@ -430,12 +439,69 @@ export function writerRouting(
   folded: FoldedControl,
   channelIdHex: string,
 ): { locked: boolean } | undefined {
-  const ledger = states
-    .get(folded)
-    ?.controlVerification?.writerLedgers?.get(channelIdHex.toLowerCase());
-  const writer = ledger?.activeWriter;
-  if (!writer) return undefined;
-  return { locked: writer.raw.locked === true };
+  const active = folded.writers?.get(channelIdHex.toLowerCase())?.active;
+  if (!active) return undefined;
+  return { locked: active.locked };
+}
+
+/**
+ * CORD-03 §1: project the library's folded Writers ledger onto the plain
+ * {@link WritersView} the reader judges by. Every field is re-checked, since
+ * a malformed value must never break a fold (the library validates the
+ * ledger, but this mapping must not throw whatever it is handed).
+ */
+export function writersViewOf(
+  ledger: WritersLedgerState,
+): WritersView | undefined {
+  const lockedByEpoch = new Map<number, boolean>();
+  for (const edition of ledger.chain ?? []) {
+    for (const entry of edition.ledger ?? []) {
+      if (entry.kind !== "writer") continue;
+      lockedByEpoch.set(entry.epoch, entry.raw?.locked === true);
+    }
+  }
+  const windows: WriterWindowView[] = [];
+  for (const w of ledger.windows ?? []) {
+    if (!Number.isSafeInteger(w.epoch) || typeof w.writer !== "string") {
+      continue;
+    }
+    if (!Number.isSafeInteger(w.from)) continue;
+    const stops = new Map<string, number>();
+    for (const [member, at] of w.stops ?? []) {
+      if (typeof member === "string" && Number.isFinite(at)) {
+        stops.set(member.toLowerCase(), at);
+      }
+    }
+    windows.push({
+      epoch: w.epoch,
+      writer: w.writer.toLowerCase(),
+      from: w.from,
+      ...(Number.isSafeInteger(w.to) ? { to: w.to } : {}),
+      ...(Number.isSafeInteger(w.root) ? { root: w.root } : {}),
+      ...(typeof w.certifier === "string"
+        ? { certifier: w.certifier.toLowerCase() }
+        : {}),
+      stops,
+      ...(lockedByEpoch.get(w.epoch) ? { locked: true } : {}),
+    });
+  }
+  const openWindows = (ledger.openWindows ?? [])
+    .filter(({ from }) => Number.isSafeInteger(from))
+    .map(({ from, to }) => ({
+      from,
+      ...(Number.isSafeInteger(to) ? { to } : {}),
+    }));
+  const a = ledger.activeWriter;
+  const active =
+    a && Number.isSafeInteger(a.epoch) && typeof a.writer === "string"
+      ? {
+          epoch: a.epoch,
+          writer: a.writer.toLowerCase(),
+          root: a.root,
+          locked: a.raw?.locked === true,
+        }
+      : undefined;
+  return { windows, openWindows, ...(active ? { active } : {}) };
 }
 
 /** What a reader shows where it can't post (see {@link writesMoveAway}). */
@@ -725,7 +791,25 @@ function toFoldedControl(
     // the re-read signal `incomplete` carries for the legacy fold.
     incomplete: [...(v?.suspended ?? [])],
     rolesV2: true,
+    writers: writersOf(v),
   };
+}
+
+function writersOf(
+  v: ControlVerification | undefined,
+): Map<string, WritersView> {
+  const out = new Map<string, WritersView>();
+  for (const [id, ledger] of v?.writerLedgers ?? []) {
+    try {
+      const view = writersViewOf(ledger);
+      if (view) out.set(id.toLowerCase(), view);
+    } catch (err) {
+      // A ledger this mapping can't read routes and judges nothing; the rest
+      // of the Community still folds.
+      console.warn("[concord] unreadable Writers ledger skipped", err);
+    }
+  }
+  return out;
 }
 
 /**

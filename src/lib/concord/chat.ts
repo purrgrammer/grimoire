@@ -74,9 +74,17 @@ import type { NostrRumor } from "@/lib/concord/rumor";
 import {
   checkChannelBinding,
   openWrap,
+  StreamError,
   type OpenedEvent,
 } from "@/lib/concord/stream";
-import type { Channel } from "@/lib/concord/types";
+import type { Channel, Community } from "@/lib/concord/types";
+import { bytesToHex } from "@/lib/concord/derive";
+import {
+  judgeWrite,
+  postBitFor,
+  type WriterVerdict,
+  type WritersView,
+} from "@/lib/concord/writers";
 
 /** An opened chat event with its VERIFIED channel/epoch coordinate. */
 export interface OpenedChat extends OpenedEvent {
@@ -117,6 +125,14 @@ function openOne(wrap: NostrRumor, channel: Channel): OpenedChat | null {
   if (cached !== undefined) return cached;
 
   const stream = channel.streams.find((s) => s.group.pk === wrap.pubkey);
+  const writer = stream
+    ? undefined
+    : channel.writers?.find((w) => w.pk === wrap.pubkey);
+  if (writer) {
+    const opened = openWriterWrap(wrap, channel, writer.epoch);
+    decodeMemo.set(memoKey, opened);
+    return opened;
+  }
   if (!stream) {
     // Remembered as RETRYABLE: a rekey we have not caught up with yet may hand
     // us the key later, and a permanent "no" would keep the history dark.
@@ -147,6 +163,49 @@ function openOne(wrap: NostrRumor, channel: Channel): OpenedChat | null {
   }
   decodeMemo.set(memoKey, opened);
   return opened;
+}
+
+/**
+ * Open a wrap served at one of a restricted Channel's writer addresses
+ * (CORD-03 §1). The address signs the wrap, so its signature is checked (it is
+ * what says a writer key published it); the encryption is the Channel's READ
+ * key, at whichever read epoch the rumor commits, so each held read key is
+ * tried until one opens it. The rumor must then bind this Channel, that read
+ * epoch, and exactly this writer epoch (`wepoch`, CORD-03 §3).
+ *
+ * Opening proves only where it came from. Whether it stands is the Writers
+ * ledger's call, made at read time (`judgeWrite`).
+ */
+function openWriterWrap(
+  wrap: NostrRumor,
+  channel: Channel,
+  writerEpoch: number,
+): OpenedChat | null {
+  for (const read of channel.streams) {
+    let ev;
+    try {
+      ev = openWrap(wrap, {
+        pk: wrap.pubkey,
+        convKey: read.group.convKey,
+        restricted: true,
+      });
+    } catch (e) {
+      // Another read epoch's key: try the next one.
+      if (e instanceof StreamError && e.code === "decrypt") continue;
+      return null;
+    }
+    try {
+      if (ev.sealKind !== KIND_SEAL_ENCRYPTED) return null;
+      checkChannelBinding(ev, channel.idHex, read.epoch, writerEpoch);
+      if (read.retiredAt !== undefined && ev.createdAt > read.retiredAt) {
+        return null;
+      }
+      return { ...ev, channelIdHex: channel.idHex, epoch: read.epoch };
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 /**
@@ -296,6 +355,36 @@ export interface ChatModeration {
    * Community.
    */
   timedOut?: (author: string, atSecs: number) => boolean;
+  /**
+   * A restricted Channel's Writers ledger verdict on a write (CORD-03 §1).
+   * Present only where the Channel keeps a ledger. `held` and `drop` are not
+   * shown; `roster` is judged as in an open Channel (`canPost`, `canReact`);
+   * `stands` stands by the ledger, whatever SEND_MESSAGES the Roster now
+   * reads.
+   */
+  judgeWrite?: (ev: OpenedChat) => WriterVerdict;
+}
+
+/** The Community facts a Writers ledger judgment reads (CORD-03 §1). */
+export interface WriterContext {
+  rootEpoch: number;
+  /** When a retired root epoch's planes stopped taking posts (ms, exclusive). */
+  rootCutoverMs?: (root: number) => number | undefined;
+}
+
+/** {@link WriterContext} from the held Community. */
+export function writerContextOf(
+  community: Pick<Community, "rootEpoch" | "heldRoots">,
+): WriterContext {
+  return {
+    rootEpoch: Number(community.rootEpoch),
+    rootCutoverMs: (root) => {
+      const held = community.heldRoots.find((r) => Number(r.epoch) === root);
+      return held?.retiredAt === undefined
+        ? undefined
+        : (held.retiredAt + 1) * 1000;
+    },
+  };
 }
 
 /** Why a post is collapsed (CORD-04 §8). */
@@ -327,7 +416,11 @@ export function chatModerationOf(
   channelIdHex?: string,
   timeouts?: ReadonlyMap<string, MemberTimeout>,
   nowSecs: number = Math.floor(Date.now() / 1000),
+  writerContext?: WriterContext,
 ): ChatModeration {
+  const ledger = channelIdHex
+    ? folded.writers?.get(channelIdHex.toLowerCase())
+    : undefined;
   return {
     banned: folded.banned,
     canDelete: (deleter, author, action) =>
@@ -348,7 +441,19 @@ export function chatModerationOf(
         Permissions.MANAGE_METADATA,
       ),
     ...(channelIdHex && folded.rolesV2
-      ? channelGates(folded, channelIdHex)
+      ? channelGates(folded, channelIdHex, ledger !== undefined)
+      : {}),
+    ...(channelIdHex && ledger
+      ? {
+          judgeWrite: writerJudge(
+            folded,
+            bytesToHex(communityId),
+            channelIdHex.toLowerCase(),
+            ledger,
+            nowSecs,
+            writerContext,
+          ),
+        }
       : {}),
     ...(timeouts && timeouts.size > 0
       ? {
@@ -378,6 +483,7 @@ export function chatModerationOf(
 function channelGates(
   folded: FoldedControl,
   channelIdHex: string,
+  keepsLedger = false,
 ): Pick<ChatModeration, "canPost" | "canReact"> {
   const memo = new Map<string, bigint | undefined>();
   const perms = (author: string) => {
@@ -392,12 +498,67 @@ function channelGates(
     return p === undefined || permsContain(p, bit);
   };
   return {
-    ...(collapsesPostsIn(folded, channelIdHex)
+    // With a Writers ledger, `canPost` reaches only what the ledger hands
+    // back to the Roster (`judgeWrite` → `roster`).
+    ...(keepsLedger || collapsesPostsIn(folded, channelIdHex)
       ? {
           canPost: (author: string) => holds(author, Permissions.SEND_MESSAGES),
         }
       : {}),
     canReact: (author) => holds(author, Permissions.ADD_REACTIONS),
+  };
+}
+
+/**
+ * The Writers ledger judge for one Channel (CORD-03 §1), memoized per rumor
+ * for the life of the moderation object (one fold).
+ *
+ * Membership for posting (the Guestbook's departures) isn't read yet: every
+ * author counts as present. A permission this client cannot resolve (a fold
+ * rehydrated without its library state) is unknown, never a deny, as on the
+ * open path; the ledger itself persists with the fold.
+ */
+function writerJudge(
+  folded: FoldedControl,
+  communityIdHex: string,
+  channelIdHex: string,
+  ledger: WritersView,
+  nowSecs: number,
+  context: WriterContext | undefined,
+): (ev: OpenedChat) => WriterVerdict {
+  const verdicts = new Map<string, WriterVerdict>();
+  const holds = (author: string, bit: bigint) => {
+    if (author === folded.ownerHex) return true;
+    const p = channelPermissionsOf(folded, channelIdHex, author);
+    return p === undefined || permsContain(p, Permissions.VIEW_CHANNEL | bit);
+  };
+  const judgment = {
+    communityIdHex,
+    channelIdHex,
+    owner: folded.ownerHex,
+    nowMs: nowSecs * 1000,
+    rootEpoch: context?.rootEpoch ?? 0,
+    ...(context?.rootCutoverMs ? { rootCutoverMs: context.rootCutoverMs } : {}),
+    ledger,
+    manages: (member: string) =>
+      !folded.banned.has(member) &&
+      isAuthorized(
+        folded.roster,
+        member,
+        folded.ownerHex,
+        Permissions.MANAGE_CHANNELS,
+      ),
+    canSend: (member: string, kind: number) =>
+      holds(member, Permissions[postBitFor(kind)]),
+    isMember: () => true,
+  };
+  return (ev) => {
+    let verdict = verdicts.get(ev.rumorId);
+    if (verdict === undefined) {
+      verdict = judgeWrite(ev, judgment);
+      verdicts.set(ev.rumorId, verdict);
+    }
+    return verdict;
   };
 }
 
@@ -569,6 +730,8 @@ export function foldTimeline(
   // split the batch, and a held message must come due for the whole fold at
   // once.
   let heldUntil: number | undefined;
+  // Posts a Writers ledger handed back to the Roster (see `judgeWrite`).
+  const rosterJudged = new Set<string>();
 
   for (const ev of opened) {
     // A message dated more than a few seconds past the clock is held until
@@ -586,6 +749,13 @@ export function foldTimeline(
     // their deadline passed — and freshly-decrypted events folded in ahead of
     // the store round-trip — reach here, so the read side applies the rule too.
     if (isExpired(ev.tags, nowSecs)) continue;
+    // A restricted Channel's ledger decides first what stands at all (CORD-03
+    // §1): a write it doesn't stand behind is held apart, never shown.
+    const verdict = moderation?.judgeWrite?.(ev);
+    if (verdict === "held" || verdict === "drop") continue;
+    if (verdict === "roster" && isTimelinePostKind(ev.kind)) {
+      rosterJudged.add(ev.rumorId);
+    }
 
     if (ev.kind === KIND_TIMER_NOTICE) {
       // A notice with no readable timer value is malformed, not "off"; an author
@@ -753,7 +923,11 @@ export function foldTimeline(
           moderation.timedOut(msg.author, editedAt)))
     ) {
       collapsed.set(id, "timeout");
-    } else if (moderation?.canPost && !moderation.canPost(msg.author)) {
+    } else if (
+      moderation?.canPost &&
+      (!moderation.judgeWrite || rosterJudged.has(id)) &&
+      !moderation.canPost(msg.author)
+    ) {
       collapsed.set(id, "permission");
     }
   }

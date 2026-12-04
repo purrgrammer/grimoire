@@ -240,3 +240,36 @@ export function writersLedger(
     }).event,
   ];
 }
+
+/**
+ * CORD-03 §1: a Writers ledger chain for `channel`, one entry appended per
+ * edition as the spec requires, each edition dated at its new entry (whole
+ * seconds rounded down) and signed by `by` (the owner by default).
+ */
+export function writersChain(
+  c: V2Community,
+  channel: Uint8Array,
+  entries: Array<Record<string, unknown> & { at: number }>,
+  by: Actor = c.owner,
+): OpenedEvent[] {
+  const eid = coordinate(c.cid, "concord/writers", channel);
+  const out: OpenedEvent[] = [];
+  let prev: Uint8Array | undefined;
+  for (let i = 0; i < entries.length; i++) {
+    const built = c.edition({
+      vsk: "18",
+      eid,
+      version: BigInt(i + 1),
+      ...(prev ? { prev } : {}),
+      content: {
+        channel: bytesToHex(channel),
+        ledger: entries.slice(0, i + 1),
+      },
+      by,
+      createdAt: Math.floor(entries[i].at / 1000),
+    });
+    out.push(built.event);
+    prev = built.hash;
+  }
+  return out;
+}

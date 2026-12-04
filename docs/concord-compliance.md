@@ -32,14 +32,14 @@ where the gaps are.
 578 rules. Counted from the tables below. The tables are the audit at
 `bb70958`, re-scored for every PR since: #465–#471 (checked against the code
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
-of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, and the CORD-03 §2 sealed-metadata rows. Line numbers in untouched rows still refer
+of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, and the CORD-03 §1 restricted-Channel reader. Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 353 |
-| partial | 76 |
-| missing | 68 |
+| implemented | 359 |
+| partial | 79 |
+| missing | 59 |
 | divergent | 21 |
 | n/a | 60 |
 
@@ -49,7 +49,7 @@ Per section:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
 | 02 Communities | 121 | 89 | 13 | 6 | 3 | 10 | Community List fragment split on overflow |
-| 03 Channels | 66 | 17 | 14 | 25 | 6 | 4 | restricted and Locked Channels (writer ledger, certificates, sealed history); conversion key fetch; Categories; access plane |
+| 03 Channels | 66 | 23 | 17 | 16 | 6 | 4 | restricted-Channel departures, held-post queue, Locked windows and sealed history; conversion key fetch; Categories; access plane |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 42 | 13 | 9 | 1 | 13 | role mentions, call moderation, live-epoch Nicknames; pins vs deletes |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
@@ -201,7 +201,7 @@ against its source at `c2eb843` (0.3.0 plus CLI-only commits):
 | `/helpers` permission math (`resolveStanding`, `canActOn`, `refoundAuthority`) | **Reached through the mapping, not called** | `roles-v2.ts` maps the library's standing Roster onto grimoire's `CommunityRoles`: rank keys become dense positions, which preserve strict order and equality; suspended support maps to nothing, as `refoundAuthority` reads it. Every existing gate (`hasPermission`, `canActOnMember`, `citationSatisfied`, the rekey watch) then judges a v2 Community correctly without a second code path |
 | `/helpers` channel permissions, Guestbook fold (`foldMembers`: Timeouts 3314, Nicknames 3315) | **Next slice** (CORD-04 §8–§10) | Needs the library's `CommunityState` kept beside `FoldedControl`, and the Guestbook ingest to stop refusing 3314/3315 |
 | `/helpers` sealed private-channel metadata | **Adopted** (CORD-03 §2) | `roles-v2.ts` hands the fold every held channel key (current and priors); the library opens each seal under its own epoch, checks `prev`, and reads `creator` for §8 |
-| `/helpers` Writers ledger | **Later slice** (CORD-03 §1) | Restricted and Locked Channels |
+| `/helpers` Writers ledger | **Adopted** (CORD-03 §1, read side) | The library folds the ledger; `roles-v2.ts` projects it onto `WritersView`. Certificate checks and the "What stands" judge are ported (`writers.ts`, MIT, from `src/helpers/writers.ts` and `src/helpers/channel-chat.ts` at `c2eb843`), since `/helpers` doesn't export them. `/client`'s orchestration is not taken: fetching and storage stay grimoire's |
 | `/helpers` chat, rekey, invite and Community List codecs; derivations | **Keep grimoire's** | Each was aligned with the spec by #465–#471 and is wired into grimoire's storage; all of A.6's derivable vectors pass in `derive-spec-vectors.test.ts` (now `everyone` too). Revisit per codec when a gap needs the library's version |
 | `/operations`, `/factories` | **Not adopted** | Grimoire writes no Control editions. Tests mint fixtures by hand from the spec (`src/test/concord-roles-v2.ts`) so the library is checked against the spec, not against its own writer. Adopt the factories when grimoire grows admin UI (Timeouts, Nicknames) |
 | `/casts` | **Not adopted** | `EventCast` accessors over list documents grimoire already reads |
@@ -224,7 +224,24 @@ matches the spec on all four, pinned in `roles-v2.test.ts`:
    the rank acted on (v2: only Roles strictly above).
 
 Noted for upstream. None reaches grimoire, which keeps its own legacy fold.
-No divergence was found on the Roles v2 path.
+No divergence was found on the Roles v2 fold itself.
+
+The ported CORD-03 §1 judge (`judgeChannelChat` → `writers.ts`) departs from
+the library where the library departs from the spec. Grimoire follows the
+spec; noted for upstream, nothing filed:
+
+5. CORD-03 §1 "What stands at the read address outside writer windows is
+   judged by the Roster as it stands, exactly as in an open Channel (CORD-04
+   §8)": an open Channel collapses a post lacking SEND_MESSAGES. The library
+   holds (hides) it.
+6. CORD-03 §1: a post at a writer address stands "while the read address
+   takes posts … when dated at or past its window's start"; before that, only
+   its certificate can make it stand. The library stands an uncertified one
+   dated in an open stretch before its window on the Roster alone.
+7. CORD-03 §1: "a client posts where the ledger it holds says, whatever its
+   Roster reads". A Channel restricted by policy whose ledger isn't folded yet
+   still posts, and is read, at its read address. The library treats that
+   ledger as unavailable and holds every post.
 
 ### Slices
 
@@ -505,7 +522,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | A.3 | scalar_normalize: append counter byte starting at 0 on invalid scalar | rule | implemented | `src/lib/concord/derive.ts:124-137` | — |
 | A.5 | `prevcommit = sha256("concord/epoch-key-commitment" ‖ prev_epoch_be ‖ prev_key)` | rule | implemented | `src/lib/concord/derive.ts:636-647` | Vector reproduces. |
 | A.6 | Labels implemented: channel, control, control-signer, rekey-pseudonym, base-rekey-pseudonym, recipient-pseudonym, guestbook, voice-signer/media/sender, dissolved, grant, banlist, pins, invite-links, invite-key | rule | implemented | `src/lib/concord/derive.ts:29-44` | All reproduce spec vectors (`derive-spec-vectors.test.ts`). |
-| A.6 | Labels absent: `everyone`, `acl`, `sync`, `writers`, `tenure`, `edition-binding`, `channel-writer`, `channel-access`, `wrap-owner` | rule | missing | `src/lib/concord/derive.ts:16-18` | No derivation functions; the features they coordinate (CORD-03 §1/§5, CORD-04 §2/§8/§9, CORD-01 deletions) are not implemented. |
+| A.6 | Labels absent: `everyone`, `acl`, `sync`, `writers`, `tenure`, `edition-binding`, `channel-writer`, `channel-access`, `wrap-owner` | rule | missing | `src/lib/concord/derive.ts:16-18` | `channel-writer` is now derived (`writerGroupKey`, vector pinned) and `everyone` since #476; the library derives the Roles v2 ones. No derivation functions for the rest; the features they coordinate (CORD-03 §1/§5, CORD-04 §2/§8/§9, CORD-01 deletions) are not implemented. |
 | A.6 | Coordinate rows take raw A.1 output; address/signer/group rows take A.2 | rule | implemented | `src/lib/concord/derive.ts:534-595` vs `362-529` | — |
 | App. A | Test vectors table (30 vectors) | rule | implemented | `src/lib/concord/derive-spec-vectors.test.ts` | The 21 vectors grimoire can derive are pinned; the 9 for absent labels were computed through raw A.1/A.2 during the audit and match. |
 | App. B | NIP-44 65,535-byte cap "MUST enforce at every layer" | MUST | implemented | `src/lib/concord/stream.ts:70-84,150,185` | Seal and wrap encryption both checked. |
@@ -525,22 +542,22 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §1 | Public `channel_pk = group_key("concord/channel", community_root, channel_id, root_epoch)` | rule | implemented | `derive.ts:29,362-376`; `channels.ts:247-251` | One stream per held root epoch, newest first. |
 | §1 | Private `channel_pk = group_key("concord/channel", channel_key, channel_id, channel_epoch)` | rule | implemented | `channels.ts:253-265,289-308` | Current key + retained priors; `retiredAt` cutoff is grimoire-specific (`chat.ts:124-131`). |
 | §1 Restricted | Channel is restricted when `@everyone … (−deny) ∪ allow` lacks SEND_MESSAGES | rule | missing | `roles.ts:19-31` | No SEND_MESSAGES bit, no `@everyone`, no overwrites → "restricted" cannot be computed. |
-| §1 Restricted | `writer_pk = group_key("concord/channel-writer", writer_secret, channel_id, writer_epoch)`; conv_key = read key | MUST | missing | `derive.ts:29-49`, `channels.ts:224-340` | No `concord/channel-writer` label; `Channel.streams` holds read addresses only; writer addresses never derived or fetched. |
+| §1 Restricted | `writer_pk = group_key("concord/channel-writer", writer_secret, channel_id, writer_epoch)`; conv_key = read key | MUST | implemented | `derive.ts` (`writerGroupKey`); `channels.ts` (`writerAddressesOf`); `chat.ts` (`openWriterWrap`); `restricted-read.test.ts` | Reader: every address the ledger names is fetched (`concord-channel-sync.ts`) and the live one subscribed (`wire-spec.ts`), never AUTHed as; a wrap there must carry the writer key's signature and opens under a held read key. Spec vector A.6 `channel-writer` pinned. Writing there: not yet (#482 guard). |
 | §1 Restricted | Writer secret delivered on access plane at writer scope, tagged `["writer", pk]`; adopt only if it derives to the ledger's address and Roster lets them post | MUST | missing | — | No access plane, no adoption code (writer side n/a). |
-| §1 Certificates | Every writer-address post carries `["wcert", sig]` (kind 3320 preimage, `concord/writer-cert`); reader checks offline; "malformed one counts as none" | MUST | missing | `kinds.ts:28-114` (no 3320), `chat.ts:103-139` | No certificate verification anywhere; a 3320 rumor at a held address is stored but not rendered. |
+| §1 Certificates | Every writer-address post carries `["wcert", sig]` (kind 3320 preimage, `concord/writer-cert`); reader checks offline; "malformed one counts as none" | MUST | implemented | `writers.ts` (`verifyWriterCertificate`, `readWriterCertificate`); `writers.test.ts` | First `wcert` decides, lowercase only; the spec vector (d, certifier, event id, signature) is pinned. An epoch naming no certifier is judged on its window alone. |
 | §1 Certificates | Certifier secret at certifier scope; manager certifies without new epoch; leaver drops writer/certifier secrets | MUST | n/a | — | Grimoire never holds a writer/certifier secret. |
-| §1 Ledger | Writers ledger is vsk 18 at `writers_locator`; shape `{channel, ledger[], retired[]}`; ≤64 entries, epochs strictly rising, one entry appended per edition verbatim | rule | missing | `kinds.ts:164-181` (vsk stops at 12), `control.ts:703-708` | Unknown vsk folds to nothing — a vsk-18 edition is silently ignored. |
-| §1 Ledger | Malformation list (`channel` 64 hex & matches coordinate, integer bounds, x-only points, `at` non-decreasing, retired 4/5 elems, stop-after-open…) | rule | missing | — | No parser. |
-| §1 Ledger | Windows: writer/`open` hold from `at` to next; `stop` moves nothing, voids one member's cert from `at` (`from` optional) | rule | missing | — | — |
-| §1 Judging | Entry within 10 min of edition `created_at`; `by` = signer; judge whole chain; longest-history root, lower rumor id tiebreak; refuse >1h future; keep held head | rule | missing | `control.ts:845-895` | Channel fold has no ledger branch. |
+| §1 Ledger | Writers ledger is vsk 18 at `writers_locator`; shape `{channel, ledger[], retired[]}`; ≤64 entries, epochs strictly rising, one entry appended per edition verbatim | rule | implemented | `roles-v2.ts` (library `foldControl`, `writersViewOf`) | Folded by `@applesauce/concord` on Roles v2; projected onto a plain `WritersView` that persists with the fold, so a cached fold routes and judges the same. Legacy Communities keep no ledger. |
+| §1 Ledger | Malformation list (`channel` 64 hex & matches coordinate, integer bounds, x-only points, `at` non-decreasing, retired 4/5 elems, stop-after-open…) | rule | implemented | `roles-v2.ts` (library fold) | The library refuses a malformed edition and keeps the held head; the projection re-checks every field it copies and skips an unreadable ledger rather than failing the fold. |
+| §1 Ledger | Windows: writer/`open` hold from `at` to next; `stop` moves nothing, voids one member's cert from `at` (`from` optional) | rule | implemented | library `pathWindows`; `writers.ts` (`judgeWrite`) | Stops carried per window, including ones surviving a retirement. |
+| §1 Judging | Entry within 10 min of edition `created_at`; `by` = signer; judge whole chain; longest-history root, lower rumor id tiebreak; refuse >1h future; keep held head | rule | implemented | `roles-v2.ts` (library `foldWritersLedger`) | Library fold; the tracking floor is session-only, like grimoire's own head floors. |
 | §1 Minting / Moving / Restricting / Stops / Fresh epochs / Serving / Backstops / Residuals | Minter dating rules, MANAGE_CHANNELS, read-memberlist-then-publish, `["mint", part, parts]`, stop lines, fresh-epoch triggers, serve-only-from-minter/manager, rank-staggered backstops, rate limits | MUST/SHOULD | n/a | — | Writer-only; the reader-side consequences (what stands, take-backs, departures) are the rows below — all missing. |
 | §1 What moves | Reactions, deletions, voice presence/directives stay at the read address; everything else (typing incl.) moves to the writer address | rule | partial | `roles-v2.ts` (`writesMoveAway`); `concord-adapter.ts` (`prepareSend`); `concord-outbox.ts`; `writer-routing.test.ts` | v2: while the ledger's newest moving entry is a writer entry, grimoire refuses every write that moves (all of them while Locked) before signing, and shows "Posting in restricted channels isn't supported yet" in place of the composer. It still neither reads nor writes writer addresses. Voice presence isn't gated. |
 | §1 Locked | Locked when `@everyone` also lacks ADD_REACTIONS and CONNECT; `"locked": true` on writer entry; `rcert` scoped certificates cover reaction/presence/deletion, never a post | rule | missing | — | No `rcert`, no `locked`, no ADD_REACTIONS/CONNECT bits. |
 | §1 Sealed history | Kind 3321 seal pages (`{ids, range, next}` ≤300 ids), ledger `seal {page, read, until, run, count}`; below `until` a reader pages by id | rule | missing | `kinds.ts` (no 3321), `concord-channel-sync.ts:67-105` | History is always paged by date. |
 | §1 Quiet spans | Don't subscribe to read address while live window is Locked; anything dated inside a quiet span "dropped unopened, unkept and unflagged" except owner/MANAGE_CHANNELS | rule | missing | `concord-channel-sync.ts:67-74` | Always subscribes to every read stream. |
-| §1 What stands | Judge each post on arrival against ledger, Roster, memberlist; writer-address posts need window + cert + no stop + present; owner/manager/10-min grace exceptions | rule | missing | `chat.ts:103-139,434-612` | Every wrap that decrypts under a held stream with a correct binding stands (banned authors excepted, `chat.ts:468`). |
-| §1 Held posts | Post that doesn't stand is held apart (≤500 wraps / 4 MiB / 50 per author; 16 MiB per Community), re-judged on fold moves, manager sees flag | rule | missing | — | No hold queue; `concord-pending-wraps` is a no-key park, not a held-post queue. |
-| §1 Take-backs | On new `stop`/writer entry or Guestbook departure, refetch and re-judge shown posts; "its own posts it keeps" | rule | missing | — | — |
+| §1 What stands | Judge each post on arrival against ledger, Roster, memberlist; writer-address posts need window + cert + no stop + present; owner/manager/10-min grace exceptions | rule | partial | `writers.ts` (`judgeWrite`); `chat.ts` (`writerJudge`, `foldTimeline`); `writers.test.ts`, `restricted-read.test.ts` | Judged on every fold of the timeline and of local search: windows, root cutovers, certificates, stops, owner/manager, the ten-minute grace (only while restricted). Outside writer windows the read address is judged as an open Channel (§8 collapse). Missing: the memberlist (departures), Locked windows and scoped certificates, quiet spans; unread counts and notifications don't judge yet. |
+| §1 Held posts | Post that doesn't stand is held apart (≤500 wraps / 4 MiB / 50 per author; 16 MiB per Community), re-judged on fold moves, manager sees flag | rule | partial | `chat.ts` (`foldTimeline`) | A post that doesn't stand is not shown, and is re-judged on every fold, so it shows once the ledger or Roster stands behind it. Its rumor stays in the store (no separate hold queue, no caps), and no manager flag. |
+| §1 Take-backs | On new `stop`/writer entry or Guestbook departure, refetch and re-judge shown posts; "its own posts it keeps" | rule | partial | `chat.ts` (`foldTimeline`) | Stored posts are re-judged on every fold, so a new stop or writer entry takes back what it no longer stands behind. Missing: refetch by id, Guestbook departures, keeping the reader's own posts. |
 | §1 Departures | Leave / authorized Kick opens a span away; posts at writer address during it never stand; owner always a member | rule | missing | `guestbook.ts` (exists), `chat.ts` (never consults it) | Guestbook is folded for the member list only; chat fold ignores presence. |
 | §2 | `name` string and `private` boolean required; `deleted`/`voice` booleans; `custom` object; malformed edition "still links the chain and stands as the head, and a reader applies nothing from it" | MUST | divergent | `control.ts:847-863`; fallback `control.ts:329-341,343-355` | A malformed edition is rejected as a candidate, so `pickHead` adopts the next-lower authorized edition (re-applying old content). Non-boolean `private` reads as public (`control.ts:890`). |
 | §2 | "A reader cuts a `name` past 64 bytes to the last whole character within 64" | rule | divergent | `control.ts:857-861`; test `control.test.ts:148` | Over-long name rejects the whole edition instead of truncating; also requires non-empty name (not a §2 rule). |
@@ -567,7 +584,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §2 Convert → Private | Legacy Roster: reader keeps Channel public whatever a plain edition says; writer MUST NOT publish | rule | partial | `control.ts:890` | Grimoire honours a plain `private:true` even on legacy; it has no v2/legacy distinction. |
 | §2 Convert → Public | `private:false` plain; reader drops key and derives from root; `history` lists private epochs | rule | partial | `channels.ts:267-285` | Switches to root for writes, still reads held private planes; `history` not read. |
 | §3 | Chat events wrapped as Stream events signed by `group_key`, sealed to author (encrypted seal) | MUST | implemented | `send.ts:211-225`; `stream.ts:280-370`; `chat.ts:118-121` | Rumor pubkey must equal seal signer (`stream.test.ts:155`). |
-| §3 | Load newest-first, paginate backwards, "querying every epoch pubkey they hold", plus `history` planes and every writer address | rule | partial | `concord-channel-sync.ts:67-105`; `concord-adapter.ts:1102-1104` | Per-(relay, stream) REQ with `until`. `history` planes and writer addresses absent. |
+| §3 | Load newest-first, paginate backwards, "querying every epoch pubkey they hold", plus `history` planes and every writer address | rule | partial | `concord-channel-sync.ts`; `concord-adapter.ts:1102-1104` | Per-(relay, address) REQ with `until`, read epochs and every writer address the ledger names (CORD-03 §1). `history` planes absent. |
 | §3 | Hold a kind 9/1111 "dated more than a few seconds past its own clock until that time"; >1h ahead not held, stays on relays; paging steps past held | rule | implemented | `src/lib/concord/clock.ts`; `chat.ts:431` (`foldTimeline`); `concord-rumor-store.ts:309,516` | Held past +5 s, refused past +1 h, paging skips held (#471); `chat.test.ts`, `concord-rumor-store.test.ts`, `concord-adapter.test.ts`. |
 | §3 | Client SHOULD keep its clock by relays' HTTP `Date` | SHOULD | missing | — | — |
 | §3 | Each message MUST commit `["channel", id]` + `["epoch", n]`; receiver MUST check strict-equal against decrypting key, drop mismatch | MUST | implemented | `send.ts:189-191`; `stream.ts:401-451`; `chat.ts:122`; tests `stream.test.ts:254,273`, `send.test.ts:121` | Duplicate binding tags refused (`stream.ts:412-427`). |

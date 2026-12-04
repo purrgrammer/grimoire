@@ -41,6 +41,7 @@ import type { AddressPointer, EventPointer } from "nostr-tools/nip19";
 
 import {
   chatModerationOf,
+  writerContextOf,
   isTimelinePostKind,
   foldTimeline,
   type OpenedChat,
@@ -1399,6 +1400,8 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         community.id,
         identifier.channelId,
         await this.timeouts(community, folded),
+        undefined,
+        writerContextOf(community),
       ),
     );
 
