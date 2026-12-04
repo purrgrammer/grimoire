@@ -105,8 +105,14 @@ export interface WalkedPage extends SealPageBody {
   plane: string;
   /** The manager who vouched for it (the rumor's verified author). */
   signer: string;
-  /** Rumor ids opened from listed wraps fetched so far. */
-  rumors: Set<string>;
+  /** Rumor id → its ms, for the listed wraps opened so far. */
+  rumors: Map<string, number>;
+  /**
+   * Whether its listed wraps were fetched: a relay answered, and what came
+   * back was stored. A page that times out or fails to store is fetched again
+   * on the next scroll, not taken as listing nothing.
+   */
+  listed: boolean;
 }
 
 /** Why a page didn't open as named. */
@@ -182,7 +188,8 @@ export function openSealPage(
       epoch: pointer.epoch,
       plane: wrap.pubkey,
       signer: ev.author,
-      rumors: new Set(),
+      rumors: new Map(),
+      listed: false,
     };
   }
   return "plane";
@@ -264,17 +271,21 @@ export function refuseSealPage(
   walk.version++;
 }
 
-/** Record the rumors opened from a page's listed wraps. */
+/**
+ * Record the rumors opened from a page's listed wraps, and that its listed
+ * fetch is done.
+ */
 export function recordSealedRumors(
   communityIdHex: string,
   channelIdHex: string,
   pageId: string,
-  rumorIds: readonly string[],
+  rumors: ReadonlyArray<{ rumorId: string; ms: number }>,
 ): void {
   const walk = walkOf(communityIdHex, channelIdHex);
   const page = walk.pages.get(pageId);
-  if (!page || rumorIds.length === 0) return;
-  for (const id of rumorIds) page.rumors.add(id);
+  if (!page) return;
+  for (const r of rumors) page.rumors.set(r.rumorId, r.ms);
+  page.listed = true;
   walk.version++;
 }
 
@@ -290,6 +301,8 @@ export interface SealChain {
    */
   state: "complete" | "pending" | "ended";
   next?: { id: string; epoch: number };
+  /** The newest page reached whose listed wraps still have to be fetched. */
+  unlisted?: WalkedPage;
 }
 
 /** Follow `seal`'s chain through the pages this session holds. */
@@ -300,7 +313,19 @@ export function sealChainOf(
 ): SealChain {
   const walk = walks.get(keyOf(communityIdHex, channelIdHex));
   const pages: WalkedPage[] = [];
-  if (seal.page === null) return { pages, state: "complete" };
+  const done = (
+    state: SealChain["state"],
+    next?: { id: string; epoch: number },
+  ): SealChain => {
+    const unlisted = pages.find((p) => !p.listed);
+    return {
+      pages,
+      state,
+      ...(next ? { next } : {}),
+      ...(unlisted ? { unlisted } : {}),
+    };
+  };
+  if (seal.page === null) return done("complete");
   const seen = new Set<string>();
   let pointer: { id: string; epoch: number } | null = {
     id: seal.page,
@@ -308,20 +333,26 @@ export function sealChainOf(
   };
   while (pointer) {
     if (seen.has(pointer.id) || pages.length >= SEAL_CHAIN_MAX_PAGES) {
-      return { pages, state: "ended" };
+      return done("ended");
     }
     seen.add(pointer.id);
-    if (walk?.refused.has(pointer.id)) return { pages, state: "ended" };
+    if (walk?.refused.has(pointer.id)) return done("ended");
     const page: WalkedPage | undefined = walk?.pages.get(pointer.id);
     // A page opened as one epoch's plane is not the page another pointer
     // names under a different epoch.
-    if (!page || page.epoch !== pointer.epoch) {
-      return { pages, state: "pending", next: pointer };
-    }
+    if (!page || page.epoch !== pointer.epoch) return done("pending", pointer);
     pages.push(page);
     pointer = page.next;
   }
-  return { pages, state: "complete" };
+  return done("complete");
+}
+
+/** Whether the chain's pages name a rumor dated before `ms`. */
+export function chainNamesBelow(chain: SealChain, ms: number): boolean {
+  for (const page of chain.pages) {
+    for (const at of page.rumors.values()) if (at < ms) return true;
+  }
+  return false;
 }
 
 /**
@@ -343,7 +374,7 @@ export function sealedRumorIds(
   }
   const ids = new Set<string>();
   for (const page of sealChainOf(communityIdHex, channelIdHex, seal).pages) {
-    for (const id of page.rumors) ids.add(id);
+    for (const id of page.rumors.keys()) ids.add(id);
   }
   sealedMemo.set(key, { page: seal.page, version, ids });
   return ids;

@@ -484,3 +484,103 @@ describe("sealed history (CORD-03 §1)", () => {
     expect(await shown(c, r)).toEqual(["a", "b"]);
   });
 });
+
+describe("sealed history paging, review of the first cut", () => {
+  it("opens the next page from the oldest row's own second, as the viewer asks", async () => {
+    const c = v2Community();
+    const ch = random32();
+    const keys = plane(c, ch);
+    const run = runStart();
+    const until = run + 10 * MIN;
+    const old = await chat(keys, actor(), run - 120 * MIN, "old");
+    const recent = await chat(keys, actor(), run - 5 * MIN, "recent");
+    const p2 = await page(keys, c.owner, until, {
+      ids: [old.id],
+      range: [run - 120 * MIN, run - 120 * MIN],
+      next: null,
+    });
+    const p1 = await page(keys, c.owner, until, {
+      ids: [recent.id],
+      range: [run - 5 * MIN, run - 5 * MIN],
+      next: [p2.id, 0],
+    });
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [old, recent, p1, p2],
+    });
+    pool = new RelayPool();
+    const r = sealedLocked(c, ch, run, { page: p1.id, count: 2 }, [relay.url]);
+    await syncChannel(r.community, r.channel, { pool });
+    expect(await shown(c, r)).toEqual(["recent"]);
+    // ChatViewer's `before` is the oldest row's created_at, in seconds.
+    await syncChannel(r.community, r.channel, {
+      pool,
+      until: Math.floor((run - 5 * MIN) / 1000),
+    });
+    expect(await shown(c, r)).toEqual(["old", "recent"]);
+  });
+
+  it("goes on past a page that adds nothing older than the reader holds", async () => {
+    const c = v2Community();
+    const ch = random32();
+    const keys = plane(c, ch);
+    const run = runStart();
+    const until = run + 10 * MIN;
+    const a = await chat(keys, actor(), run - 90 * MIN, "a");
+    const p2 = await page(keys, c.owner, until, {
+      ids: [a.id],
+      range: [run - 90 * MIN, run - 90 * MIN],
+      next: null,
+    });
+    // The second seal's page: its one id is no longer served.
+    const p1 = await page(keys, c.owner, until, {
+      ids: ["cd".repeat(32)],
+      range: [run + MIN, run + MIN],
+      next: [p2.id, 0],
+    });
+    relay = await startMockRelay({ kind: "paged", events: [a, p1, p2] });
+    pool = new RelayPool();
+    const r = sealedLocked(c, ch, run, { page: p1.id, count: 2 }, [relay.url]);
+    await syncChannel(r.community, r.channel, { pool });
+    // The reader scrolls from a row above the page's range: still reaches it.
+    await syncChannel(r.community, r.channel, {
+      pool,
+      until: Math.floor((run + 5 * MIN) / 1000),
+    });
+    expect(await shown(c, r)).toEqual(["a"]);
+  });
+
+  it("doesn't take a page as missing while a relay hasn't answered", async () => {
+    const c = v2Community();
+    const ch = random32();
+    const keys = plane(c, ch);
+    const run = runStart();
+    const until = run + 10 * MIN;
+    const a = await chat(keys, actor(), run - 5 * MIN, "a");
+    const p1 = await page(keys, c.owner, until, {
+      ids: [a.id],
+      range: [run - 5 * MIN, run - 5 * MIN],
+      next: null,
+    });
+    const empty = await startMockRelay({ kind: "paged", events: [] });
+    const gated = await startMockRelay({ kind: "auth-required" });
+    relay = await startMockRelay({ kind: "paged", events: [a, p1] });
+    pool = new RelayPool();
+    try {
+      const r = sealedLocked(c, ch, run, { page: p1.id, count: 1 }, [
+        empty.url,
+        gated.url,
+      ]);
+      await syncChannel(r.community, r.channel, { pool });
+      expect(await shown(c, r)).toEqual([]);
+      // The relay that holds it answers on the next read.
+      await syncChannel({ ...r.community, relays: [relay.url] }, r.channel, {
+        pool,
+      });
+      expect(await shown(c, r)).toEqual(["a"]);
+    } finally {
+      await empty.close();
+      await gated.close();
+    }
+  });
+});

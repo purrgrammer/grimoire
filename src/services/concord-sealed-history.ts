@@ -19,6 +19,7 @@ import { openListedWrap, type OpenedChat } from "@/lib/concord/chat";
 import { KIND_WRAP } from "@/lib/concord/kinds";
 import { planeRequest } from "@/lib/concord/plane-request";
 import {
+  chainNamesBelow,
   listedBy,
   openSealPage,
   recordSealedRumors,
@@ -76,27 +77,42 @@ async function walkFrom(
   targetMs: number,
   opts: SealWalkOptions,
 ): Promise<void> {
-  const seal = sealed.seal;
-  const full = { ...seal, count: 0 };
+  const seal = { ...sealed.seal, count: 0 };
   for (let fetched = 0; fetched < PAGES_PER_WALK; fetched++) {
-    const chain = sealChainOf(community.idHex, channel.idHex, full);
+    const chain = sealChainOf(community.idHex, channel.idHex, seal);
+    // A page whose listed wraps never arrived (a timeout, a failed store)
+    // is fetched again before the walk goes on past it.
+    if (chain.unlisted) {
+      const fresh = await fetchListed(
+        community,
+        channel,
+        chain.unlisted,
+        opts.pool,
+      );
+      if (fresh === undefined) return;
+      opts.onPage?.(fresh);
+      continue;
+    }
+    // Something older than the reader holds is already named: the next
+    // scroll shows it. Otherwise go on, "whether or not relays still serve
+    // its ids", so a page that adds nothing never stalls the walk.
+    if (chainNamesBelow(chain, targetMs)) return;
     if (chain.state !== "pending" || !chain.next) return;
-    const last = chain.pages.at(-1);
-    if (last && last.range[0] < targetMs) return;
 
     const pointer = chain.next;
     const served = await fetchById(community, channel, pointer.id, opts.pool);
-    if (served.length === 0) {
-      // Missing only when a relay answered: a timeout says nothing, and the
-      // next scroll tries again.
-      if (served.answered) {
+    if (served.events.length === 0) {
+      // "A page no relay serves … ends the walk": only once every relay
+      // answered. A timeout or a refusal says nothing; the next scroll tries
+      // again.
+      if (served.allAnswered) {
         refuseSealPage(community.idHex, channel.idHex, pointer.id, "missing");
       }
       return;
     }
     let page: WalkedPage | undefined;
     let refusal: ReturnType<typeof openSealPage> | undefined;
-    for (const wrap of served) {
+    for (const wrap of served.events) {
       const opened = openSealPage(
         wrap,
         pointer,
@@ -121,18 +137,20 @@ async function walkFrom(
     }
     recordSealPage(community.idHex, channel.idHex, page);
     const fresh = await fetchListed(community, channel, page, opts.pool);
+    if (fresh === undefined) return;
     opts.onPage?.(fresh);
   }
 }
 
-/** Every relay's answer for one wrap id, plus whether any relay answered. */
+/** Every relay's answer for one wrap id, and whether every relay answered. */
 async function fetchById(
   community: Community,
   channel: Channel,
   id: string,
   pool: RelayPool | undefined,
-): Promise<NostrEvent[] & { answered?: boolean }> {
-  const out: NostrEvent[] & { answered?: boolean } = [];
+): Promise<{ events: NostrEvent[]; allAnswered: boolean }> {
+  const events: NostrEvent[] = [];
+  let answers = 0;
   // Every read plane the Channel holds: a page rides its read epoch's plane,
   // and whether this one is it is `openSealPage`'s call.
   const authors = [...new Set(channel.streams.map((s) => s.group.pk))];
@@ -140,25 +158,34 @@ async function fetchById(
     community.relays.map(async (url) => {
       const filter = { kinds: [KIND_WRAP], ids: [id], authors, limit: 1 };
       const result = await readPlane(url, filter, authors, pool);
-      if (result.outcome === "eose") out.answered = true;
-      for (const ev of result.events) if (ev.id === id) out.push(ev);
+      if (result.outcome === "eose") answers++;
+      for (const ev of result.events) if (ev.id === id) events.push(ev);
     }),
   );
-  return out;
+  return {
+    events,
+    allAnswered:
+      community.relays.length > 0 && answers === community.relays.length,
+  };
 }
 
 /**
  * Fetch the wraps `page` lists, keep the ones it really lists (hash, plane),
- * store their rumors, and record them as named by the chain.
+ * store their rumors, and record them as named by the chain. Undefined when
+ * no relay answered or the store refused: the page is fetched again later.
  */
 async function fetchListed(
   community: Community,
   channel: Channel,
   page: WalkedPage,
   pool: RelayPool | undefined,
-): Promise<OpenedChat[]> {
-  if (page.ids.length === 0) return [];
+): Promise<OpenedChat[] | undefined> {
+  if (page.ids.length === 0) {
+    recordSealedRumors(community.idHex, channel.idHex, page.id, []);
+    return [];
+  }
   const byWrap = new Map<string, OpenedChat>();
+  let answered = false;
   await Promise.all(
     community.relays.map(async (url) => {
       const filter = {
@@ -168,6 +195,7 @@ async function fetchListed(
         limit: page.ids.length,
       };
       const result = await readPlane(url, filter, [page.plane], pool);
+      if (result.outcome === "eose") answered = true;
       for (const wrap of result.events) {
         if (byWrap.has(wrap.id) || !listedBy(page, wrap)) continue;
         const opened = openListedWrap(wrap, channel, page.plane);
@@ -176,18 +204,16 @@ async function fetchListed(
     }),
   );
   const opened = [...byWrap.values()];
-  if (opened.length === 0) return [];
-  const stored = await writeChatRumors(
-    community.idHex,
-    opened.map((ev) => ({ ...ev, channel: ev.channelIdHex })),
-  );
-  if (!stored.ok) return [];
-  recordSealedRumors(
-    community.idHex,
-    channel.idHex,
-    page.id,
-    opened.map((ev) => ev.rumorId),
-  );
+  // Nothing back and nobody answered: not "lists nothing", just not yet.
+  if (opened.length === 0 && !answered) return undefined;
+  if (opened.length > 0) {
+    const stored = await writeChatRumors(
+      community.idHex,
+      opened.map((ev) => ({ ...ev, channel: ev.channelIdHex })),
+    );
+    if (!stored.ok) return undefined;
+  }
+  recordSealedRumors(community.idHex, channel.idHex, page.id, opened);
   return opened;
 }
 

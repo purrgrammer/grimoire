@@ -139,7 +139,7 @@ export async function syncChannel(
   // The seal chain, walked as far as the reader has scrolled: to the seal
   // itself on a first read, below the oldest row held on a page back.
   const walk = seal
-    ? walkSealedHistory(community, channel, Math.min(readTopMs, seal.until), {
+    ? walkSealedHistory(community, channel, sealTargetMs(readUntil, seal), {
         ...(opts.pool ? { pool: opts.pool } : {}),
         onPage: (opened) => {
           fresh.push(...opened);
@@ -151,4 +151,18 @@ export async function syncChannel(
 
   await Promise.all([...reads, walk]);
   return { fresh, answered, refused };
+}
+
+/**
+ * How far back a seal walk must reach: the bottom of the second the reader
+ * asked below (the viewer's `before` is its oldest row's own second, whose
+ * rows it already holds), or the seal itself on a first read.
+ */
+function sealTargetMs(
+  readUntil: number | undefined,
+  seal: { until: number },
+): number {
+  return readUntil === undefined
+    ? seal.until
+    : Math.min(readUntil * 1000, seal.until);
 }
