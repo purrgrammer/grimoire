@@ -26,7 +26,14 @@
  * - **The self-copy** goes to the user's own relays on the singleton pool,
  *   where AUTH is fine and is sometimes required to write at all.
  *
- * Never REQ on this pool. It publishes; that is all it is for.
+ * Never REQ on this pool. It publishes; that is all it is for. The one REQ
+ * that does go out on it is the liveness probe in `relay-resume.ts`, and it
+ * is safe here: `relay.send(["REQ", "ping:…", …])` is a raw frame, not
+ * `relay.req()`, so a `CLOSED … auth-required` answer never arms applesauce's
+ * `receivedAuthRequiredForReq`/`ForEvent` latches — those flip only inside
+ * `req()`'s and `publish()`'s own error paths — and nothing on this pool
+ * would answer the challenge if it did. Without the probe a wrap sent after
+ * the laptop slept sat on a half-open socket until the 10s event timeout.
  *
  * Honest limits, both outside what this pool can fix:
  *
@@ -40,8 +47,8 @@
  *   the interest does not.
  */
 
-import { BlockingRelayPool } from "./blocking-relay-pool";
+import { createResumablePool } from "./resumable-pool";
 
-const dmPublishPool = new BlockingRelayPool();
+const dmPublishPool = createResumablePool();
 
 export default dmPublishPool;

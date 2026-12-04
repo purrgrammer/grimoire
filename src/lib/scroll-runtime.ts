@@ -12,7 +12,7 @@ import type { NostrEvent } from "@/types/nostr";
 import type { Filter } from "nostr-tools";
 import type { Subscription } from "rxjs";
 import { firstValueFrom, timeout as rxTimeout } from "rxjs";
-import { BlockingRelayPool } from "@/services/blocking-relay-pool";
+import { createResumablePool } from "@/services/resumable-pool";
 import { EventStore } from "applesauce-core";
 import { hexToBytes, bytesToHex } from "@noble/hashes/utils";
 import globalEventStore from "@/services/event-store";
@@ -121,8 +121,9 @@ export async function runScroll(
   const littleEndian = (options.endianness ?? "LE") === "LE";
   const usePresenceBytes = options.presenceBytes ?? true;
 
-  // Dedicated instances for this execution
-  const privatePool = new BlockingRelayPool();
+  // Dedicated instances for this execution. Resumable like every pool: a
+  // long-running scroll has to survive the machine sleeping under it.
+  const privatePool = createResumablePool();
   const privateEventStore = new EventStore();
 
   let nextHandleId = 1;
@@ -815,7 +816,8 @@ export async function runScroll(
     handles.clear();
     // Force-close all private relay connections. `close()` rather than closing
     // each relay by hand: it does the same teardown and also unsubscribes the
-    // pool's blocked-relay watcher, which otherwise leaks once per execution.
+    // pool's blocked-relay watcher and its resume probing, which otherwise
+    // leak once per execution.
     try {
       privatePool.close();
     } catch {
