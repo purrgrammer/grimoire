@@ -168,6 +168,36 @@ export function SettingsViewer() {
                 />
               </div>
             </div>
+
+            <div>
+              <h3 className="text-lg font-semibold mb-1">Windows</h3>
+              <p className="text-sm text-muted-foreground">
+                How windows open and close
+              </p>
+            </div>
+
+            <div className="space-y-6">
+              <div className="flex items-center justify-between gap-4">
+                <div className="space-y-0.5">
+                  <label
+                    htmlFor="confirm-close"
+                    className="text-base font-medium cursor-pointer"
+                  >
+                    Confirm before closing a window
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    Ask first when the X or the K shortcut closes a window
+                  </p>
+                </div>
+                <Switch
+                  id="confirm-close"
+                  checked={settings?.windows?.confirmClose ?? false}
+                  onCheckedChange={(checked: boolean) =>
+                    updateSetting("windows", "confirmClose", checked)
+                  }
+                />
+              </div>
+            </div>
           </TabsContent>
 
           <TabsContent value="post" className="m-0 p-6 space-y-6">

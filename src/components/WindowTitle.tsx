@@ -59,6 +59,7 @@ export function WindowTile({
         </div>
         <WindowToolbar
           window={window}
+          windowName={titleString}
           onClose={() => onClose(id)}
           onEditCommand={onEditCommand}
         />

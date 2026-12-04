@@ -277,7 +277,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       },
       {
         keys: ["K"],
-        description: "Close the focused window (press twice, or Enter)",
+        description:
+          "Close the focused window (asks first if Settings says so)",
       },
     ],
   },
