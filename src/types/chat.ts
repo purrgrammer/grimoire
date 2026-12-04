@@ -197,10 +197,11 @@ export interface MessageMetadata {
   hidden?: boolean; // NIP-28 channel hide
   /**
    * Shown collapsed by default, expandable, never removed: a Concord post its
-   * author couldn't make in this Channel by the Roster as it stands (CORD-04
-   * §8). Not a moderator's removal, so nobody is named.
+   * author couldn't make in this Channel by the Roster as it stands, or made
+   * while a Timeout of theirs ran (CORD-04 §8). Not a removal, so nobody is
+   * named.
    */
-  collapsed?: "no-permission";
+  collapsed?: "no-permission" | "timed-out";
   // Zap-specific metadata (for type: "zap" messages)
   zapAmount?: number; // Amount in sats
   zapRecipient?: string; // Pubkey of zap recipient

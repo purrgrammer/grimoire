@@ -32,14 +32,14 @@ where the gaps are.
 578 rules. Counted from the tables below. The tables are the audit at
 `bb70958`, re-scored for every PR since: #465–#471 (checked against the code
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
-of the channel-permissions PR. Line numbers in untouched rows still refer
+of the channel-permissions (#478) and Timeouts PRs. Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 335 |
-| partial | 74 |
-| missing | 88 |
+| implemented | 339 |
+| partial | 75 |
+| missing | 83 |
 | divergent | 21 |
 | n/a | 60 |
 
@@ -51,7 +51,7 @@ Per section:
 | 02 Communities | 121 | 88 | 14 | 6 | 3 | 10 | 3314/3315 at ingest; Community List fragment split on overflow |
 | 03 Channels | 66 | 12 | 13 | 31 | 6 | 4 | restricted and Locked Channels (writer ledger, certificates, sealed history); sealed private metadata; Categories; access plane |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
-| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 30 | 11 | 23 | 1 | 13 | Timeouts, Nicknames, role mentions, call moderation; pins vs deletes |
+| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 34 | 12 | 18 | 1 | 13 | Nicknames, role mentions, call moderation; pins vs deletes |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
 | 06 Rekeys | 57 | 36 | 7 | 4 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
 | 07 + 08 Calls, Disappearing | 74 | 44 | 4 | 15 | 4 | 7 | call moderation (SPEAK/VIDEO, directives); iroh presence; mute/deafen tags |
@@ -413,7 +413,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §5 | Legacy epochs: client "MUST retain" `concord/control` pk/sk as address+signer for pre-split epochs | MUST | implemented | `src/lib/concord/control-address.ts:50-53`, `src/lib/concord/derive.ts:381-394` | Legacy branch when `controlPk` absent; test `control-address.test.ts:35-47`. |
 | §5 | Chat Plane: `channel_pk = group_key("concord/channel", channel_key, channel_id, epoch)` | rule | implemented | `src/lib/concord/derive.ts:362-370` | — |
 | §5 | `guestbook_pk = group_key("concord/guestbook", community_root, community_id, epoch)` | rule | implemented | `src/lib/concord/derive.ts:421-434`, `guestbook.ts:40-44` | Swept across every held epoch. |
-| §5 | Guestbook carries Joins, Leaves, Kicks, **Timeouts (3314)**, **Nicknames (3315)** | rule | partial | `src/lib/concord/kinds.ts:115-119,222-225` | 3314/3315 absent from registry and `PLANE_RULES`; refused at ingest, never rendered. |
+| §5 | Guestbook carries Joins, Leaves, Kicks, **Timeouts (3314)**, **Nicknames (3315)** | rule | partial | `src/lib/concord/kinds.ts` (`PLANE_RULES`) | 3314 and 3315 admitted and stored; Timeouts read (`timeouts.test.ts`); Nicknames not yet read |
 | §5 | Coalesce flat: "latest Join, Leave, or Kick wins" per npub | rule | implemented | `src/lib/concord/guestbook.ts:129-223` | — |
 | §5 | Kick honored only if signer holds `KICK`, "or BAN for the departure a lifted Ban writes", and outranks target | rule | implemented | `src/services/concord-members.ts:77-93` (`coalesceOptions`) | KICK or BAN via `canActOnMember`, strict outrank kept (#465); `concord-members.test.ts` "honors a kick from a BAN holder". |
 | §5 | Observed authors: "every valid event a client decrypts names its real author" → observably present | rule | implemented | `src/services/concord-rumor-store.ts:451` (`observedAuthors`) | Walks every Chat Plane rumor via `[communityId+channel]` (#465); `concord-members.test.ts` "counts EVERY chat-plane kind". |
@@ -743,11 +743,11 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §8 | MANAGE_MESSAGES: "reader judging a moderation hide… in that Channel" | MUST | partial | `chat.ts:287-296` | Judged server-wide (`canActOnMember` + `vac`), no overwrites |
 | §8 | "reader doesn't count, show or list a reaction whose author lacks ADD_REACTIONS"; ignored, never deleted (06c8c3e) | MUST | implemented | `src/lib/concord/chat.ts` (`chatModerationOf`); `roles-v2.ts` (`channelPermissionsOf`) | v2: not tallied (`channel-permissions.test.ts`) |
 | §8 | SEND_IN_THREADS/ATTACH_FILES/SEND/REACT: "honest client doesn't offer what its user lacks" | MUST | partial | `src/lib/chat/adapters/concord-adapter.ts` (`prepareSend`) | v2: a post or reaction the user lacks is refused before signing; SEND_IN_THREADS/ATTACH_FILES not offered-gated |
-| §8 | Timeout: kind 3314 Guestbook rumor, `""`, one `p`, one `until`, `vac`; signer `MODERATE_MEMBERS` server-wide, unbanned, strict outrank | MUST | missing | `kinds.ts:222-225`; `concord-rumor-store.ts:277-283` | 3314 refused at ingest, never folded |
-| §8 | `until` ≤ 28 days past rumor time (clamped); 1h horizon drop; newest by `ms` per target, lower id tiebreak | MUST | missing | — | |
-| §8 | While running: collapse posts dated/edited in window; stop offering composition/edits/reactions; call "unable to speak or show video" | MUST | missing | `chat.ts`, `concord-adapter.ts`, `concord-call.ts` | |
-| §8 | Exactly one `p`/`until`, u64 decimal; malformed/repeated/owner-naming dropped; past `until` lifts, writer lifts with `"0"` | MUST | missing | — | |
-| §8 | Timeout "judged against the Roster as it stands" | MUST | missing | — | |
+| §8 | Timeout: kind 3314 Guestbook rumor, `""`, one `p`, one `until`, `vac`; signer `MODERATE_MEMBERS` server-wide, unbanned, strict outrank | MUST | implemented | `src/lib/concord/roles-v2.ts` (`timeoutsOf`) | v2: signer MODERATE_MEMBERS via the library's `vacVerifier`, strict outrank, unbanned (`timeouts.test.ts`) |
+| §8 | `until` ≤ 28 days past rumor time (clamped); 1h horizon drop; newest by `ms` per target, lower id tiebreak | MUST | implemented | `src/lib/concord/roles-v2.ts` (`timeoutsOf`) | Clamped; 1h horizon; newest by ms, lower id (`timeouts.test.ts`) |
+| §8 | While running: collapse posts dated/edited in window; stop offering composition/edits/reactions; call "unable to speak or show video" | MUST | partial | `src/lib/concord/chat.ts` (`timedOut`); `concord-adapter.ts` (`prepareSend`) | Posts collapsed, own posts/edits/reactions refused; calls not enforced (CORD-07) |
+| §8 | Exactly one `p`/`until`, u64 decimal; malformed/repeated/owner-naming dropped; past `until` lifts, writer lifts with `"0"` | MUST | implemented | `src/lib/concord/roles-v2.ts` (`timeoutsOf`) | Malformed, repeated or owner-naming dropped; `until` 0 lifts (`timeouts.test.ts`) |
+| §8 | Timeout "judged against the Roster as it stands" | MUST | implemented | `src/lib/concord/roles-v2.ts` (`timeoutsOf`) | Folded against the current library state each read |
 | §8 | Refounder re-issues running Timeouts dated as first issued | MUST | n/a | — | Refounder-side |
 | §8 | Mentions: `["role", id]` tags; notify when Role `mentionable` or author holds MENTION_EVERYONE; "otherwise… plain text" | MUST | missing | `src/lib/chat/mentions.ts:76-80` (`p` only); `src/lib/concord/notify.ts:108-121` | No `role` tag handling anywhere |
 | §8 | Tag counts only beside "`@` followed by the Role's current name byte for byte"; 64 lowercase hex; first 16 distinct; holder must hold Role; banned author pings nobody; Edit pings nobody | MUST | missing | — | Banned-author half holds incidentally (`chat.ts:455`) |

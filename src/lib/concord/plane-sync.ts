@@ -823,7 +823,13 @@ export async function sweepControl(
 // behaviour and both self-heal by observation, which is why the Guestbook is
 // allowed to be the cheap plane.
 
-const GUESTBOOK_CURSOR_PREFIX = "guestbook-cursor:";
+/**
+ * `v2`: until Timeouts (3314) and Nicknames (3315) were admitted to the
+ * Guestbook, ingest filtered them out while the sweep still advanced past
+ * them. A cursor minted then would never re-read them, so every install
+ * re-reads its Guestbook once under the new prefix.
+ */
+const GUESTBOOK_CURSOR_PREFIX = "guestbook-cursor-v2:";
 
 /**
  * The scope key for one community's Guestbook on one relay.

@@ -117,6 +117,10 @@ export const KIND_JOIN_LEAVE = 3306;
 export const KIND_KICK = 3309;
 /** Guestbook snapshot: refounder-signed, chunked at 400 members. */
 export const KIND_SNAPSHOT = 3312;
+/** Guestbook Timeout (CORD-04 §8): a moderator silences a member until a time. */
+export const KIND_TIMEOUT = 3314;
+/** Guestbook Nickname (CORD-04 §10): a Community-specific display name. */
+export const KIND_NICKNAME = 3315;
 
 // ── Person-addressed rumor kinds (standard NIP-59, not stream traffic) ──────
 
@@ -220,7 +224,13 @@ export const PLANE_RULES: Record<Plane, { kinds: number[]; sealKind: number }> =
   {
     control: { kinds: [KIND_CONTROL], sealKind: KIND_SEAL_PLAINTEXT },
     guestbook: {
-      kinds: [KIND_JOIN_LEAVE, KIND_KICK, KIND_SNAPSHOT],
+      kinds: [
+        KIND_JOIN_LEAVE,
+        KIND_KICK,
+        KIND_SNAPSHOT,
+        KIND_TIMEOUT,
+        KIND_NICKNAME,
+      ],
       sealKind: KIND_SEAL_ENCRYPTED,
     },
     rekey: { kinds: [KIND_REKEY], sealKind: KIND_SEAL_ENCRYPTED },

@@ -75,9 +75,11 @@ const { _resetDissolutionForTests } =
 const { resetSendLimits } = await import("@/lib/concord/send-rate-limit");
 const { foldControlState, openControlEditions, prepareControlFold } =
   await import("@/lib/concord/control");
-const { coordinate, EVERYONE_DEFAULTS, v2Community } =
+const { actor, coordinate, EVERYONE_DEFAULTS, v2Community } =
   await import("@/test/concord-roles-v2");
 const { sha256 } = await import("@noble/hashes/sha2.js");
+const { writeOpened } = await import("@/services/concord-rumor-store");
+const { buildRumor } = await import("@/lib/concord/stream");
 
 function community(): Community {
   return {
@@ -1144,6 +1146,91 @@ describe("channel permissions on sending (CORD-04 §8)", () => {
     const a = adapterWith(await v2Folded());
     await expect(a.sendMessage(conversation, "hello")).rejects.toThrow(
       /can't post in this channel/i,
+    );
+    expect(published).not.toHaveBeenCalled();
+  });
+});
+
+describe("a Timeout on sending (CORD-04 §8)", () => {
+  it("refuses a timed-out member's post before anything is signed", async () => {
+    const c = v2Community({ cid: communityId });
+    const mod = actor();
+    const role = random32();
+    const grant = c.edition({
+      vsk: "3",
+      eid: c.grantEid(mod.pk),
+      content: { member: mod.pk, role_ids: [bytesToHex(role)] },
+      by: c.owner,
+    });
+    const events = openControlEditions([
+      c.edition({
+        vsk: "13",
+        eid: c.everyone,
+        content: { permissions: EVERYONE_DEFAULTS.toString() },
+        by: c.owner,
+      }).event,
+      c.edition({
+        vsk: "13",
+        eid: role,
+        content: {
+          role_id: bytesToHex(role),
+          name: "Mods",
+          rank: "T",
+          permissions: String(1n << 26n),
+          color: 0,
+        },
+        by: c.owner,
+      }).event,
+      grant.event,
+    ]);
+    await prepareControlFold(events, c.cid);
+    const f = foldControlState(
+      events,
+      c.cid,
+      c.owner.pk,
+      undefined,
+      undefined,
+      true,
+      { root, rootEpoch: 0n },
+    );
+    const now = Math.floor(Date.now() / 1000);
+    const tags = [
+      ["p", pubkey],
+      ["until", String(now + 3600)],
+      ["vac", ...c.vac(mod.pk, 1n, grant.hash)],
+    ];
+    const rumor = buildRumor({
+      kind: 3314,
+      content: "",
+      tags,
+      pubkey: mod.pk,
+      createdAtSecs: now - 60,
+      ms: null,
+    });
+    await writeOpened(
+      idHex,
+      [
+        {
+          rumorId: rumor.id,
+          author: mod.pk,
+          kind: 3314,
+          content: "",
+          tags,
+          createdAt: now - 60,
+          ms: (now - 60) * 1000,
+          wrapId: rumor.id,
+          streamPk: "00".repeat(32),
+          sealKind: 20013,
+          seal: {} as never,
+        },
+      ],
+      "guestbook",
+    );
+    const a = new ConcordAdapter();
+    (a as unknown as { resolve: () => Promise<unknown> }).resolve =
+      async () => ({ community: community(), channel: channel(), folded: f });
+    await expect(a.sendMessage(conversation, "hello")).rejects.toThrow(
+      /timed out/i,
     );
     expect(published).not.toHaveBeenCalled();
   });

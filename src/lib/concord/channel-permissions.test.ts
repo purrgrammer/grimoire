@@ -231,7 +231,7 @@ describe("channel permissions (CORD-04 §8)", () => {
       1_800_000_000,
     );
     expect(timeline.messages).toHaveLength(3);
-    expect([...timeline.collapsed]).toEqual([posts[1].rumorId]);
+    expect([...timeline.collapsed.keys()]).toEqual([posts[1].rumorId]);
   });
 
   it("doesn't count a reaction whose author lacks ADD_REACTIONS there", () => {
