@@ -29,6 +29,7 @@ import {
 } from "@/lib/concord/derive";
 import { KIND_REKEY, KIND_SEAL_ENCRYPTED } from "@/lib/concord/kinds";
 import { myLocator, ROOT_SCOPE_HEX } from "@/lib/concord/rekey";
+import { queryRekeyRounds } from "@/services/concord-rumor-store";
 import { Permissions } from "@/lib/concord/roles";
 import { buildRumor, sealRumor, wrapSeal } from "@/lib/concord/stream";
 import type { Community } from "@/lib/concord/types";
@@ -210,12 +211,19 @@ function foldWithGrant(
   actor: string,
   permission: bigint,
   position: number,
+  opts: {
+    /** Leave the viewer roleless (outranked by any ranked actor). */
+    viewerRoleless?: boolean;
+    /** Further members holding the same role, at `position` or their own. */
+    peers?: Array<{ member: string; position?: number }>;
+  } = {},
 ): { fold: FoldedControl; vac: string[] } {
   const eid = bytesToHex(grantLocator(communityId, hexToBytes(actor)));
   const hash = "ab".repeat(32);
+  const peers = opts.peers ?? [];
   return {
     fold: folded({
-      ownerHex: "ff".repeat(32),
+      ownerHex: OWNER,
       heads: new Map([[eid, { version: 1n, hash: hexToBytes(hash) }]]),
       roster: {
         roles: [
@@ -227,14 +235,41 @@ function foldWithGrant(
             scope: { kind: "server" as const },
             color: 0,
           },
+          ...peers
+            .filter((p) => p.position !== undefined)
+            .map((p) => ({
+              roleId: `r-${p.member.slice(0, 8)}`,
+              name: "Peer",
+              position: p.position!,
+              permissions: permission,
+              scope: { kind: "server" as const },
+              color: 0,
+            })),
         ],
         grants: [
           { member: actor, roleIds: ["r1"] },
-          { member: me, roleIds: ["r1"] },
+          ...(opts.viewerRoleless ? [] : [{ member: me, roleIds: ["r1"] }]),
+          ...peers.map((p) => ({
+            member: p.member,
+            roleIds: [
+              p.position === undefined ? "r1" : `r-${p.member.slice(0, 8)}`,
+            ],
+          })),
         ],
       },
     }),
     vac: ["vac", eid, "1", hash],
+  };
+}
+
+/** The owner of every `foldWithGrant` fold — never the rotator. */
+const OWNER = "ff".repeat(32);
+
+/** A blob at `member`'s locator; opaque to the viewer, present is all that counts. */
+function blobFor(member: string, scopeIdHex: string, epoch: bigint) {
+  return {
+    locator: myLocator(rotator, member, scopeIdHex, epoch),
+    wrapped: "x",
   };
 }
 
@@ -995,6 +1030,8 @@ describe("the CORD-04 §5 citation gate", () => {
               ROOT_SCOPE_HEX,
               nextEpoch,
             ),
+            // A non-owner's base rotation must carry the owner (CORD-06 §2).
+            blobFor(OWNER, ROOT_SCOPE_HEX, nextEpoch),
           ],
           vac,
         }),
@@ -1062,6 +1099,247 @@ describe("the CORD-04 §5 citation gate", () => {
       (await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }))
         .adopted,
     ).toBe(false);
+  });
+});
+
+describe("removal verdicts on the base path (CORD-06 §2)", () => {
+  const nextEpoch = 2n;
+  const newRoot = random32();
+  const address = () => baseRekeyGroupKey(root, communityId, nextEpoch);
+
+  it("reads a rotation carrying NO blob as removing nobody", async () => {
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), folded(), viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+  });
+
+  it("never reads a blob at our locator that won't OPEN as a removal", async () => {
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [
+            {
+              locator: myLocator(rotator, me, ROOT_SCOPE_HEX, nextEpoch),
+              wrapped: "not-a-ciphertext",
+            },
+          ],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), folded(), viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+  });
+
+  it("treats a blob width it doesn't understand as carrying no removal verdict", async () => {
+    // CORD-06 §1: a later revision may deliver keys in a new shape; an older
+    // client must not read that as being cut out.
+    const odd = new Uint8Array(120);
+    odd.set(wrappedPlain(new Uint8Array(32), nextEpoch, newRoot), 0);
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [blobForMe(odd, ROOT_SCOPE_HEX, nextEpoch)],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), folded(), viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+  });
+
+  it("does not ADOPT a non-owner base rotation carrying no blob for the owner", async () => {
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 1, {
+      viewerRoleless: true,
+    });
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [
+            blobForMe(
+              wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+              ROOT_SCOPE_HEX,
+              nextEpoch,
+            ),
+          ],
+          vac,
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+  });
+
+  it("does not read a REMOVAL off a non-owner base rotation carrying no blob for the owner", async () => {
+    // The rotator outranks the roleless viewer, so without the owner rule this
+    // is a textbook exclusion — and exactly how a BAN holder would cut the
+    // owner out of their own Community through every member's client.
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 1, {
+      viewerRoleless: true,
+    });
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [{ locator: "ee".repeat(32), wrapped: "x" }],
+          vac,
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+  });
+
+  it("does not adopt a non-owner base rotation omitting a BAN holder its Rotator can't act on", async () => {
+    const peer = "cd".repeat(32);
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 1, {
+      viewerRoleless: true,
+      peers: [{ member: peer }], // same role, same position: not outranked
+    });
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [
+            blobForMe(
+              wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+              ROOT_SCOPE_HEX,
+              nextEpoch,
+            ),
+            blobFor(OWNER, ROOT_SCOPE_HEX, nextEpoch),
+          ],
+          vac,
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+  });
+
+  it("adopts when the only BAN holder omitted is one the Rotator outranks", async () => {
+    // The rule guards peers and superiors, not a Refounding's actual target.
+    const target = "cd".repeat(32);
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 1, {
+      viewerRoleless: true,
+      peers: [{ member: target, position: 5 }],
+    });
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [
+            blobForMe(
+              wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+              ROOT_SCOPE_HEX,
+              nextEpoch,
+            ),
+            blobFor(OWNER, ROOT_SCOPE_HEX, nextEpoch),
+          ],
+          vac,
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      (await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }))
+        .adopted,
+    ).toBe(true);
+  });
+});
+
+describe("the address binding (CORD-06 §2)", () => {
+  it("drops a rumor whose newepoch is not the epoch its address was derived for", async () => {
+    // Published at the channel's epoch-2 rekey address, but claiming to open
+    // epoch 3. The channel window reads epochs +1..+8 back from the store, so
+    // without the binding this complete, owner-signed set with no blob for us
+    // is read as a cut at an epoch nobody rotated to.
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, channelId, 2n),
+          scopeIdHex: bytesToHex(channelId),
+          newEpoch: 3n,
+          prevEpoch: 2n,
+          prevKey: random32(),
+          blobs: [{ locator: "ff".repeat(32), wrapped: "x" }],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+
+    const result = await watchChannelRekeys(
+      community(),
+      folded(),
+      viewer,
+      JOINED_MS,
+      { pool },
+    );
+    expect(result).toEqual({
+      adopted: false,
+      excluded: false,
+      stranded: false,
+    });
+    expect(
+      await queryRekeyRounds(idHex, [
+        { scopeIdHex: bytesToHex(channelId), newEpoch: 3n },
+      ]),
+    ).toEqual([]);
   });
 });
 

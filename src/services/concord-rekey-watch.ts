@@ -182,9 +182,22 @@ export async function _resetRekeyCursorsForTests(): Promise<void> {
 
 // ── Fetch ───────────────────────────────────────────────────────────────────
 
+/** A rekey address and the epoch it was derived for (CORD-06 §2). */
+interface RekeyAddress {
+  key: GroupKey;
+  newEpoch: bigint;
+}
+
 /**
  * Fetch one rotation address set across every relay, decrypt what opens, and
  * store it.
+ *
+ * A rumor is kept only if its `newepoch` is the epoch its address was derived
+ * for — "a reader drops any other" (CORD-06 §2). The store is read back by
+ * (scope, newepoch) TAG, not by address, so without this a rumor published at
+ * one epoch's address and claiming another would be read as a rotation at the
+ * epoch it claims. Dropping it here is terminal (it is refused identically on
+ * every serve), so the cursor may advance over it.
  *
  * The cursor advances only once the rumors are DURABLY STORED, and only if the
  * walk was not truncated. Armada advances it and fire-and-forgets the write;
@@ -202,7 +215,7 @@ export async function _resetRekeyCursorsForTests(): Promise<void> {
 async function fetchRounds(
   community: Community,
   scope: string,
-  addresses: Map<string, GroupKey>,
+  addresses: Map<string, RekeyAddress>,
   pool?: RelayPool,
 ): Promise<void> {
   const authors = [...addresses.keys()];
@@ -229,7 +242,12 @@ async function fetchRounds(
           const address = addresses.get(wrap.pubkey);
           if (!address) continue;
           try {
-            opened.push(openWrap(wrap, address));
+            const event = openWrap(wrap, address.key);
+            // `parseRekey` also refuses a malformed chunk outright — a
+            // `newepoch` that is not `prevepoch + 1`, a bad `sever` mark — so
+            // none of those reach the store either.
+            if (parseRekey(event).newEpoch !== address.newEpoch) continue;
+            opened.push(event);
           } catch {
             // not this address / malformed
           }
@@ -306,6 +324,44 @@ async function storedRotations(
 // ── The base watch ──────────────────────────────────────────────────────────
 
 /**
+ * Does a NON-OWNER base rotation omit a blob for someone its Rotator has no
+ * authority to remove? "A non-owner base rotation with no blob for the owner,
+ * or for a Grant holder its Rotator can't act on with `BAN`, is neither adopted
+ * nor read as a removal by anyone" (CORD-06 §2). Honoring one would let any
+ * BAN holder cut the owner, or a peer, out of the Community through every
+ * other member's client — authority the Roster never gave them.
+ *
+ * Skipped for the Rotator itself (omitting its own blob locks out nobody but
+ * the Rotator) and for the banned (a Refounding exists to leave them out, and
+ * their ban was judged on its own authority).
+ */
+function omitsAnUntouchable(
+  set: RekeyRotationSet,
+  folded: FoldedControl,
+): boolean {
+  const required = new Set<string>([folded.ownerHex]);
+  for (const grant of folded.roster.grants) {
+    const member = grant.member;
+    if (member === set.rotator || folded.banned.has(member)) continue;
+    if (!hasPermission(folded.roster, member, Permissions.BAN)) continue;
+    if (outranksMember(folded.roster, set.rotator, folded.ownerHex, member)) {
+      continue;
+    }
+    required.add(member);
+  }
+  for (const member of required) {
+    const locator = myLocator(
+      set.rotator,
+      member,
+      set.scopeIdHex,
+      set.newEpoch,
+    );
+    if (!findBlob(set, locator)) return true;
+  }
+  return false;
+}
+
+/**
  * Watch the NEXT epoch's base-rekey address and react:
  *
  *   - a complete, authorized, continuity-checked rotation carrying OUR blob →
@@ -338,7 +394,7 @@ export async function watchBaseRekey(
   await fetchRounds(
     community,
     scope,
-    new Map([[address.pk, address]]),
+    new Map([[address.pk, { key: address, newEpoch: nextEpoch }]]),
     opts.pool,
   );
 
@@ -381,6 +437,14 @@ export async function watchBaseRekey(
   let sawStrandingRotation = false;
 
   for (const set of rotations) {
+    // "A rotation carrying no blob removes nobody" (CORD-06 §2) — and it hands
+    // nobody a key either, so there is nothing here to judge.
+    if (![...set.chunks.values()].some((c) => c.blobs.length > 0)) continue;
+    // CORD-06 §2: a non-owner base rotation that leaves out the owner, or a
+    // BAN holder its Rotator can't act on, is neither adopted nor a removal.
+    if (set.rotator !== folded.ownerHex && omitsAnUntouchable(set, folded)) {
+      continue;
+    }
     // A rotation is our removal only if it could have carried our blob AND its
     // rotator strictly outranks us (CORD-06 §Authority: "the Rotator must
     // strictly outrank every removed target"). Other targets' locators are
@@ -434,8 +498,12 @@ export async function watchBaseRekey(
         };
       }
     } catch {
-      // Undecryptable at our locator — treat as absent.
-      if (couldExcludeMe) sawExcludingRotation = true;
+      // "A blob at your locator that won't open is never a removal", and a
+      // blob width this client doesn't understand carries no removal verdict
+      // for it (CORD-06 §1, §2): a later revision may deliver keys in a new
+      // shape, and an older client reading that as being cut out would eject
+      // itself from a Community it still belongs to. Not adopted, not
+      // excluded — the channel walk already reads it this way.
     }
   }
 
@@ -520,16 +588,13 @@ export async function watchChannelRekeys(
     community.heldRoots.length > 0
       ? community.heldRoots
       : [{ epoch: community.rootEpoch, key: community.root }];
-  const addresses = new Map<string, GroupKey>();
+  const addresses = new Map<string, RekeyAddress>();
   for (const channel of community.privateChannels) {
     for (const root of roots) {
       for (let ahead = 1n; ahead <= BigInt(CHANNEL_REKEY_LOOKAHEAD); ahead++) {
-        const address = channelRekeyGroupKey(
-          root.key,
-          channel.id,
-          channel.epoch + ahead,
-        );
-        addresses.set(address.pk, address);
+        const newEpoch = channel.epoch + ahead;
+        const address = channelRekeyGroupKey(root.key, channel.id, newEpoch);
+        addresses.set(address.pk, { key: address, newEpoch });
       }
     }
   }
