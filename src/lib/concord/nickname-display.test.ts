@@ -23,33 +23,36 @@ describe("buildNicknameLookup", () => {
     expect(buildNicknameLookup({ [A]: "​ " })).toBeNull();
   });
 
-  it("suffixes every member whose name reads the same as another's", () => {
+  it("tags every nickname with a key prefix, kept out of the text", () => {
+    const lookup = buildNicknameLookup({ [C]: "Owl" })!;
+    expect(lookup(C)).toEqual({ text: "Owl", tag: "cccc", collides: false });
+  });
+
+  it("widens the tag for members whose names read the same", () => {
     const lookup = buildNicknameLookup({ [A]: "Mod", [B]: "mod", [C]: "Owl" })!;
-    expect(lookup(A)).toEqual({ text: "Mod (aaaa)", collides: true });
-    expect(lookup(B)).toEqual({ text: "mod (bbbb)", collides: true });
-    expect(lookup(C)).toEqual({ text: "Owl", collides: false });
+    expect(lookup(A)).toEqual({ text: "Mod", tag: "aaaaaaaa", collides: true });
+    expect(lookup(B)).toEqual({ text: "mod", tag: "bbbbbbbb", collides: true });
+    expect(lookup(C)?.tag).toBe("cccc");
   });
 
   it("catches a collision hidden behind an invisible character", () => {
-    const lookup = buildNicknameLookup({ [A]: "Mod", [B]: "M​od" })!;
+    const lookup = buildNicknameLookup({ [A]: "Mod", [B]: "M\u200Bod" })!;
     expect(lookup(B)?.collides).toBe(true);
   });
 
-  it("suffixes a name typed to imitate another member's suffix (review of #480)", () => {
-    const lookup = buildNicknameLookup({
-      [A]: "Mod",
-      [B]: "Mod",
-      [C]: "Mod (aaaa)",
-    })!;
-    expect(lookup(A)?.text).toBe("Mod (aaaa)");
-    expect(lookup(C)?.text).toBe("Mod (aaaa) (cccc)");
+  it("can't be imitated by typing a tag, since the tag is never text (review of #480)", () => {
+    const lookup = buildNicknameLookup({ [A]: "Mod", [C]: "Mod aaaa" })!;
+    expect(lookup(C)).toEqual({
+      text: "Mod aaaa",
+      tag: "cccc",
+      collides: false,
+    });
   });
 
   it("treats names that render alike after normalization as the same (review of #480)", () => {
     const lookup = buildNicknameLookup({
       [A]: "Caf\u00e9",
       [B]: "Cafe\u0301",
-      [C]: "\uFF2D\uFF4F\uFF44",
     })!;
     expect(lookup(A)?.collides).toBe(true);
     expect(lookup(B)?.collides).toBe(true);

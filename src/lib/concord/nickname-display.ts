@@ -10,14 +10,21 @@
  *   are stripped, so a name can't reorder itself or pass for another by an
  *   invisible difference;
  * - whitespace runs collapse to one space and the ends are trimmed;
- * - two members whose names read the same (NFKC, case-insensitive) are both
- *   shown with a short key suffix, so neither passes for the other; a name
- *   that imitates a suffixed name is suffixed in turn.
+ * - EVERY nickname is shown with a key tag: a prefix of the member's key,
+ *   rendered as its own styled element. Text inside a name can imitate
+ *   text (a look-alike letter from another alphabet defeats any string
+ *   comparison), but plain-text nickname content can never produce that
+ *   element, so the tag is the one part of the name a member can't choose;
+ * - two members whose names read the same (NFKC, case-insensitive) get an
+ *   8-hex tag instead of 4, so a key ground to match the short prefix
+ *   (~65k tries) no longer passes for them (~4 billion).
  */
 
 export interface DisplayNickname {
-  /** The text to render, sanitized, suffixed on a collision. */
+  /** The sanitized nickname, rendered as plain text. */
   text: string;
+  /** Key prefix rendered beside it as a separate element; never part of `text`. */
+  tag: string;
   /** Another member of this community shows the same name. */
   collides: boolean;
 }
@@ -52,32 +59,14 @@ export function buildNicknameLookup(
     seen.set(key, (seen.get(key) ?? 0) + 1);
   }
   if (clean.size === 0) return null;
-  const suffixed = (text: string, pubkey: string) =>
-    `${text} (${pubkey.slice(0, 4)})`;
   const out = new Map<string, DisplayNickname>();
   for (const [pubkey, text] of clean) {
     const collides = (seen.get(sameness(text)) ?? 0) > 1;
     out.set(pubkey, {
-      text: collides ? suffixed(text, pubkey) : text,
+      text,
+      tag: pubkey.slice(0, collides ? 8 : 4),
       collides,
     });
-  }
-  // A suffix is only proof if nobody can type one. A name chosen to READ like
-  // another member's suffixed name ("Mod (aaaa)") collides with what is shown,
-  // not with what was typed, so check the final text too: whoever shows the
-  // same as someone legitimately suffixed gets their own suffix as well.
-  const shown = new Map<string, string[]>();
-  for (const [pubkey, d] of out) {
-    const key = sameness(d.text);
-    shown.set(key, [...(shown.get(key) ?? []), pubkey]);
-  }
-  for (const group of shown.values()) {
-    if (group.length < 2) continue;
-    for (const pubkey of group) {
-      const d = out.get(pubkey)!;
-      if (d.collides) continue; // legitimately suffixed with its own key
-      out.set(pubkey, { text: suffixed(d.text, pubkey), collides: true });
-    }
   }
   return (pubkey) => out.get(pubkey);
 }

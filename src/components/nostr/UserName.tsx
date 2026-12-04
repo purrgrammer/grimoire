@@ -103,6 +103,16 @@ export function UserName({
           <EmojiText text={displayName} emojis={profile?.emojis} />
         )}
       </span>
+      {nickname && (
+        // The key tag: its own element, outside the truncated name and styled
+        // unlike any name, so no nickname text can reproduce it.
+        <span
+          className="shrink-0 rounded-sm border border-dotted border-muted-foreground/40 px-0.5 font-mono text-[0.7em] font-normal leading-none text-muted-foreground"
+          aria-label={`key ${nickname.tag}`}
+        >
+          {nickname.tag}
+        </span>
+      )}
       {isGrimoire && (
         <BadgeCheck
           className={cn(
