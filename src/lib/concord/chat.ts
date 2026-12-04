@@ -80,8 +80,11 @@ import {
 import type { Channel, Community } from "@/lib/concord/types";
 import { bytesToHex } from "@/lib/concord/derive";
 import {
+  awayNow,
   judgeWrite,
   postBitFor,
+  reviewableHeld,
+  type WriterDepartureSpan,
   type WriterVerdict,
   type WritersView,
 } from "@/lib/concord/writers";
@@ -371,13 +374,30 @@ export interface ChatModeration {
    * reads.
    */
   judgeWrite?: (ev: OpenedChat) => WriterVerdict;
+  /**
+   * Whether this reader manages the Channel (the owner, or an unbanned
+   * present member holding MANAGE_CHANNELS): it sees a held message flagged
+   * as from an unauthorized poster, where every other reader sees nothing
+   * (CORD-03 §1 "Held posts").
+   */
+  reviewsHeld?: boolean;
+  /** The reader: "its own posts it keeps" (CORD-03 §1 "Take-backs"). */
+  self?: string;
 }
+
+/** CORD-03 §1: at most this many held wraps per Channel, and per author. */
+export const HELD_CHANNEL_CAP = 500;
+export const HELD_AUTHOR_CAP = 50;
 
 /** The Community facts a Writers ledger judgment reads (CORD-03 §1). */
 export interface WriterContext {
   rootEpoch: number;
   /** When a retired root epoch's planes stopped taking posts (ms, exclusive). */
   rootCutoverMs?: (root: number) => number | undefined;
+  /** Each member's spans away, from the Guestbook (`foldWriterDepartures`). */
+  departures?: ReadonlyMap<string, readonly WriterDepartureSpan[]>;
+  /** The reader's pubkey. */
+  self?: string;
 }
 
 /** {@link WriterContext} from the held Community. */
@@ -396,7 +416,7 @@ export function writerContextOf(
 }
 
 /** Why a post is collapsed (CORD-04 §8). */
-export type CollapseReason = "permission" | "timeout";
+export type CollapseReason = "permission" | "timeout" | "held";
 
 /** The kinds that become a timeline row: what CORD-04 §8 calls a post. */
 export function isTimelinePostKind(kind: number): boolean {
@@ -452,16 +472,14 @@ export function chatModerationOf(
       ? channelGates(folded, channelIdHex, ledger !== undefined)
       : {}),
     ...(channelIdHex && ledger
-      ? {
-          judgeWrite: writerJudge(
-            folded,
-            bytesToHex(communityId),
-            channelIdHex.toLowerCase(),
-            ledger,
-            nowSecs,
-            writerContext,
-          ),
-        }
+      ? writerJudge(
+          folded,
+          bytesToHex(communityId),
+          channelIdHex.toLowerCase(),
+          ledger,
+          nowSecs,
+          writerContext,
+        )
       : {}),
     ...(timeouts && timeouts.size > 0
       ? {
@@ -533,8 +551,21 @@ function writerJudge(
   ledger: WritersView,
   nowSecs: number,
   context: WriterContext | undefined,
-): (ev: OpenedChat) => WriterVerdict {
+): Pick<ChatModeration, "judgeWrite" | "reviewsHeld" | "self"> {
   const verdicts = new Map<string, WriterVerdict>();
+  const departures = (member: string) => context?.departures?.get(member) ?? [];
+  // "A member who left or was removed is no writer or manager"; the owner is
+  // always a member. Absence from the Guestbook is no departure.
+  const isMember = (member: string) =>
+    member === folded.ownerHex || !awayNow(departures(member));
+  const manages = (member: string) =>
+    !folded.banned.has(member) &&
+    isAuthorized(
+      folded.roster,
+      member,
+      folded.ownerHex,
+      Permissions.MANAGE_CHANNELS,
+    );
   const holds = (author: string, bit: bigint) => {
     if (author === folded.ownerHex) return true;
     const p = channelPermissionsOf(folded, channelIdHex, author);
@@ -548,25 +579,29 @@ function writerJudge(
     rootEpoch: context?.rootEpoch ?? 0,
     ...(context?.rootCutoverMs ? { rootCutoverMs: context.rootCutoverMs } : {}),
     ledger,
-    manages: (member: string) =>
-      !folded.banned.has(member) &&
-      isAuthorized(
-        folded.roster,
-        member,
-        folded.ownerHex,
-        Permissions.MANAGE_CHANNELS,
-      ),
+    manages,
     canSend: (member: string, kind: number) =>
       holds(member, Permissions[postBitFor(kind)]),
-    isMember: () => true,
+    isMember,
+    departures,
   };
-  return (ev) => {
-    let verdict = verdicts.get(ev.rumorId);
-    if (verdict === undefined) {
-      verdict = judgeWrite(ev, judgment);
-      verdicts.set(ev.rumorId, verdict);
-    }
-    return verdict;
+  const self = context?.self;
+  return {
+    judgeWrite: (ev) => {
+      let verdict = verdicts.get(ev.rumorId);
+      if (verdict === undefined) {
+        verdict = judgeWrite(ev, judgment);
+        verdicts.set(ev.rumorId, verdict);
+      }
+      return verdict;
+    },
+    ...(self
+      ? {
+          self,
+          reviewsHeld:
+            self === folded.ownerHex || (isMember(self) && manages(self)),
+        }
+      : {}),
   };
 }
 
@@ -740,6 +775,8 @@ export function foldTimeline(
   let heldUntil: number | undefined;
   // Posts a Writers ledger handed back to the Roster (see `judgeWrite`).
   const rosterJudged = new Set<string>();
+  // Held messages a manager reviews (CORD-03 §1 "Held posts").
+  const held: OpenedChat[] = [];
 
   for (const ev of opened) {
     // A message dated more than a few seconds past the clock is held until
@@ -760,7 +797,21 @@ export function foldTimeline(
     // A restricted Channel's ledger decides first what stands at all (CORD-03
     // §1): a write it doesn't stand behind is held apart, never shown.
     const verdict = moderation?.judgeWrite?.(ev);
-    if (verdict === "held" || verdict === "drop") continue;
+    if (
+      (verdict === "held" || verdict === "drop") &&
+      !(moderation?.self !== undefined && ev.author === moderation.self)
+    ) {
+      // A manager sees a held message flagged; everyone else, nothing.
+      if (
+        verdict === "held" &&
+        moderation?.reviewsHeld &&
+        reviewableHeld(ev.kind)
+      ) {
+        held.push(ev);
+        byId.set(ev.rumorId, ev);
+      }
+      continue;
+    }
     if (verdict === "roster" && isTimelinePostKind(ev.kind)) {
       rosterJudged.add(ev.rumorId);
     }
@@ -875,6 +926,28 @@ export function foldTimeline(
     if (isTimelinePostKind(ev.kind)) byId.set(ev.rumorId, ev);
   }
 
+  // A Channel holds at most 500 held wraps, 50 from any one author, "those
+  // dated furthest from now going first".
+  const heldIds = new Set<string>();
+  {
+    const nowMs = nowSecs * 1000;
+    const perAuthor = new Map<string, number>();
+    held.sort(
+      (a, b) =>
+        Math.abs(a.ms - nowMs) - Math.abs(b.ms - nowMs) ||
+        (a.rumorId < b.rumorId ? -1 : 1),
+    );
+    for (const ev of held) {
+      const n = perAuthor.get(ev.author) ?? 0;
+      if (heldIds.size >= HELD_CHANNEL_CAP || n >= HELD_AUTHOR_CAP) {
+        byId.delete(ev.rumorId);
+        continue;
+      }
+      perAuthor.set(ev.author, n + 1);
+      heldIds.add(ev.rumorId);
+    }
+  }
+
   // Edits: only the original author may edit; their latest (by ms) wins.
   for (const [id, list] of edits) {
     const msg = byId.get(id);
@@ -939,6 +1012,9 @@ export function foldTimeline(
       collapsed.set(id, "permission");
     }
   }
+
+  // Held, and shown only to a manager: flagged, whatever else would apply.
+  for (const id of heldIds) if (byId.has(id)) collapsed.set(id, "held");
 
   // In-batch reaction deletes: a kind-5 targeting a reaction rumor removes that
   // reactor from the tally.

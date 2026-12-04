@@ -26,6 +26,7 @@ import {
   foldTimeline,
   openChatBatch,
   writerContextOf,
+  type WriterContext,
 } from "./chat";
 import {
   bytesToHex,
@@ -47,6 +48,7 @@ import type { Channel, Community } from "./types";
 import { buildWireSpec } from "./wire-spec";
 import { writerCertificateId } from "./writers";
 import { syncChannel } from "@/services/concord-channel-sync";
+import { writerDeparturesOf } from "@/services/concord-members";
 import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 import {
   actor,
@@ -374,5 +376,114 @@ describe("restricted Channel sync over a relay (CORD-03 §1, §3)", () => {
     expect(result.fresh.map((ev) => ev.content)).toEqual([
       "from the writer address",
     ]);
+  });
+});
+
+describe("held posts, departures and take-backs (CORD-03 §1)", () => {
+  function foldAs(
+    r: ReturnType<typeof restricted>,
+    opened: OpenedEvent[],
+    extra: Partial<WriterContext> = {},
+  ) {
+    return foldTimeline(
+      opened.map((ev) => ({ ...ev, channelIdHex: r.channel.idHex, epoch: 0n })),
+      chatModerationOf(
+        r.folded,
+        r.c.cid,
+        r.channel.idHex,
+        undefined,
+        undefined,
+        { ...writerContextOf(r.community), ...extra },
+      ),
+    );
+  }
+
+  async function heldPost(r: Restricted, who: Actor, ms: number) {
+    const [ev] = await openChatBatch(
+      [await wrap(r, who, ms, { content: `held ${ms}` })],
+      r.channel,
+    );
+    return ev;
+  }
+
+  it("flags a held message for the owner, and shows nothing to anyone else", async () => {
+    const r = restricted();
+    const bob = actor();
+    const ev = await heldPost(r, bob, Date.now() - MIN);
+    const owner = foldAs(r, [ev], { self: r.c.owner.pk });
+    expect(owner.messages.map((m) => m.rumorId)).toEqual([ev.rumorId]);
+    expect(owner.collapsed.get(ev.rumorId)).toBe("held");
+    expect(foldAs(r, [ev], { self: actor().pk }).messages).toEqual([]);
+  });
+
+  it("keeps the reader's own posts", async () => {
+    const r = restricted();
+    const bob = actor();
+    const ev = await heldPost(r, bob, Date.now() - MIN);
+    const mine = foldAs(r, [ev], { self: bob.pk });
+    expect(mine.messages.map((m) => m.rumorId)).toEqual([ev.rumorId]);
+    expect(mine.collapsed.has(ev.rumorId)).toBe(false);
+  });
+
+  it("flags at most 50 held messages from one author, nearest to now first", async () => {
+    const r = restricted();
+    const bob = actor();
+    const now = Date.now();
+    const evs = [];
+    for (let i = 0; i < 52; i++)
+      evs.push(await heldPost(r, bob, now - (i + 1) * 1000));
+    const owner = foldAs(r, evs, { self: r.c.owner.pk });
+    expect(owner.messages).toHaveLength(50);
+    expect(owner.messages.map((m) => m.ms)).not.toContain(now - 52_000);
+  });
+
+  it("takes back a kicked writer's posts from the Kick, by the Guestbook's own gates", async () => {
+    const r = restricted();
+    const alice = actor();
+    const now = Date.now();
+    const certified = (ms: number, content: string) =>
+      wrap(r, alice, ms, {
+        writer: true,
+        tags: [
+          ["wepoch", "1"],
+          ["wcert", cert(r, alice.pk)],
+        ],
+        content,
+      });
+    const opened = await openChatBatch(
+      [
+        await certified(now - 10 * MIN, "before"),
+        await certified(now - MIN, "after"),
+      ],
+      r.channel,
+    );
+    // The owner kicks Alice five minutes ago; she rejoins at once.
+    const kick: OpenedEvent = {
+      rumorId: "01".repeat(32),
+      author: r.c.owner.pk,
+      kind: 3309,
+      content: "",
+      tags: [["p", alice.pk]],
+      ms: now - 5 * MIN,
+      createdAt: Math.floor((now - 5 * MIN) / 1000),
+    };
+    const join: OpenedEvent = {
+      rumorId: "02".repeat(32),
+      author: alice.pk,
+      kind: 3306,
+      content: "join",
+      tags: [],
+      ms: now - 4 * MIN,
+      createdAt: Math.floor((now - 4 * MIN) / 1000),
+    };
+    const departures = writerDeparturesOf(r.community, r.folded, [kick, join]);
+    expect(departures.get(alice.pk)?.[0].kicks).toEqual([now - 5 * MIN]);
+    expect(foldAs(r, opened).messages.map((m) => m.content)).toEqual([
+      "before",
+      "after",
+    ]);
+    expect(
+      foldAs(r, opened, { departures }).messages.map((m) => m.content),
+    ).toEqual(["before"]);
   });
 });

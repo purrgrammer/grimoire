@@ -23,7 +23,10 @@ import {
   peekPendingWraps,
   readChannelRumor,
   writeChatRumors,
+  writeFoldedControl,
 } from "./concord-rumor-store";
+import { foldScope, onWireScope } from "@/lib/concord/wire-bus";
+import type { FoldedControl } from "@/lib/concord/control";
 
 const COMMUNITY = bytesToHex(random32());
 const CHANNEL = bytesToHex(random32());
@@ -112,5 +115,38 @@ describe("writer-address rows (CORD-03 §1)", () => {
     expect(await parkPendingWraps([wrap])).toBe(true);
     const [back] = await peekPendingWraps([WRITER]);
     expect(back.sig).toBe(wrap.sig);
+  });
+});
+
+describe("take-back doorbell (CORD-03 §1)", () => {
+  const fold = (writers: FoldedControl["writers"]): FoldedControl => ({
+    roster: { roles: [], grants: [] },
+    ownerHex: "aa".repeat(32),
+    channels: new Map(),
+    banned: new Set(),
+    bannedAt: new Map(),
+    pins: new Map(),
+    inviteLinks: new Map(),
+    heads: new Map(),
+    incomplete: [],
+    rolesV2: true,
+    writers,
+  });
+
+  it("rings a ledger-keeping community's timelines when its fold is written", async () => {
+    let rings = 0;
+    const off = onWireScope(foldScope(COMMUNITY), () => rings++);
+    const settle = () => new Promise((r) => setTimeout(r, 100));
+    await writeFoldedControl(COMMUNITY, 0n, fold(new Map()));
+    await settle();
+    expect(rings).toBe(0);
+    await writeFoldedControl(
+      COMMUNITY,
+      0n,
+      fold(new Map([[CHANNEL, { windows: [], openWindows: [] }]])),
+    );
+    await settle();
+    expect(rings).toBe(1);
+    off();
   });
 });

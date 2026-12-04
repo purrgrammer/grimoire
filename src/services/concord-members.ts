@@ -14,7 +14,9 @@
  * plane, and a cold launch coalesces entries decrypted in a previous session.
  */
 
+import { emitWireScopes, guestbookScope } from "@/lib/concord/wire-bus";
 import { citationSatisfied, type FoldedControl } from "@/lib/concord/control";
+import { citationFromTags } from "@/lib/concord/edition";
 import {
   coalesceGuestbook,
   completeMemberlist,
@@ -33,6 +35,10 @@ import {
   Permissions,
 } from "@/lib/concord/roles";
 import type { OpenedEvent } from "@/lib/concord/stream";
+import {
+  foldWriterDepartures,
+  type WriterDepartureSpan,
+} from "@/lib/concord/writers";
 import type { Community } from "@/lib/concord/types";
 import { dissolvedAt } from "@/services/concord-dissolution";
 import { observedAuthors, queryPlane } from "@/services/concord-rumor-store";
@@ -101,6 +107,42 @@ function coalesceOptions(
     }),
     banned: folded.banned,
   };
+}
+
+/**
+ * Each member's spans away from the Community, for posting in its restricted
+ * Channels (CORD-03 §1 "Departures"), from the stored Guestbook and judged by
+ * the same Kick and snapshot gates as the roster. Empty on a Community that
+ * keeps no Writers ledger, which costs no read.
+ */
+export async function readWriterDepartures(
+  community: Community,
+  folded: FoldedControl,
+): Promise<Map<string, WriterDepartureSpan[]>> {
+  if (!folded.writers || folded.writers.size === 0) return new Map();
+  const [opened, dissolvedAtMs] = await Promise.all([
+    queryPlane(community.idHex, "guestbook"),
+    dissolvedAt(community.idHex),
+  ]);
+  return writerDeparturesOf(community, folded, opened, dissolvedAtMs);
+}
+
+/** {@link readWriterDepartures} over a Guestbook already in hand. */
+export function writerDeparturesOf(
+  community: Community,
+  folded: FoldedControl,
+  opened: readonly OpenedEvent[],
+  dissolvedAtMs?: number,
+): Map<string, WriterDepartureSpan[]> {
+  const opts = coalesceOptions(community, folded, dissolvedAtMs, opened);
+  return foldWriterDepartures(opened, {
+    owner: folded.ownerHex,
+    nowMs: opts.nowMs,
+    isBanned: (m) => folded.banned.has(m),
+    authorizesKick: (ev, target) =>
+      opts.canKick(ev.author, target, citationFromTags(ev.tags), ev.ms),
+    authorizesSnapshot: (ev) => !!opts.snapshotAuthorities?.has(ev.author),
+  });
 }
 
 /** Fold the roster from what the store already holds. No network. */
@@ -249,5 +291,9 @@ export async function syncRoster(
     return [];
   });
   if (fresh.length === 0) return undefined;
+  // A departure takes back a writer's posts (CORD-03 §1 "Take-backs").
+  if (folded.writers && folded.writers.size > 0) {
+    emitWireScopes([guestbookScope(community.idHex)]);
+  }
   return readStoredRoster(community, folded);
 }

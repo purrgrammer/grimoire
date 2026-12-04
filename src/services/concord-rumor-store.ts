@@ -43,6 +43,7 @@
  * there too.
  */
 
+import { emitWireScopes, foldScope } from "@/lib/concord/wire-bus";
 import { Dexie } from "dexie";
 import type { NostrEvent } from "nostr-tools";
 
@@ -930,6 +931,11 @@ export async function writeFoldedControl(
     await db.concordKv.put({ key: foldKey(communityId, epoch), value: fold });
   } catch {
     // Storage pressure must not become a sync problem.
+  }
+  // A timeline judged by this fold's Writers ledger re-reads (CORD-03 §1
+  // "Take-backs"); nothing else listens.
+  if (fold.writers && fold.writers.size > 0) {
+    emitWireScopes([foldScope(communityId)]);
   }
 }
 

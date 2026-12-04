@@ -42,6 +42,8 @@ import type { AddressPointer, EventPointer } from "nostr-tools/nip19";
 import {
   chatModerationOf,
   writerContextOf,
+  type WriterContext,
+  type CollapseReason,
   isTimelinePostKind,
   foldTimeline,
   type OpenedChat,
@@ -64,9 +66,15 @@ import {
 } from "@/services/concord-git-activity";
 import eventStore from "@/services/event-store";
 import type { Channel, Community } from "@/lib/concord/types";
-import { channelScope, onWireScope } from "@/lib/concord/wire-bus";
+import {
+  channelScope,
+  foldScope,
+  guestbookScope,
+  onWireScope,
+} from "@/lib/concord/wire-bus";
 import {
   readStoredRoster,
+  readWriterDepartures,
   rosterParticipants,
   syncRoster,
 } from "@/services/concord-members";
@@ -386,14 +394,22 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     // the ring, so the response is a local re-read — no relay in the path, and
     // `publish` stays silent if the timeline did not actually change.
     this.doorbells.get(conversation.id)?.();
-    this.doorbells.set(
-      conversation.id,
-      onWireScope(channelScope(identifier.channelId), () => {
-        void this.readMerged(identifier, options)
-          .then((next) => this.publish(conversation.id, emitter, next))
-          .catch(() => undefined);
-      }),
-    );
+    const reread = () => {
+      void this.readMerged(identifier, options)
+        .then((next) => this.publish(conversation.id, emitter, next))
+        .catch(() => undefined);
+    };
+    // A restricted Channel is judged by its Writers ledger and the Guestbook's
+    // departures, so a move in either takes back what no longer stands
+    // (CORD-03 §1 "Take-backs"). Both only ring where a ledger is kept.
+    const bells = [
+      onWireScope(channelScope(identifier.channelId), reread),
+      onWireScope(foldScope(identifier.communityId), reread),
+      onWireScope(guestbookScope(identifier.communityId), reread),
+    ];
+    this.doorbells.set(conversation.id, () => {
+      for (const off of bells) off();
+    });
 
     void (async () => {
       try {
@@ -1088,6 +1104,23 @@ export class ConcordAdapter extends ChatProtocolAdapter {
    * The Timeouts standing in this Community's Guestbook (CORD-04 §8). Only a
    * Community on Roles v2 has any, so a legacy one costs no read.
    */
+  /**
+   * What a restricted Channel's Writers ledger judges by (CORD-03 §1) beyond
+   * the fold: the root cutovers, each member's spans away, and the reader.
+   */
+  private async writerContext(
+    community: Community,
+    folded: FoldedControl,
+  ): Promise<WriterContext> {
+    return {
+      ...writerContextOf(community),
+      departures: await readWriterDepartures(community, folded),
+      ...(accountManager.active$.value?.pubkey
+        ? { self: accountManager.active$.value.pubkey }
+        : {}),
+    };
+  }
+
   private async timeouts(
     community: Community,
     folded: FoldedControl,
@@ -1438,7 +1471,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         identifier.channelId,
         await this.timeouts(community, folded),
         undefined,
-        writerContextOf(community),
+        await this.writerContext(community, folded),
       ),
     );
 
@@ -1471,10 +1504,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
           reactions: reactionEventsFor(ev.rumorId, timeline.reactions),
           ...(timeline.collapsed.has(ev.rumorId)
             ? {
-                collapsed:
-                  timeline.collapsed.get(ev.rumorId) === "timeout"
-                    ? ("timed-out" as const)
-                    : ("no-permission" as const),
+                collapsed: collapsedAs(timeline.collapsed.get(ev.rumorId)),
               }
             : {}),
         },
@@ -1802,4 +1832,15 @@ function toEvent(ev: {
     created_at: ev.createdAt,
     sig: "",
   };
+}
+
+/** The timeline's collapse reason, as the chat UI names it. */
+function collapsedAs(
+  reason: CollapseReason | undefined,
+): "timed-out" | "no-permission" | "unauthorized" {
+  return reason === "timeout"
+    ? "timed-out"
+    : reason === "held"
+      ? "unauthorized"
+      : "no-permission";
 }

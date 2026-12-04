@@ -8,8 +8,12 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { describe, expect, it } from "vitest";
 
+import type { OpenedEvent } from "./stream";
 import {
+  foldWriterDepartures,
   judgeWrite,
+  type DepartureAuthority,
+  type WriterDepartureSpan,
   readWriterCertificate,
   verifyWriterCertificate,
   writerCertificateDigest,
@@ -375,5 +379,128 @@ describe("judgeWrite (CORD-03 §1 What stands)", () => {
         judgment({ ledger: ledger({ openWindows: [] }) }),
       ),
     ).toBe("held");
+  });
+});
+
+// ── Departures (B2) ──────────────────────────────────────────────────────────
+
+describe("foldWriterDepartures (CORD-03 §1 Departures)", () => {
+  const KICKER = "ee".repeat(32);
+  let id = 0;
+  const gb = (
+    author: string,
+    kind: number,
+    ms: number,
+    content = "",
+    tags: string[][] = [],
+  ): OpenedEvent => ({
+    rumorId: (++id).toString(16).padStart(64, "0"),
+    author,
+    kind,
+    content,
+    tags,
+    ms,
+    createdAt: Math.floor(ms / 1000),
+  });
+  const authority = (over: Partial<DepartureAuthority> = {}) => ({
+    owner: OWNER,
+    nowMs: T0 + 60 * MIN,
+    isBanned: () => false,
+    authorizesKick: (ev: OpenedEvent) => ev.author === KICKER,
+    authorizesSnapshot: (ev: OpenedEvent) => ev.author === OWNER,
+    ...over,
+  });
+
+  it("opens a span at a Leave and closes it at the next Join", () => {
+    const spans = foldWriterDepartures(
+      [
+        gb(WRITER, 3306, T0 + MIN, "leave"),
+        gb(WRITER, 3306, T0 + 5 * MIN, "join"),
+        gb(WRITER, 3306, T0 + 9 * MIN, "leave"),
+      ],
+      authority(),
+    );
+    expect(spans.get(WRITER)).toEqual([
+      { from: T0 + MIN, to: T0 + 5 * MIN },
+      { from: T0 + 9 * MIN },
+    ]);
+  });
+
+  it("records only authorized Kicks, and a snapshot listing them closes the span", () => {
+    const spans = foldWriterDepartures(
+      [
+        gb(READER, 3309, T0 + MIN, "", [["p", WRITER]]), // not authorized
+        gb(KICKER, 3309, T0 + 2 * MIN, "", [["p", WRITER]]),
+        gb(OWNER, 3312, T0 + 3 * MIN, JSON.stringify([WRITER])),
+        gb(READER, 3312, T0 + 4 * MIN, JSON.stringify([READER])), // no authority
+      ],
+      authority(),
+    );
+    expect(spans.get(WRITER)).toEqual([
+      { from: T0 + 2 * MIN, to: T0 + 3 * MIN, kicks: [T0 + 2 * MIN] },
+    ]);
+    expect(spans.has(READER)).toBe(false);
+  });
+
+  it("never departs the owner, and ignores malformed and far-future entries", () => {
+    const spans = foldWriterDepartures(
+      [
+        gb(OWNER, 3306, T0, "leave"),
+        gb(KICKER, 3309, T0, "", [["p", OWNER]]),
+        gb(KICKER, 3309, T0, "", [
+          ["p", WRITER],
+          ["p", READER],
+        ]),
+        gb(OWNER, 3312, T0, "{not json"),
+        gb(WRITER, 3306, T0 + 3 * 60 * MIN, "leave"),
+        gb(READER, 3306, T0, "bye"),
+      ],
+      authority(),
+    );
+    expect(spans.size).toBe(0);
+  });
+
+  it("drops a banned author's own entries", () => {
+    const spans = foldWriterDepartures(
+      [gb(WRITER, 3306, T0, "leave")],
+      authority({ isBanned: (m) => m === WRITER }),
+    );
+    expect(spans.size).toBe(0);
+  });
+});
+
+describe("judgeWrite with departures", () => {
+  const atw = (ms: number) => post(WRITER, ms, atWriter(WRITER));
+  const withSpans = (spans: WriterDepartureSpan[]) =>
+    judgment({ departures: (m) => (m === WRITER ? spans : []) });
+
+  it("holds a writer's post while they're away, and stands it once back", () => {
+    const j = withSpans([{ from: T0 + 10 * MIN, to: T0 + 20 * MIN }]);
+    expect(judgeWrite(atw(T0 + 5 * MIN), j)).toBe("stands");
+    expect(judgeWrite(atw(T0 + 15 * MIN), j)).toBe("held");
+    expect(judgeWrite(atw(T0 + 25 * MIN), j)).toBe("stands");
+  });
+
+  it("voids the epoch for good from a Kick inside it, whatever Join follows", () => {
+    const j = withSpans([
+      { from: T0 + 10 * MIN, to: T0 + 12 * MIN, kicks: [T0 + 10 * MIN] },
+    ]);
+    expect(judgeWrite(atw(T0 + 5 * MIN), j)).toBe("stands");
+    expect(judgeWrite(atw(T0 + 30 * MIN), j)).toBe("held");
+  });
+
+  it("never counts a departure from before the window", () => {
+    const j = withSpans([
+      { from: T0 - 30 * MIN, to: T0 - 20 * MIN, kicks: [T0 - 30 * MIN] },
+    ]);
+    expect(judgeWrite(atw(T0 + 5 * MIN), j)).toBe("stands");
+  });
+
+  it("is no manager while away", () => {
+    const j = judgment({
+      departures: (m) => (m === MANAGER ? [{ from: T0 }] : []),
+      isMember: (m) => m !== MANAGER,
+    });
+    expect(judgeWrite(post(MANAGER, T0 + 30 * MIN), j)).toBe("held");
   });
 });

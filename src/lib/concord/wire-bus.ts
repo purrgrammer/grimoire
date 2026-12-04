@@ -28,6 +28,17 @@ export const channelScope = (channelIdHex: string): WireScope =>
 export const controlScope = (communityIdHex: string): WireScope =>
   `c2ctl:${communityIdHex}`;
 
+/**
+ * A community's fold was written: a timeline judged by it (a restricted
+ * Channel's Writers ledger, CORD-03 §1) re-reads.
+ */
+export const foldScope = (communityIdHex: string): WireScope =>
+  `c2fold:${communityIdHex}`;
+
+/** A community's Guestbook took fresh entries (departures, CORD-03 §1). */
+export const guestbookScope = (communityIdHex: string): WireScope =>
+  `c2gb:${communityIdHex}`;
+
 /** A wrap for this stream address was parked, unopened. */
 export const parkScope = (streamPk: string): WireScope => `c2park:${streamPk}`;
 
