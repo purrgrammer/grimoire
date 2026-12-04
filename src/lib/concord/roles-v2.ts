@@ -1,0 +1,389 @@
+/**
+ * Roles v2 (CORD-04 §1–§3), folded by `@applesauce/concord`.
+ *
+ * Grimoire's own fold (`control.ts`) reads the legacy Roster only: `vsk 1`
+ * Roles ranked by a numeric `position`. A Community whose owner publishes
+ * `@everyone` (`vsk 13`) moves to rank-key Roles, marked editions (`eh`/`eb`)
+ * and a different authority graph, and the spec calls that move a flag day: a
+ * client still folding `vsk 1` drops every action taken under authority it
+ * can't see, a Refounding included, and freezes at the next rotation.
+ *
+ * The library implements that fold (`foldControl`, pinned to spec `7e4eb23`),
+ * so this module ADOPTS it rather than re-porting it, and keeps everything
+ * around it grimoire's: storage, sync, relay pools, auth, and the
+ * `FoldedControl` shape every reader consumes. It does three things:
+ *
+ *   1. decide whether to fold this Community the Roles v2 way at all;
+ *   2. hand the library the editions grimoire already opened and verified;
+ *   3. map the library's `CommunityState` back onto `FoldedControl`.
+ *
+ * Step 3 is the only place a v2 Roster meets grimoire's rank model. Rank keys
+ * are strings compared bytewise, grimoire ranks are numeric positions; the
+ * mapping assigns each distinct rank key its dense position in sorted order
+ * (`"M"` → 1, `"V"` → 2, …), which preserves exactly the two things authority
+ * reads off a rank: strict order and equality (peers share a key, so they share
+ * a position and neither acts on the other).
+ *
+ * Only standing authority crosses: a Role or Grant whose support the library
+ * left suspended (a cited Grant not yet synced, a gap) maps to nothing, as the
+ * library's own `refoundAuthority` reads it. That fails closed — a member
+ * whose authority this client cannot verify yet is shown and judged roleless
+ * until it can.
+ */
+
+import type * as ConcordHelpers from "@applesauce/concord/helpers";
+import type {
+  CommunityState,
+  ControlVerification,
+  DecodedEvent,
+  JoinMaterial,
+} from "@applesauce/concord";
+
+import {
+  bytesToHex,
+  everyoneLocator,
+  grantLocator,
+  hex32,
+  hexToBytes,
+  pinsLocator,
+} from "@/lib/concord/derive";
+import type { ParsedEdition } from "@/lib/concord/edition";
+import {
+  VSK_CHANNEL,
+  VSK_GRANT,
+  VSK_INVITE_REGISTRY,
+  VSK_PINS,
+} from "@/lib/concord/kinds";
+import type { CommunityRoles, MemberGrant, Role } from "@/lib/concord/roles";
+import type { ChannelMetadata, CommunityMetadata } from "@/lib/concord/types";
+import type {
+  EntityHead,
+  FoldedChannel,
+  FoldedControl,
+} from "@/lib/concord/control";
+
+/** `vsk 13`: a rank-key Role, or `@everyone` at its own coordinate. */
+export const VSK_ROLE_V2 = "13";
+
+/** The seal form every Control edition rides in (CORD-02 §5). */
+const KIND_SEAL_PLAINTEXT = 20014;
+
+/**
+ * Whether the served set could move this Community onto Roles v2: some `vsk 13`
+ * edition sits at the `@everyone` coordinate.
+ *
+ * A cheap pre-filter, not the verdict. Anyone holding the control key can
+ * publish there; only the library's owner-rooted fold decides whether
+ * `@everyone` actually STANDS, and a forged one leaves the Community on the
+ * legacy Roster. What this saves is running a second fold over every legacy
+ * Community — the overwhelmingly common case — for nothing.
+ */
+export function mayBeRolesV2(
+  editions: ParsedEdition[],
+  communityId: Uint8Array,
+): boolean {
+  let everyone: string | undefined;
+  for (const e of editions) {
+    if (e.vsk !== VSK_ROLE_V2) continue;
+    everyone ??= bytesToHex(everyoneLocator(communityId));
+    if (bytesToHex(e.entityId) === everyone) return true;
+  }
+  return false;
+}
+
+/**
+ * The library's fold, once loaded.
+ *
+ * Loaded on demand because the Control fold is in the eager graph (the shell's
+ * user menu and command parser reach `concord-state.ts`), and the library is
+ * ~76 kB that only a Community on Roles v2 needs — keeping it out of the
+ * entry chunk is what `main.eager-imports.test.ts` pins.
+ */
+let engine: Pick<typeof ConcordHelpers, "foldControl"> | undefined;
+
+/** Load the library's fold. Idempotent; cheap once loaded. */
+export async function loadRolesV2(): Promise<void> {
+  // eslint-disable-next-line grimoire/no-inline-dynamic-import -- keeps @applesauce/concord out of the entry chunk; only a Community on Roles v2 needs it
+  engine ??= await import("@applesauce/concord/helpers");
+}
+
+/**
+ * Whether folding this set needs the library loaded first: it may switch the
+ * Community, or this session already settled on the switch.
+ */
+export function needsRolesV2(
+  editions: ParsedEdition[],
+  communityId: Uint8Array,
+): boolean {
+  return (
+    continuity.get(bytesToHex(communityId))?.activation !== undefined ||
+    mayBeRolesV2(editions, communityId)
+  );
+}
+
+/** A grimoire-opened edition, as the library's fold reads one. */
+function toDecoded(p: ParsedEdition): DecodedEvent {
+  const o = p.opened;
+  // `ms` is grimoire's full ordering time (created_at·1000 + ms tag); the
+  // library's `ms` is the same CORD-02 §4 ordering time.
+  return {
+    rumor: {
+      id: o.rumorId,
+      pubkey: o.author,
+      created_at: o.createdAt,
+      kind: o.kind,
+      tags: o.tags,
+      content: o.content,
+    },
+    author: o.author,
+    // A stored rumor has lost its envelope; the rumor id is unique per rumor,
+    // which is all the library uses this for (relay-copy dedupe).
+    wrapId: o.wrapId ?? o.rumorId,
+    ...(o.streamPk ? { wrapAuthor: o.streamPk } : {}),
+    // Ingest refuses a Control rumor in any other seal (`writeOpened`), and
+    // `parseEdition` refuses one whose seal form is known and wrong.
+    sealKind: o.sealKind ?? KIND_SEAL_PLAINTEXT,
+    ms: o.ms,
+    ...(o.seal ? { seal: o.seal } : {}),
+  };
+}
+
+/**
+ * The identity the fold needs. The library reads `community_id` and `owner`
+ * for authority, and `root_epoch` only for the genesis-anchor shape; channel
+ * keys open sealed private-channel metadata (CORD-03 §2), which this slice
+ * does not hand over, so a sealed v2 channel definition reads as unopened.
+ */
+function materialOf(communityId: Uint8Array, ownerHex: string): JoinMaterial {
+  return {
+    community_id: bytesToHex(communityId),
+    owner: ownerHex,
+    owner_salt: "",
+    community_root: "",
+    root_epoch: 0,
+    channels: [],
+    relays: [],
+    name: "",
+  };
+}
+
+const MAX_U64 = (1n << 64n) - 1n;
+
+/** CORD-04 §3: a decimal string of ASCII digits, at most 2^64−1. */
+function permissionBits(value: unknown): bigint {
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value)) return 0n;
+  const bits = BigInt(value);
+  return bits <= MAX_U64 ? bits : 0n;
+}
+
+/**
+ * The standing v2 Roster, in grimoire's rank model. See the module docstring
+ * for why rank keys become dense positions and why suspended support maps to
+ * nothing.
+ */
+function rosterOf(
+  state: CommunityState,
+  communityId: Uint8Array,
+): CommunityRoles {
+  const v = state.controlVerification;
+  const standing = (eid: string, vsk: number) =>
+    !!v && !v.suspended.has(eid) && v.heads.get(eid)?.vsk === vsk;
+
+  const live = state.roles.filter(
+    (r): r is typeof r & { rank: string } =>
+      typeof r.rank === "string" &&
+      !r.deleted &&
+      standing(r.role_id, Number(VSK_ROLE_V2)),
+  );
+  const ranks = [...new Set(live.map((r) => r.rank))].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  const positionOf = new Map(ranks.map((rank, i) => [rank, i + 1]));
+  const roles: Role[] = live.map((r) => ({
+    roleId: r.role_id.toLowerCase(),
+    name: typeof r.name === "string" ? r.name : "",
+    position: positionOf.get(r.rank)!,
+    permissions: permissionBits(r.permissions),
+    scope: { kind: "server" },
+    color: typeof r.color === "number" ? r.color : 0,
+    ...(r.display === true ? { display: true } : {}),
+  }));
+  const known = new Set(roles.map((r) => r.roleId));
+
+  const grants: MemberGrant[] = [];
+  for (const [member, roleIds] of state.grants) {
+    // A banned member's Grant is settled as absent outright (CORD-04 §1).
+    if (state.banlist.has(member)) continue;
+    let eid: string;
+    try {
+      eid = bytesToHex(grantLocator(communityId, hex32(member)));
+    } catch {
+      continue;
+    }
+    if (!standing(eid, Number(VSK_GRANT))) continue;
+    const ids = roleIds
+      .map((id) => id.toLowerCase())
+      .filter((id) => known.has(id));
+    if (ids.length > 0) grants.push({ member, roleIds: ids });
+  }
+
+  const everyoneStands =
+    !!state.everyone &&
+    !!v?.activation &&
+    !v.suspended.has(v.activation.witness.eid);
+  return {
+    roles,
+    grants,
+    ...(everyoneStands
+      ? { everyone: permissionBits(state.everyone!.permissions) }
+      : {}),
+  };
+}
+
+function parseJson(content: string): unknown {
+  try {
+    return JSON.parse(content);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The library's state, as the `FoldedControl` grimoire's readers consume. */
+function toFoldedControl(
+  state: CommunityState,
+  communityId: Uint8Array,
+  ownerHex: string,
+): FoldedControl {
+  const v = state.controlVerification;
+  const heads = new Map<string, EntityHead>();
+  for (const [eid, head] of v?.heads ?? []) {
+    heads.set(eid.toLowerCase(), {
+      version: BigInt(head.version),
+      hash: hexToBytes(head.hash),
+    });
+  }
+
+  const channels = new Map<string, FoldedChannel>();
+  for (const c of state.channels) {
+    const { channel_id, ...metadata } = c;
+    channels.set(channel_id.toLowerCase(), {
+      channelIdHex: channel_id.toLowerCase(),
+      name: c.name,
+      isPrivate: c.private === true,
+      deleted: false,
+      metadata: metadata as ChannelMetadata,
+    });
+  }
+  // `state.channels` omits deleted Channels; grimoire's readers expect them
+  // flagged (deletion is terminal, CORD-03 §2), so recover them from the heads.
+  for (const [eid, head] of v?.heads ?? []) {
+    if (head.vsk !== Number(VSK_CHANNEL)) continue;
+    const id = eid.toLowerCase();
+    if (channels.has(id)) continue;
+    const body = parseJson(head.edition.rumor.content) as
+      Partial<ChannelMetadata> | undefined;
+    if (!body || body.deleted !== true) continue;
+    channels.set(id, {
+      channelIdHex: id,
+      name: typeof body.name === "string" ? body.name : "",
+      isPrivate: body.private === true,
+      deleted: true,
+      metadata: { ...body, name: body.name ?? "", private: !!body.private },
+    });
+  }
+
+  const pins = new Map<string, string>();
+  for (const id of channels.keys()) {
+    const head = v?.heads.get(
+      bytesToHex(pinsLocator(communityId, hexToBytes(id))),
+    );
+    if (head && head.vsk === Number(VSK_PINS)) {
+      pins.set(id, head.edition.rumor.content);
+    }
+  }
+
+  const inviteLinks = new Map<string, string[]>();
+  for (const head of v?.heads.values() ?? []) {
+    if (head.vsk !== Number(VSK_INVITE_REGISTRY)) continue;
+    const body = parseJson(head.edition.rumor.content);
+    if (!Array.isArray(body)) continue;
+    const links = body
+      .filter((s): s is string => typeof s === "string")
+      .map((s) => s.toLowerCase())
+      .filter((s) => state.inviteLinks.has(s));
+    if (links.length > 0) inviteLinks.set(head.edition.author, links);
+  }
+
+  return {
+    roster: rosterOf(state, communityId),
+    ownerHex,
+    ...(state.metadata
+      ? { metadata: state.metadata as unknown as CommunityMetadata }
+      : {}),
+    channels,
+    // The owner is unbannable (CORD-04 §2); see `foldControlState`.
+    banned: new Set([...state.banlist].filter((pk) => pk !== ownerHex)),
+    bannedAt: new Map(state.bannedAt ?? []),
+    pins,
+    inviteLinks,
+    heads,
+    // Entities whose support the fold could not settle from what was served —
+    // the re-read signal `incomplete` carries for the legacy fold.
+    incomplete: [...(v?.suspended ?? [])],
+    rolesV2: true,
+  };
+}
+
+/**
+ * Per-community continuity (CORD-04 §1–§2): the verification a tracking reader
+ * settled on last, so a relay that withholds `@everyone` or the middle of a
+ * chain can't walk this client back to the legacy Roster or a lower head.
+ * Session-only, like grimoire's own head floors (`concord-state.ts`).
+ */
+const continuity = new Map<string, ControlVerification>();
+
+/** Test seam. */
+export function _resetRolesV2ForTests(): void {
+  continuity.clear();
+}
+
+/**
+ * Fold a Community the Roles v2 way, or say it isn't on Roles v2.
+ *
+ * `tracking` is a reader that keeps state between folds (grimoire's synced
+ * community view). A one-shot reader — the join-time Banlist check — folds
+ * fresh, as a joiner holding no floor must (CORD-04 §1).
+ *
+ * Returns undefined when `@everyone` does not stand, so the caller folds the
+ * legacy Roster; once a tracking reader has settled on `@everyone` it stays
+ * moved (CORD-04 §2), and the library keeps it there.
+ */
+export function foldRolesV2(
+  editions: ParsedEdition[],
+  communityId: Uint8Array,
+  ownerHex: string,
+  tracking: boolean,
+): FoldedControl | undefined {
+  const cidHex = bytesToHex(communityId);
+  const previous = tracking ? continuity.get(cidHex) : undefined;
+  if (!previous?.activation && !mayBeRolesV2(editions, communityId)) {
+    return undefined;
+  }
+  if (!engine) {
+    // A caller skipped `prepareControlFold`. Folding the legacy Roster instead
+    // would be the flag-day failure this module exists to fix, silently.
+    throw new Error("Roles v2 fold requested before the library was loaded");
+  }
+  const state = engine.foldControl(
+    editions.map(toDecoded),
+    materialOf(communityId, ownerHex),
+    previous,
+  );
+  if (!state.everyone && !state.controlVerification?.activation) {
+    return undefined;
+  }
+  if (tracking && state.controlVerification) {
+    continuity.set(cidHex, state.controlVerification);
+  }
+  return toFoldedControl(state, communityId, ownerHex);
+}

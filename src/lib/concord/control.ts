@@ -76,6 +76,7 @@ import {
   type ChannelMetadata,
   type CommunityMetadata,
 } from "@/lib/concord/types";
+import { foldRolesV2, loadRolesV2, needsRolesV2 } from "@/lib/concord/roles-v2";
 import { bootstrapHead, fold, type Edition } from "@/lib/concord/version";
 
 // ── Parsing ──────────────────────────────────────────────────────────────────
@@ -178,6 +179,11 @@ export interface FoldedControl {
    * next sweep must re-read the whole plane (`markControlPlaneStale`).
    */
   incomplete: string[];
+  /**
+   * The Community is on Roles v2 (CORD-04 §2) and this fold came from
+   * `@applesauce/concord` (`roles-v2.ts`). Absent on the legacy Roster.
+   */
+  rolesV2?: true;
 }
 
 // ── Head selection ───────────────────────────────────────────────────────────
@@ -637,6 +643,18 @@ function authorizeDelegation(
 
 // ── The fold ─────────────────────────────────────────────────────────────────
 
+/**
+ * Make `foldControlState` ready for this edition set: loads the Roles v2 fold
+ * (`@applesauce/concord`) when the set may have switched the Community.
+ * Every caller awaits this first; the fold itself stays synchronous.
+ */
+export async function prepareControlFold(
+  editions: ParsedEdition[],
+  communityId: Uint8Array,
+): Promise<void> {
+  if (needsRolesV2(editions, communityId)) await loadRolesV2();
+}
+
 /** Fold-once memo, keyed on the community + the exact edition set. */
 const foldMemo = new Map<string, FoldedControl>();
 
@@ -658,6 +676,7 @@ export function foldControlState(
   ownerHex: string,
   priorHeads?: Map<string, EntityHead>,
   snapshotIds?: Set<string>,
+  tracking = false,
 ): FoldedControl {
   const cidHex = bytesToHex(communityId);
   const floorSig = priorHeads
@@ -675,6 +694,18 @@ export function foldControlState(
     .join(",")}`;
   const hit = foldMemo.get(memoKey);
   if (hit) return hit;
+
+  // A Community on Roles v2 (CORD-04 §2) folds by `@applesauce/concord`, whole:
+  // the move changes who is authorized for every entity, not just the Roles,
+  // so a mixed fold would have no single answer. The legacy Roster below stays
+  // grimoire's own for every Community that never published `@everyone`.
+  const v2 = foldRolesV2(editions, communityId, ownerHex, tracking);
+  if (v2) {
+    for (const k of foldMemo.keys())
+      if (k.startsWith(`${cidHex}:`)) foldMemo.delete(k);
+    foldMemo.set(memoKey, v2);
+    return v2;
+  }
 
   const first = foldOnce(
     editions,

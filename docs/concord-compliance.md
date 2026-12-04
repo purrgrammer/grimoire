@@ -29,15 +29,17 @@ where the gaps are.
 
 ## Summary
 
-578 rules. Counted from the tables below.
+578 rules. Counted from the tables below. The tables are the audit at
+`bb70958` with one re-score: the CORD-04 §1–§3 rows the Roles v2 adoption
+(below) changed. Rows fixed by #465–#471 still read as audited.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 267 |
-| partial | 79 |
-| missing | 131 |
-| divergent | 42 |
-| n/a | 59 |
+| implemented | 280 |
+| partial | 85 |
+| missing | 116 |
+| divergent | 37 |
+| n/a | 60 |
 
 Per section:
 
@@ -46,7 +48,7 @@ Per section:
 | 01 Private Streams | 41 | 28 | 4 | 4 | 2 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
 | 02 Communities | 121 | 76 | 18 | 11 | 6 | 10 | joiner snapshot rule; Community List writer MUSTs (`rev`, `seed` omission, dead entries); 3314/3315 |
 | 03 Channels | 66 | 10 | 13 | 32 | 7 | 4 | restricted and Locked Channels (writer ledger, certificates, sealed history); sealed private metadata; `wepoch`; Categories; access plane |
-| 04 §1–5 Roles, Banlist, citations | 96 | 42 | 17 | 21 | 9 | 7 | Roles v2 (vsk 13, `@everyone`, rank keys, marked editions); per-entry Banlist rank; Role-bits ⊆ signer |
+| 04 §1–5 Roles, Banlist, citations | 96 | 55 | 23 | 6 | 4 | 8 | legacy-Roster halves of rules Roles v2 now enforces (Role-bits ⊆ signer, uncited editions, fork siblings); per-entry Banlist rank |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 16 | 10 | 35 | 4 | 13 | channel permissions (ACL, sync, collapse, reactions), Timeouts, Tenure, Nicknames, role mentions |
 | 05 Invites | 45 | 24 | 7 | 5 | 3 | 6 | root authentication at accept; held-base match; banned/dissolved refusal |
 | 06 Rekeys | 57 | 27 | 6 | 8 | 7 | 9 | owner-omitted rotation; zero-blob/undecryptable blob as removal; `sever`; `newepoch` binding; wide blobs |
@@ -166,6 +168,78 @@ document is it), and its factories as **interop fixtures** (`node` can import
 grimoire's fold then has to read; that is the reference-implementation test
 the spec repo itself does not ship).
 
+## Adoption plan
+
+Step 1 of the recommendation above landed in #472 (applesauce v7, one copy of
+`applesauce-core`). This section is step 2: which layers of
+`@applesauce/concord` grimoire takes, and why. Grimoire's relay, storage and
+auth layer stays its own throughout (singleton and exception pools via
+`createResumablePool()`, `relay-resume`, `relayAuthManager`, Dexie).
+
+### The dependency
+
+| | |
+| --- | --- |
+| Install | `"@applesauce/concord": "npm:@jsr/applesauce__concord@0.3.0"`, exact pin (every 0.x minor so far broke API). `.npmrc` already maps `@jsr` to `npm.jsr.io`, so `npm ci` (CI, Vercel, the Android build) resolves it from the lockfile |
+| License | MIT (hzrd149) |
+| Dependencies | all eleven satisfied by grimoire's v7 set; `npm install` adds four packages (`applesauce-extra` 7.4.1 and nested `@noble/*` 2.x copies). One `applesauce-core` (7.1.3), no second React |
+| Spec target | submodule `refs/concord` pinned at `7e4eb23`, the spec head this ledger audits |
+| Bundle | only `/helpers` is imported, lazily (`roles-v2.ts`): 163.5 kB (51.1 kB gzip) plus a 4.9 kB chacha chunk, fetched the first time a Community's Control Plane carries a `vsk 13` edition at `@everyone`. The preload set in `index.html` is unchanged; the adapter adds 1.3 kB gzip to the eager shared chunk. `main.eager-imports.test.ts` keeps the library out of the entry graph |
+
+The library's own suites for the adopted layer were run with Deno 2.9.8
+against its source at `c2eb843` (0.3.0 plus CLI-only commits):
+`helpers/__tests__/control`, `permissions`, `channel-permissions`,
+`e2e/authority/` and `conformance/`: 30 test files, 107 steps, all pass.
+
+### Per layer
+
+| Layer | Decision | Why |
+| --- | --- | --- |
+| `/helpers` `foldControl`, the Control fold | **Adopt for Communities on Roles v2**, wrapped by `src/lib/concord/roles-v2.ts`; **keep grimoire's** for the legacy Roster | Roles v2's authority graph (rank keys, `@everyone`, marked editions, fork siblings, the legacy list, Tenure, ACL, Writers) is the program this ledger's missing rows add up to, and the library implements it to `7e4eb23`. A v2 Community is folded by the library *whole*: activation changes who is authorized for every entity, so a mixed fold has no single answer. Legacy Communities keep grimoire's fold: it was hardened against this ledger (#465–#471), and the differential run below found the library's legacy mode diverging from the spec in four places. No spec reason to change behaviour for existing users |
+| `/helpers` permission math (`resolveStanding`, `canActOn`, `refoundAuthority`) | **Reached through the mapping, not called** | `roles-v2.ts` maps the library's standing Roster onto grimoire's `CommunityRoles`: rank keys become dense positions, which preserve strict order and equality; suspended support maps to nothing, as `refoundAuthority` reads it. Every existing gate (`hasPermission`, `canActOnMember`, `citationSatisfied`, the rekey watch) then judges a v2 Community correctly without a second code path |
+| `/helpers` channel permissions, Guestbook fold (`foldMembers`: Timeouts 3314, Nicknames 3315) | **Next slice** (CORD-04 §8–§10) | Needs the library's `CommunityState` kept beside `FoldedControl`, and the Guestbook ingest to stop refusing 3314/3315 |
+| `/helpers` sealed private-channel metadata, Writers ledger | **Later slice** (CORD-03 §1–§2) | The library opens sealed metadata with held channel keys; `roles-v2.ts` hands it none yet, so a sealed v2 channel definition reads as unopened |
+| `/helpers` chat, rekey, invite and Community List codecs; derivations | **Keep grimoire's** | Each was aligned with the spec by #465–#471 and is wired into grimoire's storage; all of A.6's derivable vectors pass in `derive-spec-vectors.test.ts` (now `everyone` too). Revisit per codec when a gap needs the library's version |
+| `/operations`, `/factories` | **Not adopted** | Grimoire writes no Control editions. Tests mint fixtures by hand from the spec (`src/test/concord-roles-v2.ts`) so the library is checked against the spec, not against its own writer. Adopt the factories when grimoire grows admin UI (Timeouts, Nicknames) |
+| `/casts` | **Not adopted** | `EventCast` accessors over list documents grimoire already reads |
+| `/client` (`ConcordClient`) | **Not adopted** | Owns sync, envelope storage, auth and key material; it would duplicate grimoire's and sit outside the pool rules in CLAUDE.md |
+
+### Library vs spec
+
+`control.test.ts`, grimoire's legacy-Roster suite, was run once through the
+library's fold behind a temporary switch. Ten cases disagreed; five were
+adapter artifacts (session floors and empty Grants the mapping does not
+carry). The other four are the library's **legacy** mode departing from spec
+text that does not scope these rules to Roles v2. In v2 mode the library
+matches the spec on all four, pinned in `roles-v2.test.ts`:
+
+1. CORD-04 §4: no 500-entry cap on a legacy Banlist (v2: capped).
+2. CORD-04 §3: a legacy Role may carry bits its signer lacks (v2: refused).
+3. CORD-04 §5: an uncited legacy Role or Grant edition is dropped, where the
+   spec says it "MAY omit vac and is then judged on rank alone" (v2: seated).
+4. CORD-04 §3: legacy authority counts bits held through Roles at or below
+   the rank acted on (v2: only Roles strictly above).
+
+Noted for upstream. None reaches grimoire, which keeps its own legacy fold.
+No divergence was found on the Roles v2 path.
+
+### Slices
+
+1. **Dependency, this plan, the Roles v2 fold** (CORD-04 §1–§3). A Community
+   that activated Roles v2 is enforced by its vsk 13 Roster: its admins'
+   editions, kicks, moderation and Refoundings are honoured, and it no longer
+   freezes at the next rotation. The legacy Roster folds as before.
+2. **On Roles v2** (CORD-04 §8–§10): channel permission resolution, the
+   reaction and SEND_MESSAGES collapse, Timeouts, Nicknames, Tenure. Readers
+   and enforcement first.
+3. **Restricted and Locked Channels, sealed private-channel metadata**
+   (CORD-03 §1–§2).
+
+Known limits of slice 1: on a v2 Community a Private Channel's member list
+shows the owner and observed key holders only (no channel-scoped Roles exist
+there; §8 overwrites arrive in slice 2). The Roles v2 continuity floor is
+session-only, like grimoire's own head floors.
+
 ## Security-relevant gaps, in priority order
 
 Each item names the rows it summarizes and the PR that closes it. "Program"
@@ -174,7 +248,8 @@ means it depends on Roles v2 and is deferred to the library adoption above.
 1. **Roles v2 is not folded** (CORD-04 §1–§3: `vsk 13`, `@everyone`, rank
    keys, `eh`/`eb` marked editions, unmarked `vsk 13–18` refusal). On a
    migrated Community grimoire enforces a stale legacy roster and freezes at
-   the next Refounding. **Program.**
+   the next Refounding. **Program.** Folded since the Roles v2 adoption
+   (Adoption plan, slice 1).
 2. **No root authentication at accept** (CORD-05 §1 genesis anchor; held
    Community's `community_root`/`control_pk`/`root_epoch` must match;
    banned or dissolved refusal; 64-byte `label`; `control_pk` shape; rumor
@@ -516,7 +591,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §1 | `vac` is "a sync floor, not the verdict"; rank resolved "against its current refuse-downgrade roster" | MUST | implemented | `src/lib/concord/control.ts:341-378,798-799` | Gates always read the current folded roster |
 | §1 | Writer emits tags "in the order shown: vsk, eid, ev, ep, vac, eh, eb, and no others" | MUST | n/a | `edition.ts:92-98` | Builder emits spec order minus eh/eb; never called in production |
 | §1 | Reader "refuses an edition carrying any of the seven twice" | MUST | partial | `edition.ts:168-178` | Checks 5 of 7; duplicate `eh`/`eb` not refused |
-| §1 | Refuse `eh "2"` with no `eb`; refuse "any other eh"; `eb` without `eh` reads unmarked | MUST | missing | — | `eh`/`eb` never read |
+| §1 | Refuse `eh "2"` with no `eb`; refuse "any other eh"; `eb` without `eh` reads unmarked | MUST | partial | `src/lib/concord/roles-v2.ts` | v2: the library's parser enforces it; the legacy fold never reads `eh`/`eb` (no legacy edition carries them) |
 | §1 | `ev` "canonical decimal (digits only, no leading zero)" | MUST | implemented | `edition.ts:43-48,186-188` | Regex `^(0|[1-9][0-9]*)$` |
 | §1 | `"0"` "parses but never anchors a chain" | MUST | partial | `src/lib/concord/version.ts:135-136`; `control.ts:268-274` | Not anchored, but with no floor the walk starts at v0 and `headCandidates` still pushes it first |
 | §1 | Ids/hashes "written in lowercase hex and read in either case" | MUST | implemented | `edition.ts:34,137-140`; `derive.ts:65-70` | — |
@@ -526,22 +601,22 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §1 | Role/Grant/Banlist edition whose content doesn't parse "is never a head and links nothing" | MUST | partial | `control.ts:744-780,226-300` | Filtered from candidates, but `headCandidates` chain-walks the unfiltered list so the next edition still links through it |
 | §1 | Metadata/Channel edition breaking its form "still links and stands as the head, and applies nothing" | MUST | divergent | `control.ts:805-833,848-865` | Malformed edition fails the gate and is skipped; an older version becomes head instead |
 | §1 | Coordinates table: Role=`role_id`, Grant/Banlist/Pins/Registry derived | MUST | implemented | `derive.ts:534-567`; `control.ts:751-754,769-779,900,954,999` | — |
-| §1 | Coordinates for @everyone, ACL, Tenure, Channel sync, Writers ledger, Category | MUST | missing | `derive.ts:29-47` | No labels, no fold |
+| §1 | Coordinates for @everyone, ACL, Tenure, Channel sync, Writers ledger, Category | MUST | partial | `src/lib/concord/roles-v2.ts` | v2: the library folds all six; grimoire consumes `@everyone` (this PR) — ACL, sync, Tenure, Writers and Category results are not consumed yet |
 | §1 | Fold "taking the highest version whose chain is intact", "refuse to downgrade" | MUST | implemented | `version.ts:113-161`; `control.ts:257-274,283-291` | — |
 | §1 | Intact walk goes "through editions the Roster refuses, which still link" | MUST | implemented | `control.ts:226-300` | Chain walk precedes gating |
 | §1 | Same-version tiebreak "authority first, then the lower rumor id, never the author-settable timestamp" | MUST | partial | `control.ts:469-483` (roles/grants); `version.ts:124`, `control.ts:294-297` (others) | Authority-first only for Roles/Grants; metadata/channel/banlist/pins use id alone |
 | §1 | "An edition whose signer isn't authorized is dropped" | MUST | implemented | `control.ts:303-314,504-520,560-577` | — |
-| §1 | Marked editions: `SHA-256(signing_bytes ‖ "concord/edition-signer" ‖ signer)`; refuse `eb` bound to another Community | MUST | missing | — | Preimage layout would reproduce `462cc81a…` but nothing computes it |
-| §1 | Refuse "an unmarked edition of a kind no older client wrote (vsk 13 to 18)" | MUST | missing | `control.ts:703-709` | vsk 13–18 ignored outright, neither refused nor folded |
+| §1 | Marked editions: `SHA-256(signing_bytes ‖ "concord/edition-signer" ‖ signer)`; refuse `eb` bound to another Community | MUST | implemented | `src/lib/concord/roles-v2.ts` | v2 fold; marked vector `462cc81a…` pinned in `roles-v2.test.ts`; a v2 citation resolves against the marked head hash |
+| §1 | Refuse "an unmarked edition of a kind no older client wrote (vsk 13 to 18)" | MUST | implemented | `src/lib/concord/roles-v2.ts` | v2 fold refuses it (`roles-v2.test.ts`); the legacy fold never folds vsk 13–18 |
 | §1 | Settled edition withheld: client "never judges past" it, "refetches" | MUST | partial | `control.ts:257-291`; `src/services/concord-state.ts:74-77,157-164,236-241` | Floor is session-only; `incomplete` re-arms a full sweep |
-| §1 | While withheld "only the owner's rival qualifies" for Role/Grant | MUST | missing | — | Gap suppresses every candidate above floor regardless of signer |
+| §1 | While withheld "only the owner's rival qualifies" for Role/Grant | MUST | partial | `src/lib/concord/roles-v2.ts` | v2: library continuity (`previous`), session-only; legacy fold unchanged |
 | §1 | Refusing to downgrade: when Roster refuses the settled edition, fall back to predecessor "only on evidence a relay can't shape", else "stays the client's head, kept rather than dropped" | MUST | divergent | `control.ts:287`; `concord-state.ts:53-62` | Refused settled head yields *nothing*; below-floor predecessors excluded; entity silently drops out |
 | §1 | Ban "takes its target's editions out of the chain, except those a Tenure lists" | MUST | partial | `control.ts:659-685` | Two-pass exclusion implemented; no Tenure exception (see §4) |
-| §1 | "A Grant to a banned member is settled as absent outright" | MUST | missing | `control.ts:669-685` | Only editions *by* banned authors are excluded; their Grant stays in `roster.grants` |
+| §1 | "A Grant to a banned member is settled as absent outright" | MUST | partial | `src/lib/concord/roles-v2.ts` | v2: mapped Roster drops a banned member's Grant; legacy unchanged |
 | §1 | Refounding: "fresh joiner" accepts highest authority-verified head; "tracking client" fails closed on dangling `prev` | MUST | implemented | `version.ts:169-191`; `control.ts:236-274`; `concord-state.ts:133-143` | Snapshot arm + floor |
-| §2 | Role (vsk 13) fields: `rank`, `permissions` string, `color`, `display`, `mentionable`, `deleted` | MUST | missing | `src/lib/concord/roles.ts:118-186` | Parser requires legacy `position`; vsk 13 never read |
-| §2 | "`deleted: true` makes an edition a deletion"; terminal, frees slot | MUST | missing | — | — |
-| §2 | @everyone entity: `permissions` required, `legacy` optional, "can't be deleted", no rank | MUST | missing | — | `effectivePermissions` is Roles-only (`roles.ts:281-286`) |
+| §2 | Role (vsk 13) fields: `rank`, `permissions` string, `color`, `display`, `mentionable`, `deleted` | MUST | implemented | `src/lib/concord/roles-v2.ts` | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
+| §2 | "`deleted: true` makes an edition a deletion"; terminal, frees slot | MUST | implemented | `src/lib/concord/roles-v2.ts` | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
+| §2 | @everyone entity: `permissions` required, `legacy` optional, "can't be deleted", no rank | MUST | implemented | `roles-v2.ts`; `src/lib/concord/roles.ts` (`everyone`) | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
 | §2 | Grant: `member` required, `role_ids` reads `[]` when absent, optional `control_wrap` string | MUST | implemented | `roles.ts:224-249` | — |
 | §2 | "A field of the wrong type … makes the content unparseable" | MUST | partial | `roles.ts:230-240` | Non-string `role_ids` entries and non-string `control_wrap` are dropped, not refused |
 | §2 | Role name ≤64 bytes: writer refuses, "a reader cuts one past the cap" | MUST | divergent | `roles.ts:167-169` | Reader refuses (returns undefined) instead of truncating |
@@ -554,33 +629,33 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §2 | Roster "owner-rooted … an entry that doesn't trace to the owner is not authority" | MUST | implemented | `control.ts:403-609` | Fixpoint from owner |
 | §2 | Legacy vsk-1 Role "requires role_id, name, position, permissions and scope"; "none may claim position 0" | MUST | partial | `roles.ts:141-186` | `position≥1` enforced; `name` and `scope` optional (default `""`/server) |
 | §2 | Legacy Admin id `sha256("vector/v2/role/admin/" ‖ community_id hex)` | MUST | n/a | — | Minting is writer-side; no reader obligation |
-| §2 | Community "on Roles v2 when its owner publishes @everyone"; "once a client settles on @everyone it stays moved" | MUST | missing | — | No activation detection |
-| §2 | After activation "clients fold Roles from vsk 13 alone, vsk 1 … stands for nothing" | MUST | divergent | `control.ts:744-756` | vsk 1 folded unconditionally; a migrated community's legacy Roles keep conferring authority here |
-| §2 | Grants "keep their coordinate while their role_ids resolve against vsk 13" | MUST | divergent | `control.ts:560-566` | Resolves against vsk-1 roster only; non-owner Grants naming vsk-13 ids fail `allKnown` and are dropped |
+| §2 | Community "on Roles v2 when its owner publishes @everyone"; "once a client settles on @everyone it stays moved" | MUST | implemented | `src/lib/concord/roles-v2.ts` | Owner-rooted activation, forged `@everyone` ignored, tracking reader stays moved (`roles-v2.test.ts`) |
+| §2 | After activation "clients fold Roles from vsk 13 alone, vsk 1 … stands for nothing" | MUST | implemented | `src/lib/concord/roles-v2.ts` | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
+| §2 | Grants "keep their coordinate while their role_ids resolve against vsk 13" | MUST | implemented | `src/lib/concord/roles-v2.ts` | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
 | §2 | Migration carries Roles as "the next version of the Role's own chain" | SHOULD | n/a | — | Writer-side; reader groups by `(vsk,eid)` so the continuation is invisible |
-| §2 | Flag day: non-implementing client "drops every action taken under authority it can't see, a Refounding included" | — | divergent | `src/services/concord-rekey-watch.ts:352-363,578-588` | Grimoire IS this client: new-style admins' rotations fail `hasPermission(BAN)` |
-| §2 | Legacy list: switching edition lists ≤256 channels; "unmarked Channel edition counts only for a listed Channel" | MUST | missing | — | — |
+| §2 | Flag day: non-implementing client "drops every action taken under authority it can't see, a Refounding included" | — | implemented | `roles-v2.ts`; `src/services/concord-rekey-watch.ts` | A v2 admin's Refounding is adopted (`concord-rekey-watch.test.ts`) |
+| §2 | Legacy list: switching edition lists ≤256 channels; "unmarked Channel edition counts only for a listed Channel" | MUST | implemented | `src/lib/concord/roles-v2.ts` | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
 | §3 | Permission bits table, "frozen" | MUST | partial | `roles.ts:19-32` | Bits 0–6,8,9,11 named; 13–29 (channel perms, nicknames) absent as constants, though BigInt union preserves them |
-| §3 | Effective permissions = "union of @everyone and their Roles' bits" | MUST | partial | `roles.ts:281-286` | Roles only |
-| §3 | @everyone switching defaults (VIEW_CHANNEL…CHANGE_NICKNAME) | MUST | missing | — | — |
+| §3 | Effective permissions = "union of @everyone and their Roles' bits" | MUST | implemented | `src/lib/concord/roles.ts` (`effectivePermissions`) | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
+| §3 | @everyone switching defaults (VIEW_CHANNEL…CHANGE_NICKNAME) | MUST | n/a | — | Writer-side: a reader honors whatever the switching edition carries |
 | §3 | "There is no all-powerful bit" | MUST | implemented | `roles.ts:39-49` | — |
 | §3 | `permissions` decimal string; reader accepts string "ASCII digits only, leading zeros allowed, at most 2^64−1" or JSON integer | MUST | partial | `roles.ts:148-157` | No 2^64−1 ceiling; a finite float/negative number is truncated into a (possibly negative) BigInt |
 | §3 | Bits "judged over all 64, reserved and retired ones included" | MUST | implemented | `roles.ts:76-78,281-286` | BigInt arithmetic |
-| §3 | `rank` is a rank key "1 to 32 bytes over 0-9A-Za-z … never ending in 0", lower is higher | MUST | missing | `roles.ts:90-91,346-352` | Numeric `position` only |
+| §3 | `rank` is a rank key "1 to 32 bytes over 0-9A-Za-z … never ending in 0", lower is higher | MUST | implemented | `src/lib/concord/roles-v2.ts` | Rank keys map to dense positions (order and equality preserved); tested |
 | §3 | Owner outranks every Role; "roleless member is effectively last"; rank = "lowest rank among their Roles" | MUST | implemented | `roles.ts:346-352,385-415` | — |
 | §3 | Peers "neither acts on the other"; display tie "by the lower role_id" | MUST | implemented | `roles.ts:112-114,385-394` | — |
 | §3 | Rank move re-signs affected Grants; "a client refuses the move when its user couldn't" | MUST | n/a | — | Writer-side |
 | §3 | Hard rule: "required bit **and** strictly outrank its target"; "no edition may claim a rank at or above its own signer" | MUST | implemented | `roles.ts:418-454`; `control.ts:504-512` | — |
 | §3 | Role edition judged "above both the rank it claims and the rank it replaces" | MUST | implemented | `control.ts:504-520` | — |
 | §3 | Grant judged "above every Role it hands out and above its member as the previous Grant left them" | MUST | implemented | `control.ts:560-577` | — |
-| §3 | "A Grant naming a Role that resolves to nothing still stands, handing out the rest" | MUST | divergent | `control.ts:563-566` | `allKnown` required for non-owner; such a Grant is dropped and predecessor stands |
-| §3 | Fork siblings "judged together, at the strictest rank claimed or replaced by any of them" | MUST | missing | `control.ts:498-520,554-577` | Siblings judged individually in authority order; first admissible wins |
+| §3 | "A Grant naming a Role that resolves to nothing still stands, handing out the rest" | MUST | partial | `src/lib/concord/roles-v2.ts` | v2: stands (`roles-v2.test.ts`); legacy fold still divergent |
+| §3 | Fork siblings "judged together, at the strictest rank claimed or replaced by any of them" | MUST | partial | `src/lib/concord/roles-v2.ts` | v2: library fold; legacy missing |
 | §3 | Each version acts on what the newest admitted version below it left, "replayed from the oldest version a reader holds" | MUST | partial | `control.ts:316-339,499-519,555-575` | Ascending `standing` replay implemented, but below-floor versions are pre-filtered (`:287`) |
-| §3 | "A Role carries only bits its signer holds"; owner exempt | MUST | missing | `control.ts:504-517` | Only MANAGE_ROLES + outrank checked; carried bits not compared to signer's |
+| §3 | "A Role carries only bits its signer holds"; owner exempt | MUST | partial | `src/lib/concord/roles-v2.ts` | v2: refused (`roles-v2.test.ts`); legacy missing |
 | §3 | Grant "never to the signer themselves or to the owner, but for the owner's own" | MUST | partial | `control.ts:453-461` (self) | Self-grant dropped; non-owner Grant naming the owner not refused (harmless: owner rank never read from Roles) |
 | §3 | Owner's Roles "for display alone"; owner "outranks every Role all the same" | MUST | implemented | `roles.ts:374-394`; `src/services/concord-members.ts:193` | Owner always admin |
 | §3 | Staff = six bits (MANAGE_ROLES, MANAGE_CHANNELS, MANAGE_METADATA, BAN, CREATE_INVITE, PIN_MESSAGES) + owner | MUST | implemented | `roles.ts:62-68,336-343` | — |
-| §3 | Staff "judged on effective permissions, @everyone included" | MUST | partial | `roles.ts:336-343` | No @everyone |
+| §3 | Staff "judged on effective permissions, @everyone included" | MUST | implemented | `src/lib/concord/roles.ts` (`isStaff`) | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
 | §3 | `control_wrap`: NIP-44 pairwise, plaintext padded base64 of `epoch_be[8]‖control_root[32]`; recipient tries served editions newest-first, checks epoch and `control_pk` | MUST | missing | `roles.ts:201-213`; `src/lib/concord/types.ts:191-202`; `control-address.ts:54-66` | Round-tripped only; `controlRoot` comes solely from the Community List, so a staffer promoted via Grant can't NIP-42 the plane here |
 | §3 | "a wrap empty or longer than 1024 characters is ignored" | MUST | implemented | `roles.ts:222,235-240` | — |
 | §4 | Banlist "honored only if its signer holds BAN" | MUST | implemented | `control.ts:902-904` | — |
@@ -599,7 +674,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §5 | Non-owner Metadata, Channel, Pin List, Banlist edition "MUST cite, and an uncited one is never the head" | MUST | implemented | `control.ts:811,854,905,976` | — |
 | §5 | Non-owner Category and Writers ledger edition MUST cite | MUST | missing | — | Entities not folded |
 | §5 | Strip Grant (no resolving Role) "MUST cite" | MUST | implemented | `control.ts:573` | Covered by the stricter rule below |
-| §5 | "Any other Role, @everyone, Grant or Tenure edition MAY omit vac and is then judged on rank alone" | MUST | divergent | `control.ts:434-435,517,573` | Every non-owner Role/Grant edition is required to cite; an uncited one is dropped |
+| §5 | "Any other Role, @everyone, Grant or Tenure edition MAY omit vac and is then judged on rank alone" | MUST | partial | `src/lib/concord/roles-v2.ts` | v2: uncited Role/Grant seated on rank (`roles-v2.test.ts`); legacy still requires a citation |
 | §5 | Overwrite and sync editions "judged without reading vac at all" | MUST | n/a | — | §8 entities, not folded |
 | §5 | Citation "first value MUST be grant_locator(community_id, signer)" | MUST | implemented | `control.ts:364-365` | — |
 | §5 | Block-until-synced: not honored "until it has synced that Grant to at least the cited version" | MUST | implemented | `control.ts:366-377` | — |

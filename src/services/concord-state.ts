@@ -23,6 +23,7 @@ import {
 import {
   foldControlState,
   openControlEditions,
+  prepareControlFold,
   type EntityHead,
   type FoldedControl,
 } from "@/lib/concord/control";
@@ -145,6 +146,7 @@ export async function foldStoredControl(
   const editions = openControlEditions(
     await queryPlane(community.idHex, "control"),
   );
+  await prepareControlFold(editions, community.id);
   const key = floorKey(community);
   const folded = foldControlState(
     editions,
@@ -152,6 +154,7 @@ export async function foldStoredControl(
     community.owner,
     floors.get(key),
     snapshotIds,
+    true,
   );
 
   // Raise the floor from this fold's accepted heads — upward only. See the

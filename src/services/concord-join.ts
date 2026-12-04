@@ -24,7 +24,11 @@ import type {
   CommunityList,
   CommunityListEntry,
 } from "@/lib/concord/community-list";
-import { foldControlState, openControlEditions } from "@/lib/concord/control";
+import {
+  foldControlState,
+  openControlEditions,
+  prepareControlFold,
+} from "@/lib/concord/control";
 import { controlPlaneViewFor } from "@/lib/concord/control-address";
 import {
   bundleMatchesHeld,
@@ -382,6 +386,7 @@ export async function authenticateRoot(
   // banned it." The plane is in hand, so the Banlist is one fold away — and a
   // link is no different from a Direct Invite here: the keys would seat a
   // member every honest client drops.
+  await prepareControlFold(editions, material.id);
   const folded = foldControlState(editions, material.id, owner);
   if (folded.banned.has(pubkey.toLowerCase())) return { outcome: "banned" };
   return { outcome: "anchored" };

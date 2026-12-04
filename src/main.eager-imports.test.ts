@@ -48,6 +48,8 @@ const MUST_STAY_LAZY = [
   "hls-video-element",
   "three",
   "@tiptap",
+  // The Concord protocol library: Concord windows only.
+  "@applesauce/concord",
 ];
 
 const EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx"];

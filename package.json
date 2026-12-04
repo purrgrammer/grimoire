@@ -31,6 +31,7 @@
     "android:verify": "scripts/android/verify-apk.sh"
   },
   "dependencies": {
+    "@applesauce/concord": "npm:@jsr/applesauce__concord@0.3.0",
     "@capacitor/android": "8.6.3",
     "@capacitor/app": "8.1.2",
     "@capacitor/core": "8.6.3",

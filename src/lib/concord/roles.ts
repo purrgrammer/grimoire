@@ -253,6 +253,13 @@ export function grantFromJSON(json: string): MemberGrant | undefined {
 export interface CommunityRoles {
   roles: Role[];
   grants: MemberGrant[];
+  /**
+   * `@everyone`'s bits (CORD-04 §2–§3), present only once the Community is on
+   * Roles v2. Every member holds them beneath any Role, so they join the union
+   * of effective permissions; they carry no rank, so they never make anyone
+   * outrank anyone. Absent on the legacy Roster, where nothing like it exists.
+   */
+  everyone?: bigint;
 }
 
 export function emptyRoles(): CommunityRoles {
@@ -282,7 +289,10 @@ export function effectivePermissions(
   roles: CommunityRoles,
   memberHex: string,
 ): bigint {
-  return rolesOf(roles, memberHex).reduce((acc, r) => acc | r.permissions, 0n);
+  return rolesOf(roles, memberHex).reduce(
+    (acc, r) => acc | r.permissions,
+    roles.everyone ?? 0n,
+  );
 }
 
 /**
@@ -301,7 +311,7 @@ export function effectivePermissionsIn(
       r.scope.kind === "server" || r.scope.channelId === channelIdHex
         ? acc | r.permissions
         : acc,
-    0n,
+    roles.everyone ?? 0n,
   );
 }
 
