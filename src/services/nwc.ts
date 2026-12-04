@@ -22,12 +22,13 @@ import {
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { BehaviorSubject, Subscription, firstValueFrom, timeout } from "rxjs";
-import { BlockingRelayPool } from "./blocking-relay-pool";
+import { createResumablePool } from "./resumable-pool";
 import { blocked$, isRelayBlocked } from "./blocked-relays";
 
 // Dedicated relay pool for NWC — isolated from the shared app pool and relay
-// liveness tracking, which can deprioritize or skip the wallet relay
-const nwcPool = new BlockingRelayPool();
+// liveness tracking, which can deprioritize or skip the wallet relay. Still
+// resumable: the notification stream has to outlive the laptop's sleep.
+const nwcPool = createResumablePool();
 WalletConnect.pool = nwcPool;
 
 // Internal state

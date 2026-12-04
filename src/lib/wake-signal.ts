@@ -120,3 +120,13 @@ export function createWakeSignal(
     };
   }).pipe(share());
 }
+
+/**
+ * The application's one wake signal, shared by every relay pool.
+ *
+ * `createWakeSignal()` is `share()`d, so one instance means one clock ticker
+ * and one set of DOM listeners however many pools listen — and every pool
+ * hearing the same wake at the same moment is the point: the Concord, DM, NWC
+ * and scroll sockets died in the same sleep as the main pool's.
+ */
+export const appWake$: Observable<WakeReason> = createWakeSignal();

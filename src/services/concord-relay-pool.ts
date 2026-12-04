@@ -30,11 +30,12 @@
  *
  * Cost, accepted: relay liveness and NIP-11 are not shared with the main pool,
  * so these sockets probe and reconnect independently. The Concord relay set is
- * small.
+ * small. Resume-after-sleep (`resumable-pool.ts`) IS shared: a plane socket
+ * left half-open by a sleeping laptop is aborted and redialled like any other.
  */
 
-import { BlockingRelayPool } from "./blocking-relay-pool";
+import { createResumablePool } from "./resumable-pool";
 
-const concordPool = new BlockingRelayPool();
+const concordPool = createResumablePool();
 
 export default concordPool;

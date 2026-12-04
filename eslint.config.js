@@ -97,7 +97,16 @@ const blockedRelaySyntaxRules = [
     // this tree and every one of them must be a BlockingRelayPool.
     selector: 'NewExpression[callee.name="RelayPool"]',
     message:
-      "Use BlockingRelayPool from @/services/blocking-relay-pool: a plain RelayPool ignores the kind-10006 blocked relay list, so anything reading through it can reach relays the user blocked.",
+      "Use createResumablePool() from @/services/resumable-pool: a plain RelayPool ignores the kind-10006 blocked relay list, so anything reading through it can reach relays the user blocked.",
+  },
+  {
+    // A bare BlockingRelayPool honours the block list but not sleep: its
+    // sockets sit half-open after the laptop wakes (#28). Four of the five
+    // pools shipped that way while only the singleton had relay-resume.
+    // ResumableRelayPool subclasses it, so the one `super()` call is exempt.
+    selector: 'NewExpression[callee.name="BlockingRelayPool"]',
+    message:
+      "Use createResumablePool() from @/services/resumable-pool: a bare BlockingRelayPool has no resume-after-sleep, so its sockets stay half-open after the machine wakes.",
   },
 ];
 

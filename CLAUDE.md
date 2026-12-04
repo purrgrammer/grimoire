@@ -86,9 +86,12 @@ use the singletons in `src/services/`.
 > **Exception 4: a scroll execution** (`src/lib/scroll-runtime.ts`). A private
 > pool and EventStore per run, torn down with the run.
 >
-> Nothing else may spawn a pool — and every pool must be a
-> **`BlockingRelayPool`** (`src/services/blocking-relay-pool.ts`), never a bare
-> `RelayPool`, or it honours no blocked-relay list. An eslint rule enforces both.
+> Nothing else may spawn a pool — and every pool is created through
+> **`createResumablePool()`** (`src/services/resumable-pool.ts`): a
+> `BlockingRelayPool` (honours the blocked-relay list) with resume-after-sleep
+> attached and detached again by `close()`. Never a bare `RelayPool` or
+> `BlockingRelayPool` — the first honours no blocklist, the second leaves its
+> sockets half-open after sleep. Eslint rules enforce all of it.
 
 ### Window system
 
@@ -216,7 +219,8 @@ Never hand-roll "collect events until EOSE, with a timeout" again — that's wha
 **A connected relay is not a live relay.** After sleep or a network change the
 peer is gone but no close frame arrives: the socket reports OPEN, the REQ window
 says LIVE, and nothing arrives again (#28). `src/services/relay-resume.ts` sits
-under the singleton pool's `Relay`s: it probes quiet connections, aborts
+under every pool's `Relay`s (via `createResumablePool()`, with one shared
+`appWake$`): it probes quiet connections, aborts
 half-open ones, reports a relay-initiated clean close as a drop (rxjs otherwise
 *completes* every REQ on it, for good), and redials on wake signals
 (`src/lib/wake-signal.ts` — `online`, visibility, page resume, clock jump, the
