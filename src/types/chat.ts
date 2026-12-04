@@ -110,6 +110,8 @@ export interface ConversationMetadata {
    * here, and every group that has not said otherwise.
    */
   acceptsMessages?: boolean;
+  /** Replaces the composer with this one-line notice: posting isn't offered. */
+  composerNotice?: string;
   /** The roles a NIP-29 relay says it supports (`kind:39003`), if it says. */
   groupRoles?: GroupRole[];
   /**

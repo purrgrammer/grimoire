@@ -32,6 +32,10 @@
 
 import { messageExpirationOf } from "@/lib/concord/disappearing";
 import { KIND_COMMENT, KIND_MESSAGE } from "@/lib/concord/kinds";
+import {
+  RESTRICTED_POSTING_NOTICE,
+  writesMoveAway,
+} from "@/lib/concord/roles-v2";
 import { buildChatSend, type ReplyParent } from "@/lib/concord/send";
 import { consumeSend } from "@/lib/concord/send-rate-limit";
 import {
@@ -276,6 +280,19 @@ async function attemptRow(
       row.id,
       "You have been banned from this community.",
       OUTBOX_NEVER,
+    );
+    ring();
+    return "next";
+  }
+  // CORD-03 §1: queued before the Channel was restricted, it would now land
+  // at a read address nobody reads. Kept and retried later, never dropped:
+  // the Channel may reopen.
+  if (writesMoveAway(folded, channel.idHex, row.kind)) {
+    await markOutboxFailed(
+      row.id,
+      RESTRICTED_POSTING_NOTICE,
+      undefined,
+      nowSecs,
     );
     ring();
     return "next";

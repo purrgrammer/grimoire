@@ -50,7 +50,9 @@ import {
 import type { ParsedEdition } from "@/lib/concord/edition";
 import type { OpenedEvent } from "@/lib/concord/stream";
 import {
+  KIND_DELETE,
   KIND_NICKNAME,
+  KIND_REACTION,
   KIND_TIMEOUT,
   VSK_CHANNEL,
   VSK_GRANT,
@@ -415,6 +417,47 @@ export function channelPermissionsOf(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * CORD-03 §1: where this Channel's writes go. Defined while its Writers
+ * ledger's newest moving entry is a writer entry, so a client posts at the
+ * writer address it names (`locked`: reactions, deletions and presence move
+ * too). Undefined for an open Channel, a legacy Community, or a fold this
+ * client cannot read the ledger from.
+ */
+export function writerRouting(
+  folded: FoldedControl,
+  channelIdHex: string,
+): { locked: boolean } | undefined {
+  const ledger = states
+    .get(folded)
+    ?.controlVerification?.writerLedgers?.get(channelIdHex.toLowerCase());
+  const writer = ledger?.activeWriter;
+  if (!writer) return undefined;
+  return { locked: writer.raw.locked === true };
+}
+
+/** What a reader shows where it can't post (see {@link writesMoveAway}). */
+export const RESTRICTED_POSTING_NOTICE =
+  "Posting in restricted channels isn't supported yet.";
+
+/**
+ * Whether a chat rumor of `kind` belongs at a writer address in this Channel
+ * (CORD-03 §1 "What moves"): everything but reactions and deletions while the
+ * window gates posting alone; everything while it is Locked. Grimoire can't
+ * post at a writer address yet, and what it sent to the read address instead
+ * would stand nowhere, so such a write is refused before it is signed.
+ */
+export function writesMoveAway(
+  folded: FoldedControl,
+  channelIdHex: string,
+  kind: number,
+): boolean {
+  const routing = writerRouting(folded, channelIdHex);
+  if (!routing) return false;
+  if (routing.locked) return true;
+  return kind !== KIND_REACTION && kind !== KIND_DELETE;
 }
 
 /** Load the library's fold. Idempotent; cheap once loaded. */
