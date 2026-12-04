@@ -21,6 +21,7 @@ import {
   type OpenedChat,
 } from "@/lib/concord/chat";
 import { KIND_WRAP } from "@/lib/concord/kinds";
+import { ringAmendments } from "@/lib/concord/wire-bus";
 import { planeRequest } from "@/lib/concord/plane-request";
 import {
   chainNamesBelow,
@@ -224,6 +225,7 @@ async function fetchListed(
       opened.map((ev) => ({ ...ev, channel: ev.channelIdHex })),
     );
     if (!stored.ok) return undefined;
+    ringAmendments(channel.idHex, opened);
   }
   recordSealedRumors(
     community.idHex,

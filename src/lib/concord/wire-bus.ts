@@ -18,6 +18,8 @@
  * produces one notification rather than hundreds of re-reads.
  */
 
+import { KIND_DELETE, KIND_EDIT } from "@/lib/concord/kinds";
+
 export type WireScope = string;
 
 /** A channel's rumor store changed. */
@@ -120,4 +122,18 @@ export function _resetWireBusForTests(): void {
   timer = undefined;
   pending = new Set();
   listeners.clear();
+}
+
+/**
+ * A delete or Edit paged in from history amends what other views show of its
+ * target, the pin bar first (CORD-04 §7 "MUST hide the entry immediately"),
+ * and those views re-read on the channel's ring. Live arrivals ring at ingest.
+ */
+export function ringAmendments(
+  channelIdHex: string,
+  opened: ReadonlyArray<{ kind: number }>,
+): void {
+  if (opened.some((ev) => ev.kind === KIND_DELETE || ev.kind === KIND_EDIT)) {
+    emitWireScopes([channelScope(channelIdHex)]);
+  }
 }

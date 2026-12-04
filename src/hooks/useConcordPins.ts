@@ -32,7 +32,9 @@ import {
 import type { Channel, Community } from "@/lib/concord/types";
 import { channelScope, onWireScope } from "@/lib/concord/wire-bus";
 import { dissolvedAt } from "@/services/concord-dissolution";
+import accountManager from "@/services/accounts";
 import { readPinAmendments } from "@/services/concord-rumor-store";
+import { readRowJudges, type RowStands } from "@/services/concord-writer-judge";
 
 export interface ConcordPins {
   /** Proven pins, newest first. */
@@ -99,11 +101,23 @@ export function useConcordPins(
     if (!communityIdHex || !channelIdHex || !idsKey) return;
     let cancelled = false;
     void (async () => {
+      // A restricted Channel's ledger judges an Edit as it judges a post.
+      const judge =
+        folded && community
+          ? (
+              await readRowJudges(
+                community,
+                folded,
+                accountManager.active$.value?.pubkey,
+              ).catch(() => new Map<string, RowStands>())
+            ).get(channelIdHex.toLowerCase())
+          : undefined;
       const [local, dead] = await Promise.all([
         readPinAmendments(
           communityIdHex,
           channelIdHex,
           new Set(idsKey.split(",")),
+          judge ? { stands: judge } : {},
         ),
         dissolvedAt(communityIdHex).catch(() => undefined),
       ]);

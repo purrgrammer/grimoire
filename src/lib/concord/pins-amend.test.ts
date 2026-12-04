@@ -13,6 +13,11 @@ import {
 } from "@/lib/concord/pins";
 import { readPinAmendments } from "@/services/concord-rumor-store";
 import db from "@/services/db";
+import {
+  channelScope,
+  onWireScopes,
+  ringAmendments,
+} from "@/lib/concord/wire-bus";
 
 const ALICE = "a".repeat(64);
 const MOD = "b".repeat(64);
@@ -87,6 +92,15 @@ describe("amendPins — deletes (CORD-04 §7 'Self-erasure outranks curation')",
       canDelete: (deleter) => deleter === MOD,
     });
     expect(out).toEqual([]);
+  });
+
+  it("ignores a delete by a banned moderator", () => {
+    const p = pin();
+    const out = amendPins([p], [del(MOD, p.rumorId)], {
+      banned: new Set([MOD]),
+      canDelete: (deleter) => deleter === MOD,
+    });
+    expect(out).toEqual([p]);
   });
 
   it("suppresses a banned author's pin", () => {
@@ -179,5 +193,58 @@ describe("readPinAmendments — what the store holds for these pins", () => {
     ]);
     const got = await readPinAmendments(COMMUNITY, CHANNEL, new Set([target]));
     expect(got.map((g) => g.rumorId).sort()).toEqual([hit1.id, hit2.id].sort());
+  });
+
+  it("refuses what the timeline refuses: an expired row, and a writer-address row nothing stands behind", async () => {
+    const target = id();
+    const base = {
+      communityId: COMMUNITY,
+      kind: KIND_EDIT,
+      channel: CHANNEL,
+      created_at: 2_000,
+      pubkey: ALICE,
+      content: "",
+    };
+    const expired = {
+      ...base,
+      id: id(),
+      tags: [
+        ["e", target],
+        ["expiration", "1"],
+      ],
+    };
+    const atWriter = {
+      ...base,
+      id: id(),
+      tags: [
+        ["e", target],
+        ["wepoch", "1"],
+      ],
+    };
+    await db.concordRumors.bulkPut([expired, atWriter]);
+    const ids = new Set([target]);
+    expect(await readPinAmendments(COMMUNITY, CHANNEL, ids)).toEqual([]);
+    // Where the ledger stands behind it, a writer-address Edit counts.
+    const judged = await readPinAmendments(COMMUNITY, CHANNEL, ids, {
+      stands: (row) => row.id === atWriter.id,
+    });
+    expect(judged.map((g) => g.rumorId)).toEqual([atWriter.id]);
+  });
+});
+
+describe("ringAmendments — a delete or Edit paged in from history", () => {
+  it("rings the channel for a delete or an Edit, and for nothing else", async () => {
+    const rings: string[] = [];
+    const off = onWireScopes((scopes) => rings.push(...scopes));
+    try {
+      ringAmendments(CHANNEL, [{ kind: KIND_MESSAGE }]);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(rings).toEqual([]);
+      ringAmendments(CHANNEL, [{ kind: KIND_MESSAGE }, { kind: KIND_DELETE }]);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(rings).toEqual([channelScope(CHANNEL)]);
+    } finally {
+      off();
+    }
   });
 });

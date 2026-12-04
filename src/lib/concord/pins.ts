@@ -453,6 +453,7 @@ export function amendPins(
         if (author === pin.authorHex) {
           hidden.add(pin.rumorId); // self-erasure, even past a dissolution
         } else if (
+          !opts.banned?.has(author) &&
           (dead === undefined || ev.ms <= dead) &&
           opts.canDelete?.(author, pin.authorHex, { ms: ev.ms, tags: ev.tags })
         ) {

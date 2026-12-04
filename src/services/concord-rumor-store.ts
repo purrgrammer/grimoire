@@ -847,17 +847,6 @@ export async function channelRumorsSince(
 }
 
 /**
- * One stored rumor by id, scoped to the channel it must belong to.
- *
- * A direct primary-key read rather than a slice of the timeline. Every caller
- * here is acting on a message the user can SEE — replying to it, reacting to it,
- * deleting it — and the viewer pages backwards without limit, so any windowed
- * lookup refuses on exactly the older messages someone scrolled up to find.
- *
- * The community and channel are re-checked rather than trusted: the id alone
- * would let one channel's action name another channel's rumor.
- */
-/**
  * The Chat-plane deletes and Edits this client holds that name one of
  * `rumorIds` in `channelIdHex`: what amends a pin (CORD-04 §7, `amendPins`).
  *
@@ -868,9 +857,20 @@ export async function readPinAmendments(
   communityId: string,
   channelIdHex: string,
   rumorIds: ReadonlySet<string>,
+  opts: {
+    /** The reader's clock, for refusing an expired row (CORD-08 §3). */
+    nowSecs?: number;
+    /**
+     * The Channel's Writers ledger verdict on a row (CORD-03 §1), where it
+     * keeps one: only a row it stands behind counts, at either address.
+     * Absent: a writer-address row never counts, a read-address row does.
+     */
+    stands?: (row: ConcordRumorRow) => boolean;
+  } = {},
 ): Promise<OpenedEvent[]> {
   const channel = channelIdHex.toLowerCase();
   if (!communityId || !channel || rumorIds.size === 0) return [];
+  const nowSecs = opts.nowSecs ?? Math.floor(Date.now() / 1000);
   try {
     const rows = await db.concordRumors
       .where("[communityId+kind]")
@@ -883,7 +883,10 @@ export async function readPinAmendments(
           row.channel === channel &&
           row.tags.some(
             (t) => t[0] === "e" && !!t[1] && rumorIds.has(t[1].toLowerCase()),
-          ),
+          ) &&
+          // What the timeline refuses, the pin bar refuses too.
+          !isExpired(row.tags, nowSecs) &&
+          (opts.stands ? opts.stands(row) : !atWriterAddress(row)),
       )
       .toArray();
     return rows.map(rowToOpened);
@@ -892,6 +895,17 @@ export async function readPinAmendments(
   }
 }
 
+/**
+ * One stored rumor by id, scoped to the channel it must belong to.
+ *
+ * A direct primary-key read rather than a slice of the timeline. Every caller
+ * here is acting on a message the user can SEE — replying to it, reacting to it,
+ * deleting it — and the viewer pages backwards without limit, so any windowed
+ * lookup refuses on exactly the older messages someone scrolled up to find.
+ *
+ * The community and channel are re-checked rather than trusted: the id alone
+ * would let one channel's action name another channel's rumor.
+ */
 export async function readChannelRumor(
   communityId: string,
   channelIdHex: string,
