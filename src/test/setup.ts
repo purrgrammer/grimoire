@@ -27,4 +27,11 @@ const localStorageMock = (() => {
     },
   };
 })();
-globalThis.localStorage = localStorageMock as Storage;
+// Vitest 5 forwards writes on `globalThis` to the DOM environment, where jsdom
+// and happy-dom expose `localStorage` as a getter only, so a plain assignment
+// throws. Redefine the property instead — the same replacement v4 made.
+Object.defineProperty(globalThis, "localStorage", {
+  value: localStorageMock as Storage,
+  configurable: true,
+  writable: true,
+});
