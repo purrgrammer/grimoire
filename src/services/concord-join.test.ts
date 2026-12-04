@@ -183,13 +183,32 @@ function b64(hex: string): string {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+type WrittenSnapshot = Record<string, unknown> & {
+  rev?: number;
+  channels?: Array<{ id: string }>;
+};
+
 /** What the nth published list event decrypts back to. */
 function publishedList(n = 0) {
   const event = publishEvent.mock.calls[n][0];
   return JSON.parse(nip44.decrypt(event.content, selfKey)) as {
-    entries: Array<Record<string, unknown> & { community_id: string }>;
+    entries: Array<
+      Record<string, unknown> & {
+        community_id: string;
+        seed?: WrittenSnapshot;
+        current: WrittenSnapshot;
+      }
+    >;
+    tombstones: Array<{ community_id: string }>;
   };
 }
+
+const chan = (id: string, epoch = 0) => ({
+  id,
+  key: bytesToHex(random32()),
+  epoch,
+  name: "c",
+});
 
 beforeEach(() => {
   readListSlotsForWrite.mockReset();
@@ -492,6 +511,195 @@ describe("joinFromInvite", () => {
     const outcome = await join(bundleOf());
     expect(outcome.guestbook).toBe("failed");
     expect(publishEvent).toHaveBeenCalledTimes(1);
+  });
+
+  describe("the §8 writer rules on a fragment", () => {
+    const A = chan("aa".repeat(32));
+    const B = chan("bb".repeat(32));
+
+    /** The membership as another device wrote it into fragment 0. */
+    function heldFragment(
+      bundle: InviteBundle,
+      current: Record<string, unknown>,
+      extra: Partial<Record<string, unknown>> = {},
+    ) {
+      const { community_id: _id, ...material } = bundle;
+      return {
+        kind: KIND_COMMUNITY_LIST,
+        d: "0",
+        eventId: "y",
+        createdAt: 1_700_000_000,
+        list: {
+          frags: 1,
+          entries: [
+            {
+              community_id: bundle.community_id,
+              current: { ...material, ...current },
+              added_at: 1000,
+              ...extra,
+            },
+          ],
+          tombstones: [],
+        },
+      };
+    }
+
+    it("bumps rev past what it read when a re-join grants a channel key", async () => {
+      const bundle = bundleOf({ channels: [B] });
+      readListSlotsForWrite.mockResolvedValue({
+        slots: [heldFragment(bundle, { channels: [A] })],
+        unreadable: 0,
+      });
+      await joinFromInvite(bundle, pubkey, signer);
+      const [entry] = publishedList().entries;
+      // The read copy is the base and the bundle only adds to it…
+      expect(entry.current.channels?.map((c) => c.id)).toEqual([
+        b64(A.id),
+        b64(B.id),
+      ]);
+      // …and the change is a revision, or a stale copy on any relay would
+      // out-sort it forever.
+      expect(entry.current.rev).toBe(1);
+      // The two required omissions: no id inside the snapshot, no equal seed.
+      expect(entry.current.community_id).toBeUndefined();
+      expect(entry.seed).toBeUndefined();
+    });
+
+    it("keeps the rev it read when the join changes nothing", async () => {
+      const bundle = bundleOf({ channels: [A] });
+      readListSlotsForWrite.mockResolvedValue({
+        slots: [heldFragment(bundle, { channels: [A], rev: 3 })],
+        unreadable: 0,
+      });
+      await joinFromInvite(bundle, pubkey, signer);
+      const [entry] = publishedList().entries;
+      expect(entry.current.rev).toBe(3);
+      expect(entry.current.channels?.map((c) => c.id)).toEqual([b64(A.id)]);
+    });
+
+    it("reads the rev from every copy it holds, not just the page it rewrites", async () => {
+      // The fragment's copy was never revised; the retired List's was, three
+      // times. A bump that only looked at the page would land UNDER it.
+      const bundle = bundleOf({ channels: [B] });
+      const { community_id: _id, ...material } = bundle;
+      readListSlotsForWrite.mockResolvedValue({
+        slots: [
+          heldFragment(bundle, { channels: [] }),
+          {
+            kind: KIND_COMMUNITY_LIST_LEGACY,
+            d: "",
+            eventId: "x",
+            createdAt: 1_700_000_000,
+            list: {
+              entries: [
+                {
+                  community_id: bundle.community_id,
+                  seed: { ...material, channels: [A], rev: 3 },
+                  current: { ...material, channels: [A], rev: 3 },
+                  added_at: 1000,
+                },
+              ],
+              tombstones: [],
+            },
+          },
+        ],
+        unreadable: 0,
+      });
+      await joinFromInvite(bundle, pubkey, signer);
+      const legacy = publishedList(0).entries[0];
+      const fragment = publishedList(1).entries[0];
+      expect(legacy.current.rev).toBe(4);
+      expect(fragment.current.rev).toBe(4);
+      expect(fragment.current.channels?.map((c) => c.id)).toEqual([
+        b64(A.id),
+        b64(B.id),
+      ]);
+    });
+
+    it("drops a retired entry from the fragment it rewrites", async () => {
+      // The tombstone alone carries the state; the entry it retires is whole
+      // snapshots with private keys inside, paid on every device, forever.
+      const bundle = bundleOf();
+      const retired = {
+        community_id: "bb".repeat(32),
+        current: { owner: "cc".repeat(32), channels: [A] },
+        added_at: 5,
+      };
+      readListSlotsForWrite.mockResolvedValue({
+        slots: [
+          {
+            kind: KIND_COMMUNITY_LIST,
+            d: "0",
+            eventId: "y",
+            createdAt: 1_700_000_000,
+            list: {
+              entries: [retired],
+              tombstones: [
+                { community_id: retired.community_id, removed_at: 5 },
+              ],
+            },
+          },
+          {
+            kind: KIND_COMMUNITY_LIST_LEGACY,
+            d: "",
+            eventId: "x",
+            createdAt: 1_700_000_000,
+            list: { entries: [], tombstones: [] },
+          },
+        ],
+        unreadable: 0,
+      });
+      await joinFromInvite(bundle, pubkey, signer);
+      const legacy = publishedList(0);
+      const fragment = publishedList(1);
+      expect(fragment.entries.map((e) => e.community_id)).toEqual([
+        b64(bundle.community_id),
+      ]);
+      expect(fragment.tombstones.map((t) => t.community_id)).toEqual([
+        b64(retired.community_id),
+      ]);
+      // The retired generation keeps the shape its readers expect.
+      expect(legacy.entries.map((e) => e.community_id).sort()).toEqual(
+        [retired.community_id, bundle.community_id].sort(),
+      );
+    });
+
+    it("measures the ceiling in bytes, not UTF-16 units", async () => {
+      // NIP-44 ciphertext is base64, so on a real signer the two agree; this
+      // pins the unit the guard uses, with a signer that encrypts to nothing.
+      const plain = {
+        ...signer,
+        nip44: {
+          encrypt: async (_pk: string, text: string) => text,
+          decrypt: async (_pk: string, text: string) => text,
+        },
+      };
+      readListSlotsForWrite.mockResolvedValue({
+        slots: [
+          {
+            kind: KIND_COMMUNITY_LIST_LEGACY,
+            d: "",
+            eventId: "x",
+            createdAt: 1_700_000_000,
+            list: {
+              entries: [
+                {
+                  community_id: "aa".repeat(32),
+                  // 30,000 code units, 90,000 bytes.
+                  current: { name: "€".repeat(30_000) },
+                },
+              ],
+              tombstones: [],
+            },
+          },
+        ],
+        unreadable: 0,
+      });
+      await expect(joinFromInvite(bundleOf(), pubkey, plain)).rejects.toThrow(
+        /too large/,
+      );
+      expect(publishEvent).not.toHaveBeenCalled();
+    });
   });
 });
 

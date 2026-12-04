@@ -16,15 +16,14 @@
  * epoch ever held (the full-history backfill anchor) and `current` the LATEST
  * (instant reconstruction on a fresh device).
  *
- * **Grimoire never writes this document.** Armada owns it. So the merge CRDT
- * (`mergeCommunityLists`, `union*`, `refresh*`, `addToList`, …) and the
- * serializer (`toJoinMaterial`) are deliberately NOT ported — not as an
- * oversight, as the guarantee. Kind 13302 is replaceable and one per user, so a
- * write that drops a field the writer didn't understand deletes it in every
- * other client that user runs; the surest way not to do that is to have no
- * write path at all. If a later phase needs one, port armada's whole merge —
- * including `toJoinMaterial`'s round-tripping of `prior` — rather than
- * hand-rolling a serializer from these types.
+ * Grimoire writes this document in exactly one place — a join (`join.ts`,
+ * `services/concord-join.ts`) — and that write is a read-modify-write over the
+ * merge below, never a serialization of local state: kind 13302 is replaceable
+ * and one per user, and a fragment replaces its coordinate, so a write that
+ * drops a field the writer didn't understand deletes it in every other client
+ * that user runs. The §8 writer rules the merge has to agree with (canonical
+ * bytes, `rev`, channel order) live here so the reader and the writer share one
+ * definition of them.
  */
 
 import {
@@ -96,6 +95,13 @@ export interface JoinMaterial {
   }>;
   /** Armada extension: the npub whose Refounding minted `root_epoch`. */
   refounder?: string;
+  /**
+   * The snapshot's revision (CORD-02 §8): absent means 0, and 0 is never
+   * written. Within one epoch the higher revision wins the merge, which is what
+   * lets a same-epoch change — a newly granted channel key — land at all;
+   * read it through {@link revOf}, which applies the spec's bounds.
+   */
+  rev?: number;
   [k: string]: unknown;
 }
 
@@ -165,8 +171,8 @@ const B64URL32_RE = /^[A-Za-z0-9_-]{43}$/;
  *
  * Hex is the canonical form INSIDE grimoire: every derivation, every Dexie key
  * and every id comparison downstream is hex, and normalizing once at the parse
- * boundary is what keeps them all untouched. Grimoire never writes this
- * document, so nothing has to re-encode on the way out.
+ * boundary is what keeps them all untouched. The writer (`join.ts`) re-spells
+ * the named fields on the way out, per generation.
  */
 export function canonical32(v: unknown): string | undefined {
   if (typeof v !== "string") return undefined;
@@ -275,17 +281,57 @@ export function parseCommunityList(json: string): CommunityList {
 
 // ── Fragments (§8): the read-side union ─────────────────────────────────────
 
-/** Stable key order, so two snapshots holding the same state compare equal. */
+const utf8 = new TextEncoder();
+
+/** Bytewise order over two strings' UTF-8, which is what §8 sorts keys by. */
+function compareUtf8(a: string, b: string): number {
+  if (a === b) return 0;
+  const ba = utf8.encode(a);
+  const bb = utf8.encode(b);
+  const n = Math.min(ba.length, bb.length);
+  for (let i = 0; i < n; i++) {
+    if (ba[i] !== bb[i]) return ba[i] - bb[i];
+  }
+  return ba.length - bb.length;
+}
+
+/**
+ * JSON with every object's keys sorted bytewise, arrays in their order, no
+ * whitespace — §8's canonical form, so two snapshots holding the same state
+ * compare equal whatever order their authors wrote the keys in.
+ */
 function canonicalBytes(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalBytes).join(",")}]`;
   if (value && typeof value === "object") {
     const obj = value as Record<string, unknown>;
     return `{${Object.keys(obj)
-      .sort()
+      .filter((k) => obj[k] !== undefined)
+      .sort(compareUtf8)
       .map((k) => `${JSON.stringify(k)}:${canonicalBytes(obj[k])}`)
       .join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * A snapshot's canonical bytes (CORD-02 §8), the merge's final tie-break.
+ *
+ * Computed over the snapshot AS DECODED: its `community_id` present — inherited
+ * from the entry when the embedded copy omits it, as §8 requires a writer to —
+ * every named 32-byte value as 64 lowercase hex characters whatever spelling it
+ * arrived in, and unknown fields exactly as carried. Two devices holding one
+ * state must get one string here, or their competing republishes flap.
+ */
+export function canonicalSnapshotBytes(
+  jm: JoinMaterial,
+  entryCommunityId: string | undefined,
+): string {
+  const copy = structuredClone(jm) as Record<string, unknown>;
+  if (copy.community_id === undefined && entryCommunityId !== undefined) {
+    copy.community_id = entryCommunityId;
+  }
+  canonJoinMaterial(copy);
+  return canonicalBytes(copy);
 }
 
 /** A snapshot's epoch, or undefined when the document does not say. */
@@ -297,17 +343,35 @@ function epochOf(jm: JoinMaterial | undefined): number | undefined {
 }
 
 /**
+ * A snapshot's revision as §8 reads it: absent means 0, and one above
+ * 2^53 − 1 reads as 0 too. Anything that is not a positive safe integer — a
+ * negative, a fraction, a string — is read the same way, since no conformant
+ * writer produces one and 0 is the value "absent" already means.
+ */
+export function revOf(jm: JoinMaterial | undefined): number {
+  const rev = jm?.rev;
+  return typeof rev === "number" && Number.isSafeInteger(rev) && rev > 0
+    ? rev
+    : 0;
+}
+
+/**
  * Pick between two snapshots of one membership.
  *
  * `current` keeps the HIGHER epoch and `seed` the LOWER — the two anchors of
  * §8, solving opposite problems (instant reconstruction vs full-history
- * backfill). An epoch tie breaks on the lexicographically lowest canonical
- * bytes, a total order, so two devices never disagree about which won.
+ * backfill). Within one epoch the higher revision wins (§8: a same-epoch
+ * change lands because its writer bumped `rev`), then the lower `rank` (see
+ * {@link mergeEntries}), then the lexicographically lowest canonical bytes — a
+ * total order, so two devices never disagree about which won.
  */
 function pickSnapshot(
   a: JoinMaterial | undefined,
   b: JoinMaterial | undefined,
   keep: "higher" | "lower",
+  communityId: string | undefined,
+  rankA = 0,
+  rankB = 0,
 ): JoinMaterial | undefined {
   if (!a) return b;
   if (!b) return a;
@@ -318,7 +382,40 @@ function pickSnapshot(
     const lower = ea > eb ? b : a;
     return keep === "higher" ? higher : lower;
   }
-  return canonicalBytes(a) <= canonicalBytes(b) ? a : b;
+  const ra = revOf(a);
+  const rb = revOf(b);
+  if (ra !== rb) return ra > rb ? a : b;
+  if (rankA !== rankB) return rankA < rankB ? a : b;
+  return canonicalSnapshotBytes(a, communityId) <=
+    canonicalSnapshotBytes(b, communityId)
+    ? a
+    : b;
+}
+
+/**
+ * `channels` ordered by the raw 32 bytes of each `id` (CORD-02 §8) — never by
+ * its spelling. Internally an id is lowercase hex, whose character order IS its
+ * byte order; an id in no recognisable spelling sorts last, in arrival order,
+ * since there are no bytes to order it by.
+ */
+export function sortChannelsByIdBytes<T extends { id: unknown }>(
+  channels: readonly T[],
+): T[] {
+  return channels
+    .map((channel, index) => ({
+      channel,
+      index,
+      hex: canonical32(channel?.id),
+    }))
+    .sort((x, y) => {
+      if (x.hex === undefined || y.hex === undefined) {
+        if (x.hex === undefined && y.hex === undefined)
+          return x.index - y.index;
+        return x.hex === undefined ? 1 : -1;
+      }
+      return x.hex < y.hex ? -1 : x.hex > y.hex ? 1 : 0;
+    })
+    .map(({ channel }) => channel);
 }
 
 /**
@@ -369,7 +466,9 @@ function unionChannels(
       ...(priors.size > 0 ? { priors: [...priors.values()] } : {}),
     });
   }
-  return [...out.values()];
+  // By id bytes, not insertion order: the union feeds the writer, and §8 wants
+  // two devices holding one key set to write one byte string.
+  return sortChannelsByIdBytes([...out.values()]);
 }
 
 /** Union retained prior roots by epoch — the same accumulation, for the base. */
@@ -410,12 +509,13 @@ function unionCuts(
 /**
  * Merge two entries for one community; neither input is mutated.
  *
- * `rank` breaks an epoch tie BEFORE the canonical-bytes rule does (lower wins),
- * and exists for one case §8 never contemplated: unioning the retired
- * single-event List beside the fragmented one. Two fragments of one List at one
- * epoch hold the same state, so bytes are a fine coin-flip between them; a
- * stale legacy document at the same epoch does not, and letting bytes decide
- * could settle on it permanently.
+ * `rank` breaks an epoch-and-revision tie BEFORE the canonical-bytes rule does
+ * (lower wins), and exists for one case §8 never contemplated: unioning the
+ * retired single-event List beside the fragmented one. Two fragments of one
+ * List at one epoch hold the same state, so bytes are a fine coin-flip between
+ * them; a stale legacy document at the same epoch does not, and letting bytes
+ * decide could settle on it permanently. §8's own `rev` outranks it: a
+ * revision is a writer's explicit word that it built on what it read.
  */
 function mergeEntries(
   a: CommunityListEntry,
@@ -442,16 +542,16 @@ function mergeEntries(
   // The entry carrying the newer `current` is the base, so its extensions
   // (`excluded_at_epoch`, `channel_cuts`, unknown fields) travel with the
   // snapshot they describe rather than being spliced across generations.
-  const epochA = epochOf(a.current);
-  const epochB = epochOf(b.current);
-  const tied =
-    epochA === undefined || epochB === undefined || epochA === epochB;
-  const newer =
-    tied && rankA !== rankB
-      ? rankA < rankB
-        ? a.current
-        : b.current
-      : pickSnapshot(a.current, b.current, "higher");
+  const communityId =
+    typeof a.community_id === "string" ? a.community_id : b.community_id;
+  const newer = pickSnapshot(
+    a.current,
+    b.current,
+    "higher",
+    communityId,
+    rankA,
+    rankB,
+  );
   const base = newer === b.current ? b : a;
   const other = base === a ? b : a;
   // The chosen snapshot describes ONE epoch; the key material accumulates
@@ -472,6 +572,9 @@ function mergeEntries(
     a.seed ?? a.current,
     b.seed ?? b.current,
     "lower",
+    communityId,
+    rankA,
+    rankB,
   ) as JoinMaterial;
   const merged: CommunityListEntry = {
     ...other,
