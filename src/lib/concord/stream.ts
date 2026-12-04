@@ -58,6 +58,7 @@ export class StreamError extends Error {
       | "bad-rumor-id"
       | "bad-ms"
       | "binding-mismatch"
+      | "writer-epoch"
       | "oversize",
     message: string,
   ) {
@@ -270,10 +271,11 @@ export function resolveMs(createdAtSecs: number, tags: string[][]): number {
  *      this takes a rumor and a parked wrap can be stored without one;
  *   2. decrypt the wrap → the seal; verify the seal's Schnorr signature
  *      (authorship proof) and that its kind declares a known seal form;
- *   3. recover the rumor (decrypting again for 20013); verify the rumor's id
- *      is its NIP-01 hash (an id is the ordering tiebreak — never trust a
- *      claimed one) and that the rumor's pubkey equals the seal's signer (or a
- *      keyholder could re-seal another member's rumor under their own name).
+ *   3. recover the rumor (decrypting again for 20013); recompute its NIP-01
+ *      hash, which IS its id — a carried id must equal it, an omitted one is
+ *      filled in (an id is the ordering tiebreak — never trust a claimed one)
+ *      — and check the rumor's pubkey equals the seal's signer (or a keyholder
+ *      could re-seal another member's rumor under their own name).
  */
 export function openWrap(
   wrap: NostrRumor,
@@ -349,6 +351,10 @@ export function openWrap(
       "rumor author does not match the seal's signer",
     );
   }
+  // The id is recomputed from the fields, always: "a rumor id, if carried,
+  // equals the id recomputed from its fields, which is the rumor's identity
+  // everywhere" (CORD-01). A writer may leave it off; one that carries a
+  // different id is dropped, since a claimed id is never trusted.
   const expectedId = getEventHash({
     kind: rumor.kind,
     content: rumor.content,
@@ -356,12 +362,13 @@ export function openWrap(
     created_at: rumor.created_at,
     pubkey: rumor.pubkey,
   });
-  if (rumor.id !== expectedId) {
+  const claimedId = (rumor as Partial<NostrRumor>).id;
+  if (claimedId !== undefined && claimedId !== expectedId) {
     throw new StreamError("bad-rumor-id", "rumor id is not its event hash");
   }
 
   return {
-    rumorId: rumor.id,
+    rumorId: expectedId,
     author: seal.pubkey,
     kind: rumor.kind,
     content: rumor.content,
@@ -397,6 +404,10 @@ export function rewrapSeal(
 
 const TAG_CHANNEL = "channel";
 const TAG_EPOCH = "epoch";
+/** The writer-epoch tag a restricted Channel's WRITER address commits (§3). */
+const TAG_WRITER_EPOCH = "wepoch";
+/** The spec's "canonical decimal": no sign, no leading zero, nothing else. */
+const CANONICAL_DECIMAL = /^(0|[1-9][0-9]*)$/;
 
 /** The binding tags a Chat rumor MUST commit: `["channel", id]` + `["epoch", n]`. */
 export function channelBindingTags(
@@ -430,6 +441,14 @@ function uniqueTag(tags: string[][], name: string): string | undefined {
  * Enforce the Chat-plane binding: the rumor's committed channel + epoch must
  * strict-equal the coordinate whose key decrypted the wrap, or a keyholder
  * could splice one author's rumor into a context they never chose.
+ *
+ * Then the writer-epoch rule (CORD-03 §3): on a restricted Channel a rumor
+ * served at a WRITER address also commits `["wepoch", "<n>"]`, canonical
+ * decimal, strict-equal to the writer epoch whose address served it — and "a
+ * reader drops a rumor carrying `wepoch` at the read address, and one carrying
+ * it twice or malformed wherever it arrives". Grimoire holds no writer key and
+ * opens wraps at read addresses only, so here a well-formed `wepoch` is a drop
+ * too: it says the rumor was minted for a writer address it did not arrive on.
  */
 export function checkChannelBinding(
   opened: OpenedEvent,
@@ -448,4 +467,37 @@ export function checkChannelBinding(
       "epoch-binding mismatch (splice)",
     );
   }
+  checkWriterEpochAbsent(opened.tags);
+}
+
+/**
+ * The `wepoch` half of {@link checkChannelBinding}, at a READ address.
+ *
+ * Judged in the spec's order: carried twice or malformed is a drop wherever
+ * the rumor arrives, and only then does a single well-formed tag fail for
+ * being at the wrong address. The messages differ so a log can tell a
+ * misbehaving writer from a mis-served rumor; the code is one.
+ */
+function checkWriterEpochAbsent(tags: string[][]): void {
+  let found: string | undefined;
+  let count = 0;
+  for (const t of tags) {
+    if (t[0] !== TAG_WRITER_EPOCH) continue;
+    count += 1;
+    found = t[1];
+  }
+  if (count === 0) return;
+  if (count > 1) {
+    throw new StreamError("writer-epoch", "wepoch carried twice");
+  }
+  if (found === undefined || !CANONICAL_DECIMAL.test(found)) {
+    throw new StreamError(
+      "writer-epoch",
+      "wepoch is not a canonical decimal (malformed)",
+    );
+  }
+  throw new StreamError(
+    "writer-epoch",
+    "wepoch carried on a rumor served at the read address",
+  );
 }

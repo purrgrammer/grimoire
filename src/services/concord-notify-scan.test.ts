@@ -35,20 +35,27 @@ async function seed(
     tags?: string[][];
   }>,
 ): Promise<void> {
-  await writeChatRumors(
-    COMMUNITY,
-    rows.map((r) => ({
-      rumorId: rumorId(),
-      author: r.author ?? THEM,
-      kind: r.kind ?? KIND_MESSAGE,
-      content: "hi",
-      tags: r.tags ?? [],
-      createdAt: r.at,
-      ms: r.at * 1000,
-      channel: CHANNEL,
-    })),
-    0,
-  );
+  // The write refuses an already-expired rumor and one dated more than an hour
+  // ahead of its clock (CORD-03 §3), so each row is seeded against ITS OWN
+  // time — before any deadline the tests then read past, and never ahead.
+  for (const r of rows) {
+    await writeChatRumors(
+      COMMUNITY,
+      [
+        {
+          rumorId: rumorId(),
+          author: r.author ?? THEM,
+          kind: r.kind ?? KIND_MESSAGE,
+          content: "hi",
+          tags: r.tags ?? [],
+          createdAt: r.at,
+          ms: r.at * 1000,
+          channel: CHANNEL,
+        },
+      ],
+      r.at,
+    );
+  }
 }
 
 const since = (
@@ -122,8 +129,9 @@ describe("channelRumorsSince", () => {
   });
 
   it("ignores a row dated implausibly far in the future", async () => {
-    // `created_at` is attacker-chosen and ingest has no clock check, so a
-    // year-3000 message would otherwise alert forever.
+    // `created_at` is author-chosen, and ingest stores anything up to an hour
+    // ahead (CORD-03 §3) — the fold holds it, and so must this, or a message
+    // nobody can see yet would alert.
     await seed([{ at: NOW + SKEW + 10 }, { at: NOW - 10 }]);
     const rows = await since(0);
     expect(rows.map((r) => r.created_at)).toEqual([NOW - 10]);

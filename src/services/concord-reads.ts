@@ -25,6 +25,7 @@
  * on {@link CONCORD_READ_MAX_FUTURE_SECS}.
  */
 
+import { CHAT_HOLD_SKEW_SECS } from "@/lib/concord/clock";
 import { channelUnreadSummary } from "@/services/concord-rumor-store";
 import db, { type ChatReadRow } from "@/services/db";
 import type { ChatProtocol } from "@/types/chat";
@@ -32,19 +33,21 @@ import type { ChatProtocol } from "@/types/chat";
 /**
  * How far ahead of the local clock a rumor may be dated and still count.
  *
- * Chat ingest has NO far-future guard — `writeChatRumors` refuses an already
- * EXPIRED rumor and nothing else — so a member can date a message the year 3000
- * and have it stored. Both the unread scan and the stamp are bounded by this,
- * and they must be bounded by the SAME number: bound only the stamp and a
- * future-dated row pins the badge forever; bound only the scan and stamping
- * `latest` marks the channel read until the year 3000 arrives.
+ * The fold's hold window (CORD-03 §3, `CHAT_HOLD_SKEW_SECS`): a message dated
+ * further ahead than this is in the store but not on screen, so it must not
+ * badge — "counts only once shown". Ingest refuses anything past an hour
+ * (`CHAT_FUTURE_HORIZON_SECS`), so a row is at most that far ahead; within the
+ * hour it is held, and this is what keeps it out of the count meanwhile. Both
+ * the unread scan and the stamp are bounded by this, and they must be bounded
+ * by the SAME number: bound only the stamp and a future-dated row pins the
+ * badge; bound only the scan and stamping `latest` marks the channel read for
+ * a message nobody has seen yet.
  *
- * One hour, mirroring `GUESTBOOK_MAX_FUTURE_MS` — the one place in the port
- * that already had to pick a tolerance for a peer's clock. Self-healing: a row
- * beyond the window starts counting, and becomes stampable, when the clock
- * catches up to it.
+ * Self-healing: a row beyond the window starts counting, and becomes
+ * stampable, when the clock catches up to it — the same moment the fold shows
+ * it.
  */
-export const CONCORD_READ_MAX_FUTURE_SECS = 3600;
+export const CONCORD_READ_MAX_FUTURE_SECS = CHAT_HOLD_SKEW_SECS;
 
 /**
  * Which protocol's cursors this module writes.

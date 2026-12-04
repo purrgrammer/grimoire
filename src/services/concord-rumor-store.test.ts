@@ -136,11 +136,21 @@ describe("the plane boundary — writeChatRumors", () => {
     // sweep something to delete — and meanwhile it sits in Dexie as plaintext
     // at rest, which is exactly what the sender asked would not happen.
     const expired: OpenedEvent & { channel: string } = {
-      ...opened({ kind: KIND_MESSAGE, tags: [["expiration", "1000"]] }),
+      ...opened({
+        kind: KIND_MESSAGE,
+        tags: [["expiration", "1000"]],
+        createdAt: 500,
+        ms: 500_000,
+      }),
       channel: "cc".repeat(32),
     };
     const live: OpenedEvent & { channel: string } = {
-      ...opened({ kind: KIND_MESSAGE, tags: [["expiration", "9000"]] }),
+      ...opened({
+        kind: KIND_MESSAGE,
+        tags: [["expiration", "9000"]],
+        createdAt: 500,
+        ms: 500_000,
+      }),
       channel: "cc".repeat(32),
     };
     await writeChatRumors(COMMUNITY, [expired, live], 5000);
@@ -150,6 +160,39 @@ describe("the plane boundary — writeChatRumors", () => {
       .toArray();
     expect(rows).toHaveLength(1);
     expect(rows[0].id).toBe(live.rumorId);
+  });
+
+  it("refuses a rumor dated more than an hour past the clock, and acks none of it (CORD-03 §3)", async () => {
+    // "One dated more than an hour ahead isn't held, and stays on the relays
+    // until its date nears": not stored, and its wrap not among the accepted
+    // ids, so a parked copy stays parked and the next backfill re-reads it. One
+    // dated within the hour IS stored — the fold holds it instead.
+    const now = 1_700_000_000;
+    const far: OpenedEvent & { channel: string; wrapId: string } = {
+      ...opened({ kind: KIND_MESSAGE, createdAt: now + 3601 }),
+      channel: "cc".repeat(32),
+      wrapId: "f1".repeat(32),
+    };
+    const edge: OpenedEvent & { channel: string; wrapId: string } = {
+      ...opened({ kind: KIND_MESSAGE, createdAt: now + 3600 }),
+      channel: "cc".repeat(32),
+      wrapId: "f2".repeat(32),
+    };
+    const held: OpenedEvent & { channel: string; wrapId: string } = {
+      ...opened({ kind: KIND_MESSAGE, createdAt: now + 30 }),
+      channel: "cc".repeat(32),
+      wrapId: "f3".repeat(32),
+    };
+    const written = await writeChatRumors(COMMUNITY, [far, edge, held], now);
+    expect(written.ok).toBe(true);
+    expect(written.wrapIds.sort()).toEqual([edge.wrapId, held.wrapId].sort());
+    const rows = await db.concordRumors
+      .where("communityId")
+      .equals(COMMUNITY)
+      .toArray();
+    expect(rows.map((r) => r.id).sort()).toEqual(
+      [edge.rumorId, held.rumorId].sort(),
+    );
   });
 
   it("refuses a chat rumor carrying a PLANE's kind", async () => {
@@ -244,6 +287,39 @@ describe("queryChannelRumors — the paging bound", () => {
     const got = await queryChannelRumors(COMMUNITY, CHANNEL, { limit: 1 });
     expect(got.filter((r) => r.kind === KIND_MESSAGE)).toHaveLength(1);
     expect(got.filter((r) => r.kind === 7)).toHaveLength(1);
+  });
+
+  it("pages past HELD messages, so they never hide the history below them (CORD-03 §3)", async () => {
+    // Three messages dated ahead of the clock sit newest in the index. Counted
+    // against a two-row page, the page would be all of them and the reader
+    // would see nothing. They ride along — the fold needs them to know when to
+    // re-run — but the budget is spent on rows the reader can see.
+    const now = 1_700_000_000;
+    const older = await chat(KIND_MESSAGE, now - 200);
+    const newer = await chat(KIND_MESSAGE, now - 100);
+    const heldIds = await Promise.all([
+      chat(KIND_MESSAGE, now + 60),
+      chat(KIND_MESSAGE, now + 120),
+      chat(KIND_MESSAGE, now + 180),
+    ]);
+    const page = await queryChannelRumors(COMMUNITY, CHANNEL, {
+      limit: 2,
+      nowSecs: now,
+    });
+    const ids = page.map((r) => r.rumorId);
+    expect(ids).toContain(older);
+    expect(ids).toContain(newer);
+    for (const id of heldIds) expect(ids).toContain(id);
+    // A message within the hold window is an ordinary row.
+    const soon = await chat(KIND_MESSAGE, now + 5);
+    const next = await queryChannelRumors(COMMUNITY, CHANNEL, {
+      limit: 2,
+      nowSecs: now,
+    });
+    const shown = next
+      .filter((r) => r.createdAt <= now + 5)
+      .map((r) => r.rumorId);
+    expect(shown.sort()).toEqual([newer, soon].sort());
   });
 
   it("serves nothing at all for a zero-row page", async () => {

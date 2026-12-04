@@ -46,6 +46,7 @@
 import { Dexie } from "dexie";
 import type { NostrEvent } from "nostr-tools";
 
+import { isBeyondHorizon, isHeldMessage } from "@/lib/concord/clock";
 import type { FoldedControl } from "@/lib/concord/control";
 import { isExpired } from "@/lib/concord/disappearing";
 import {
@@ -314,8 +315,19 @@ export async function writeChatRumors(
   // hands the read filter something to hide and the local sweep something to
   // delete — and in the meantime it sits in Dexie as plaintext at rest, which is
   // exactly what the sender asked would not happen.
+  //
+  // So is one dated more than an hour ahead of the clock (CORD-03 §3): it
+  // "isn't held, and stays on the relays until its date nears". Refused rather
+  // than stored-and-hidden for the same plaintext-at-rest reason, and because a
+  // held row still spends the fold's attention on every read. Its wrap is not
+  // in `wrapIds`, so a parked copy stays parked and a live one is not acked;
+  // the next backfill reads it off the relay again, and it lands once the clock
+  // has caught up to within the hold window.
   const allowed = opened.filter(
-    (o) => !PLANE_KINDS.has(o.kind) && !isExpired(o.tags, nowSecs),
+    (o) =>
+      !PLANE_KINDS.has(o.kind) &&
+      !isExpired(o.tags, nowSecs) &&
+      !isBeyondHorizon(o.createdAt, nowSecs),
   );
   if (allowed.length === 0 || !communityId) return { ok: true, wrapIds: [] };
   try {
@@ -492,10 +504,16 @@ const CHAT_SIDE_KINDS = [7, 5, 3302, 9735, 8333];
 export async function queryChannelRumors(
   communityId: string,
   channelIdHex: string,
-  opts: { limit: number; until?: number } = { limit: 200 },
+  opts: {
+    limit: number;
+    until?: number;
+    /** The reader's clock, for telling a held message from a row. */
+    nowSecs?: number;
+  } = { limit: 200 },
 ): Promise<OpenedEvent[]> {
   const channel = channelIdHex.toLowerCase();
   if (!communityId || !channel) return [];
+  const nowSecs = opts.nowSecs ?? Math.floor(Date.now() / 1000);
   // A page of no rows has no window for a side event to decorate. Without this
   // the walk below never spends a budget it cannot spend, scans the whole
   // channel, and — with no oldest row to bound them — hands back every reaction
@@ -529,16 +547,26 @@ export async function queryChannelRumors(
     .each((row) => {
       collected.push(row);
       if (!rowKinds.has(row.kind)) return;
+      // A message HELD for being dated ahead of the clock (CORD-03 §3) is
+      // collected — the fold needs it to know when to re-run — but spends no
+      // budget: "a read that steps past held messages pages on, so they never
+      // hide the history below them". Counted, a page of future-dated rows
+      // would fill the window with nothing the reader can see.
+      if (isHeldMessage(row.kind, row.created_at, nowSecs)) return;
       rows += 1;
       if (rows === opts.limit) budgetSpentAt = row.created_at;
     });
 
-  const timeline = collected
-    .filter((r) => rowKinds.has(r.kind))
-    .sort(byNewest)
-    .slice(0, opts.limit);
+  const held: ConcordRumorRow[] = [];
+  const shown: ConcordRumorRow[] = [];
+  for (const r of collected) {
+    if (!rowKinds.has(r.kind)) continue;
+    if (isHeldMessage(r.kind, r.created_at, nowSecs)) held.push(r);
+    else shown.push(r);
+  }
+  const timeline = [...held, ...shown.sort(byNewest).slice(0, opts.limit)];
   const oldest =
-    timeline.length > 0 ? timeline[timeline.length - 1].created_at : undefined;
+    shown.length > 0 ? timeline[timeline.length - 1].created_at : undefined;
   const side = collected.filter(
     (r) =>
       sideKinds.has(r.kind) && (oldest === undefined || r.created_at >= oldest),
@@ -603,9 +631,10 @@ export interface ChannelUnread {
  * >100-unread case. Descending, `latest` is the first qualifying row seen.
  *
  * The upper bound is `nowSecs + skew`, not infinity: rumor `created_at` is
- * attacker-chosen and ingest has no clock check, so a year-3000 message would
- * otherwise pin the badge forever. Bounded here and at the stamp with the SAME
- * number — see `CONCORD_READ_MAX_FUTURE_SECS`.
+ * author-chosen, and a message dated up to an hour ahead is stored but HELD off
+ * screen (CORD-03 §3), so counting it would badge a message nobody can see
+ * yet. Bounded here and at the stamp with the SAME number — see
+ * `CONCORD_READ_MAX_FUTURE_SECS`.
  *
  * The lower bound is EXCLUSIVE: a message dated exactly `after` is the one the
  * reader last read.

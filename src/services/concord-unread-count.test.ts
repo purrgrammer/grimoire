@@ -44,22 +44,27 @@ async function seed(
     tags?: string[][];
   }>,
 ): Promise<void> {
-  await writeChatRumors(
-    COMMUNITY,
-    rows.map((r) => ({
-      rumorId: rumorId(),
-      author: r.author ?? THEM,
-      kind: r.kind ?? KIND_MESSAGE,
-      content: "hi",
-      tags: r.tags ?? [],
-      createdAt: r.at,
-      ms: r.at * 1000,
-      channel: CHANNEL,
-    })),
-    // The write refuses an already-expired rumor, so seed against a clock
-    // BEFORE the deadlines the tests then read past.
-    0,
-  );
+  // The write refuses an already-expired rumor and one dated more than an hour
+  // ahead of its clock (CORD-03 §3), so each row is seeded against ITS OWN
+  // time — before any deadline the tests then read past, and never ahead.
+  for (const r of rows) {
+    await writeChatRumors(
+      COMMUNITY,
+      [
+        {
+          rumorId: rumorId(),
+          author: r.author ?? THEM,
+          kind: r.kind ?? KIND_MESSAGE,
+          content: "hi",
+          tags: r.tags ?? [],
+          createdAt: r.at,
+          ms: r.at * 1000,
+          channel: CHANNEL,
+        },
+      ],
+      r.at,
+    );
+  }
 }
 
 const summary = (after: number, selfPubkey = ME) =>
