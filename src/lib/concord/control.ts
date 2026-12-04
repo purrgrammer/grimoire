@@ -660,6 +660,26 @@ export async function prepareControlFold(
   if (needsRolesV2(editions, communityId)) await loadRolesV2();
 }
 
+/**
+ * Narrow to the compaction snapshot entity by entity, as `headCandidates`'
+ * snapshot arm does: an entity with a re-wrapped edition folds from those
+ * alone; one the Refounding has not re-wrapped yet (it is resumable, not
+ * atomic — CORD-06 §5) keeps every edition held, so a half-published
+ * compaction never strips a Grant, `@everyone` or the Banlist.
+ */
+function snapshotPerEntity(
+  editions: ParsedEdition[],
+  snapshotIds: Set<string>,
+): ParsedEdition[] {
+  const key = (e: ParsedEdition) => `${e.vsk}:${bytesToHex(e.entityId)}`;
+  const compacted = new Set<string>();
+  for (const e of editions)
+    if (snapshotIds.has(e.opened.rumorId)) compacted.add(key(e));
+  return editions.filter(
+    (e) => !compacted.has(key(e)) || snapshotIds.has(e.opened.rumorId),
+  );
+}
+
 /** Fold-once memo, keyed on the community + the exact edition set. */
 const foldMemo = new Map<string, FoldedControl>();
 
@@ -710,9 +730,7 @@ export function foldControlState(
   // the compaction left dangling, seat a stale head and report it incomplete
   // on every sweep (CORD-06 §3).
   const v2 = foldRolesV2(
-    snapshotIds
-      ? editions.filter((e) => snapshotIds.has(e.opened.rumorId))
-      : editions,
+    snapshotIds ? snapshotPerEntity(editions, snapshotIds) : editions,
     communityId,
     ownerHex,
     tracking,

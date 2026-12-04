@@ -737,4 +737,14 @@ describe("inputs the adapter must hand over (review of #476)", () => {
     expect(folded.metadata?.name).toBe("NEW4");
     expect(folded.incomplete).toEqual([]);
   });
+
+  it("keeps an entity the Refounding has not re-wrapped yet (CORD-06 §5)", () => {
+    // Half a compaction: @everyone and the Role made it into the new epoch,
+    // the admin's Grant did not. Its old-epoch copy still stands.
+    const c = v2Community();
+    const { admin, events } = activated(c);
+    const folded = fold(c, events, true, [events[0], events[1]]);
+    expect(folded.rolesV2).toBe(true);
+    expect(hasPermission(folded.roster, admin.pk, Permissions.BAN)).toBe(true);
+  });
 });
