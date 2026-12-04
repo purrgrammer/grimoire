@@ -230,4 +230,34 @@ describe("collapse while timed out (CORD-04 §8)", () => {
     expect(timeline.messages).toHaveLength(2);
     expect([...timeline.collapsed]).toEqual([[during.rumorId, "timeout"]]);
   });
+
+  it("shows those posts again once the Timeout has ended (review of #479)", () => {
+    const c = v2Community();
+    const s = setup(c);
+    const target = actor();
+    const folded = fold(c, s.events);
+    // An hour-long Timeout two days ago, and a post inside it.
+    const from = NOW - 2 * DAY;
+    const timeouts = timeoutsOf(folded, [
+      timeout(s.mod, target.pk, from + 3600, s.vac, from),
+    ]);
+    const channel = bytesToHex(random32());
+    const during = {
+      rumorId: bytesToHex(random32()),
+      author: target.pk,
+      kind: KIND_MESSAGE,
+      content: "x",
+      tags: [],
+      createdAt: from + 600,
+      ms: (from + 600) * 1000,
+      channelIdHex: channel,
+      epoch: 0n,
+    } as OpenedChat;
+    const timeline = foldTimeline(
+      [during],
+      chatModerationOf(folded, c.cid, channel, timeouts),
+      NOW,
+    );
+    expect(timeline.collapsed.size).toBe(0);
+  });
 });

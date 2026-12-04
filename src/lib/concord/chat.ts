@@ -326,6 +326,7 @@ export function chatModerationOf(
   communityId: Uint8Array,
   channelIdHex?: string,
   timeouts?: ReadonlyMap<string, MemberTimeout>,
+  nowSecs: number = Math.floor(Date.now() / 1000),
 ): ChatModeration {
   return {
     banned: folded.banned,
@@ -351,9 +352,16 @@ export function chatModerationOf(
       : {}),
     ...(timeouts && timeouts.size > 0
       ? {
-          timedOut: (author: string, atSecs: number) =>
-            author !== folded.ownerHex &&
-            timeoutRunsAt(timeouts.get(author), atSecs),
+          // A Timeout "runs only while `until` is in the future" (CORD-04
+          // §8): once it ends, what was posted during it shows again.
+          timedOut: (author: string, atSecs: number) => {
+            const t = timeouts.get(author);
+            return (
+              author !== folded.ownerHex &&
+              timeoutRunsAt(t, nowSecs) &&
+              timeoutRunsAt(t, atSecs)
+            );
+          },
         }
       : {}),
   };

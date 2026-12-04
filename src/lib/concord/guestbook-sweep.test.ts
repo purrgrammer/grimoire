@@ -302,7 +302,7 @@ describe("sweepGuestbook", () => {
     expect(await sweepGuestbook(c, { pool })).toHaveLength(0);
     expect(
       await db.concordKv.get(
-        `guestbook-cursor:${guestbookScopeKey(c, relay.url)}`,
+        `guestbook-cursor-v2:${guestbookScopeKey(c, relay.url)}`,
       ),
     ).toBeUndefined();
   });
