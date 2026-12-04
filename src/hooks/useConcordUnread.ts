@@ -181,7 +181,7 @@ interface FoldOfCommunity {
   banned: ReadonlySet<string>;
   /** The community and its fold, for its Channels' Writers ledger judges. */
   source: { community: Community; folded: FoldedControl };
-  /** What of the fold the judges read, as a string: its identity here. */
+  /** The fold's identity, as the live query's key: its judges change with it. */
   stamp: string;
 }
 
@@ -255,10 +255,22 @@ async function foldsOfCommunities(
       channelIds: channels.map((ch) => ch.idHex.toLowerCase()),
       banned: folded.banned,
       source: { community, folded },
-      stamp: channels.map((ch) => ch.writersStamp ?? "").join("|"),
+      // The judges read the Roster too (who manages, who may send), so the
+      // fold's own identity keys them, not only its ledger.
+      stamp: `${foldIdOf(folded)}`,
     });
   }
   return found;
+}
+
+const foldIds = new WeakMap<FoldedControl, number>();
+let nextFoldId = 0;
+
+/** A fold's identity as a number, for a string key. */
+function foldIdOf(folded: FoldedControl): number {
+  let id = foldIds.get(folded);
+  if (id === undefined) foldIds.set(folded, (id = ++nextFoldId));
+  return id;
 }
 
 /** Identity of a fold map by CONTENT — every part of it is rebuilt per read. */

@@ -111,3 +111,48 @@ describe("folding five full Channels", () => {
     expect(Math.min(...counts)).toBeGreaterThan(0);
   });
 });
+
+describe("folds that review nothing (review of the first cut)", () => {
+  it("leaves the budget to what managers' folds recorded", () => {
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const community = "22".repeat(32);
+    const body = "y".repeat(45_000);
+    const posts = (channel: string): OpenedChat[] =>
+      Array.from({ length: 90 }, (_, i) => ({
+        rumorId: `${channel}-${i.toString().padStart(3, "0")}`,
+        author: (i % 2 ? "a" : "b").repeat(64),
+        kind: 9,
+        content: body,
+        tags: [],
+        ms: (nowSecs - 60 - i) * 1000,
+        createdAt: nowSecs - 60 - i,
+        channelIdHex: channel,
+        epoch: 0n,
+      }));
+    const moderation = (channel: string, reviews: boolean): ChatModeration => ({
+      banned: new Set(),
+      canDelete: () => false,
+      canSetTimer: () => false,
+      judgeWrite: () => "held",
+      ...(reviews ? { reviewsHeld: true, self: "ff".repeat(32) } : {}),
+      heldScope: { communityIdHex: community, channelIdHex: channel },
+    });
+    const channels = ["c1", "c2", "c3", "c4", "c5"];
+    const heldIn = (ch: string, reviews: boolean) =>
+      [
+        ...foldTimeline(
+          posts(ch),
+          moderation(ch, reviews),
+          nowSecs,
+        ).collapsed.values(),
+      ].filter((r) => r === "held").length;
+    for (let round = 0; round < 2; round++) {
+      for (const ch of channels) heldIn(ch, true);
+    }
+    const before = heldIn("c1", true);
+    // A search folds every Channel with no reader: nothing it holds is kept,
+    // and it must not erase what the manager's folds hold.
+    for (const ch of channels) heldIn(ch, false);
+    expect(heldIn("c1", true)).toBe(before);
+  });
+});

@@ -1123,7 +1123,10 @@ export function foldTimeline(
       kept.push(ev);
     }
     // Then the Community's 16 MiB, across the Channels this session folded.
-    const scope = moderation?.heldScope;
+    // Only a fold that reviews held posts records or reads it: a search, or a
+    // fold for a reader who manages nothing, holds nothing and must not erase
+    // what a manager's fold recorded.
+    const scope = moderation?.reviewsHeld ? moderation.heldScope : undefined;
     if (scope) {
       let channels = heldSizes.get(scope.communityIdHex);
       if (!channels)
