@@ -43,6 +43,10 @@ import { EmojiPickerDialog } from "@/components/chat/EmojiPickerDialog";
 import { resolveChannel } from "@/services/concord-channel-resolve";
 import { CallControls } from "@/components/call/CallControls";
 import { CallStage } from "@/components/call/CallStage";
+import {
+  announcesPresenceAt,
+  LOCKED_CALL_ERROR,
+} from "@/lib/concord/call-sync";
 import { useRoomSpeakers } from "@/components/call/useRoomSpeakers";
 import { useRoomTracks } from "@/components/call/useRoomTracks";
 import { useCallWindowKeys } from "@/components/call/useCallWindowKeys";
@@ -127,7 +131,14 @@ export function CallViewer({
     }
   }, [target, account, windowId]);
 
-  const error = joinError ?? (isThisCall ? call.error : undefined);
+  // A Locked channel's presence moves to its writer address, which grimoire
+  // doesn't write yet: say so before anyone tries (CORD-03 §1).
+  const locked =
+    target !== undefined && !connected && !announcesPresenceAt(target.channel);
+  const error =
+    joinError ??
+    (isThisCall ? call.error : undefined) ??
+    (locked ? LOCKED_CALL_ERROR : undefined);
 
   // Per-window keys (issue #21). The room is named by its channel id, which is
   // what the channel's own "copy chat ID" copies.
@@ -191,7 +202,10 @@ export function CallViewer({
         onJoin={() => void join()}
         onLeave={() => void leaveCall()}
         canJoin={
-          Boolean(target) && Boolean(account?.signer) && callsSupported()
+          Boolean(target) &&
+          Boolean(account?.signer) &&
+          callsSupported() &&
+          !locked
         }
         joinLabel={fold.present.length > 0 ? "Join call" : "Start a call"}
         hand={{

@@ -39,6 +39,7 @@ import {
 } from "@/lib/concord/voice";
 import { subscribeEphemeral } from "@/services/concord-ephemeral";
 import { publishWrap } from "@/services/concord-publish";
+import { announcesPresenceAt } from "@/lib/concord/call-sync";
 
 /** How often the fold is recomputed so stale members age out on their own. */
 const DECAY_MS = VOICE_STALE_MS / 6;
@@ -70,6 +71,8 @@ interface ChannelPresence {
    * a reopen) must reach presence already being listened to.
    */
   channel?: Channel;
+  /** The addresses the shared REQ listens at, joined: a lock adds one. */
+  addresses?: string;
   release?: () => void;
   decay?: ReturnType<typeof setInterval>;
 }
@@ -149,11 +152,17 @@ export function watchChannelVoice(
   if (watchers.onReaction) state.reactionWatchers.add(watchers.onReaction);
   state.subscribers += 1;
 
-  if (state.subscribers === 1) {
-    state.release = subscribeEphemeral(relays, [streamPk], (event) =>
+  // A Locked window's presence moves to its writer address (CORD-03 §1), so
+  // that is listened at too; a newer view that moves the ledger re-subscribes.
+  const addresses = presenceAddresses(channel);
+  const key = addresses.join(",");
+  if (state.subscribers === 1 || state.addresses !== key) {
+    state.release?.();
+    state.addresses = key;
+    state.release = subscribeEphemeral(relays, addresses, (event) =>
       ingest(state, state.channel ?? channel, event),
     );
-    state.decay = setInterval(() => recompute(state), DECAY_MS);
+    state.decay ??= setInterval(() => recompute(state), DECAY_MS);
   }
   // Re-fold against the clock BEFORE seeding. The kept memory can be older than
   // the staleness window — a community reopened an hour later — and the decay
@@ -175,6 +184,7 @@ export function watchChannelVoice(
     if (state.subscribers > 0) return;
     state.release?.();
     state.release = undefined;
+    state.addresses = undefined;
     clearInterval(state.decay);
     state.decay = undefined;
     // The `latest` map is deliberately KEPT: it is what lets the next
@@ -183,14 +193,43 @@ export function watchChannelVoice(
   };
 }
 
+/**
+ * Where a channel's call presence is listened for: the read address, and
+ * while the live window is Locked its writer address too (CORD-03 §1:
+ * presence moves with everything else).
+ */
+function presenceAddresses(channel: Channel): string[] {
+  const out = [channel.current.group.pk];
+  if (channel.readQuiet?.live) {
+    for (const w of channel.writers ?? []) if (w.live) out.push(w.pk);
+  }
+  return out;
+}
+
 function ingest(
   state: ChannelPresence,
   channel: Channel,
   event: NostrEvent,
 ): void {
+  // A writer address signs its wraps and encrypts under the READ key; the
+  // rumor commits that window's `wepoch` (CORD-03 §1, §3).
+  const writer =
+    event.pubkey === channel.current.group.pk
+      ? undefined
+      : channel.writers?.find((w) => w.pk === event.pubkey);
+  if (event.pubkey !== channel.current.group.pk && !writer) return;
   let opened;
   try {
-    opened = openWrap(event, channel.current.group);
+    opened = openWrap(
+      event,
+      writer
+        ? {
+            pk: writer.pk,
+            convKey: channel.current.group.convKey,
+            restricted: true,
+          }
+        : channel.current.group,
+    );
   } catch {
     return; // not ours, or malformed
   }
@@ -198,7 +237,12 @@ function ingest(
   try {
     // Same binding every Chat rumor commits: no keyholder can splice one
     // author's presence into a channel or epoch they never claimed.
-    checkChannelBinding(opened, channel.idHex, channel.current.epoch);
+    checkChannelBinding(
+      opened,
+      channel.idHex,
+      channel.current.epoch,
+      writer?.epoch,
+    );
   } catch {
     return;
   }
@@ -208,10 +252,17 @@ function ingest(
   if (entry.ms > Date.now() + MAX_SKEW_MS) return;
   // A Locked window's presence is judged like any other write before it is
   // counted (CORD-03 §1): at the read address only the owner, a manager, or
-  // a CONNECT holder inside the move's grace shows.
+  // a CONNECT holder inside the move's grace shows; at the writer address,
+  // only what its certificate covers. A writer address with no judge stands
+  // nothing.
+  if (writer && !channel.presenceStands) return;
   if (
     channel.presenceStands &&
-    !channel.presenceStands(entry.author, entry.ms)
+    !channel.presenceStands(
+      entry.author,
+      entry.ms,
+      writer ? { tags: opened.tags, writerAddress: writer.pk } : undefined,
+    )
   ) {
     return;
   }
@@ -256,6 +307,10 @@ export async function publishPresence(opts: {
   emojiTags?: string[][];
 }): Promise<void> {
   const { channel } = opts;
+  // In a Locked window presence moves to the writer address, which grimoire
+  // doesn't write yet: announcing at the read address would be a write the
+  // ledger moved away (CORD-03 §1), so nothing is announced at all.
+  if (!announcesPresenceAt(channel)) return;
   const rumor = buildRumor({
     kind: KIND_VOICE_PRESENCE,
     content: opts.status,

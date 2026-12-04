@@ -50,7 +50,14 @@ import {
   readPublishing,
   setActiveRoom,
 } from "@/services/call-room";
-import { decideCallSync } from "@/lib/concord/call-sync";
+import {
+  announcesPresenceAt,
+  decideCallSync,
+  liveCallChannel,
+  LOCKED_CALL_ERROR,
+  nextCallView,
+} from "@/lib/concord/call-sync";
+import { resolveChannel } from "@/services/concord-channel-resolve";
 import { random32, voiceSenderKey } from "@/lib/concord/derive";
 import type { StreamSigner } from "@/lib/concord/stream";
 import type { Channel, Community } from "@/lib/concord/types";
@@ -209,6 +216,13 @@ export async function joinCall(opts: {
       error:
         "This browser cannot encrypt call media, and Concord calls are never sent unencrypted.",
     });
+    return;
+  }
+  if (!announcesPresenceAt(opts.channel)) {
+    // Presence is how a call is found and how keys are handed out (CORD-07
+    // §3–§5); in a Locked window it moves to the writer address, which
+    // grimoire doesn't write yet (CORD-03 §1, the #482 guard).
+    patch({ status: "failed", error: LOCKED_CALL_ERROR });
     return;
   }
   await hangUpAny();
@@ -499,9 +513,41 @@ function syncKeys(call: ActiveCall): void {
   }
 }
 
+/**
+ * Move the call onto the channel as the store now folds it, and say whether
+ * it may still announce there. The viewer's `syncCall` does this too, but only
+ * while the community's window is open; a lock must reach a call either way.
+ */
+async function refreshView(call: ActiveCall): Promise<boolean> {
+  let resolved: Channel | undefined;
+  try {
+    resolved = (await resolveChannel(call.community.idHex, call.channel.idHex))
+      .channel;
+  } catch {
+    // Still catching up, or the list moved: keep the view held.
+  }
+  const next = nextCallView(call.channel, resolved);
+  if (active === call) call.channel = next.channel;
+  return next.announces;
+}
+
 /** Announce ourselves now, and schedule the next beat (§4). */
 function beat(call: ActiveCall): void {
   if (active !== call) return;
+  void refreshView(call).then((announces) => {
+    if (active !== call) return;
+    if (!announces) {
+      if (!call.moving) void leaveCall(LOCKED_CALL_ERROR);
+      return;
+    }
+    announce(call);
+  });
+  clearTimeout(call.heartbeat);
+  call.heartbeat = setTimeout(() => beat(call), heartbeatDelayMs());
+}
+
+/** One heartbeat's publish. */
+function announce(call: ActiveCall): void {
   void publishPresence({
     relays: call.community.relays,
     channel: call.channel,
@@ -512,8 +558,6 @@ function beat(call: ActiveCall): void {
     broker: call.token.origin,
     hand: store().get(callStateAtom).handRaised,
   }).catch(() => undefined);
-  clearTimeout(call.heartbeat);
-  call.heartbeat = setTimeout(() => beat(call), heartbeatDelayMs());
 }
 
 /** §5 split healing: move to the origin the tie-break says the call is on. */
@@ -530,6 +574,14 @@ async function maybeMigrate(
   );
   if (!target) return;
   call.moving = true;
+  // Rejoin on the channel as it stands now, never the view captured at join:
+  // a lock since then means there is no call to move to.
+  if (!(await refreshView(call))) {
+    call.moving = false;
+    if (active === call) await leaveCall(LOCKED_CALL_ERROR);
+    return;
+  }
+  if (active !== call) return;
   const tried = new Set(call.triedBrokers);
   const opts: ConnectOptions = {
     community: call.community,
@@ -719,7 +771,16 @@ export async function syncCall(input: {
     },
     ...input,
   });
-  if (decision.action === "stay") return;
+  if (decision.action === "stay") {
+    // Keep the call on the live view of its channel: the heartbeat, the
+    // presence judge and a broker migration all read `call.channel`, and the
+    // view captured at join goes stale when the Writers ledger moves.
+    const live = liveCallChannel(call.channel, input.channels);
+    if (!live) return;
+    call.channel = live;
+    if (!announcesPresenceAt(live)) await leaveCall(LOCKED_CALL_ERROR);
+    return;
+  }
 
   if (decision.action === "leave") {
     const why =
