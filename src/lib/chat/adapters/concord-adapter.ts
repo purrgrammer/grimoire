@@ -984,7 +984,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         identifier.channelId,
         undefined,
         undefined,
-        writerContextOf(community),
+        await this.writerContext(community, folded),
       ).judgeWrite;
       if (!judge) return false;
       const verdict = judge({

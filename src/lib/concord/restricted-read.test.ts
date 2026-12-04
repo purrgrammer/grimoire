@@ -47,7 +47,10 @@ import {
 import type { Channel, Community } from "./types";
 import { buildWireSpec } from "./wire-spec";
 import { writerCertificateId } from "./writers";
+import { ConcordAdapter } from "@/lib/chat/adapters/concord-adapter";
 import { syncChannel } from "@/services/concord-channel-sync";
+import { writeChatRumors, writeOpened } from "@/services/concord-rumor-store";
+import type { Conversation } from "@/types/chat";
 import { writerDeparturesOf } from "@/services/concord-members";
 import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 import {
@@ -485,5 +488,69 @@ describe("held posts, departures and take-backs (CORD-03 §1)", () => {
     expect(
       foldAs(r, opened, { departures }).messages.map((m) => m.content),
     ).toEqual(["before"]);
+  });
+
+  it("previews no reply target a departure holds (review of #484)", async () => {
+    const r = restricted();
+    const alice = actor();
+    const now = Date.now();
+    const [after] = await openChatBatch(
+      [
+        await wrap(r, alice, now - MIN, {
+          writer: true,
+          tags: [
+            ["wepoch", "1"],
+            ["wcert", cert(r, alice.pk)],
+          ],
+          content: "after",
+        }),
+      ],
+      r.channel,
+    );
+    await writeChatRumors(r.c.cidHex, [{ ...after, channel: r.channel.idHex }]);
+    const plane = (ev: OpenedEvent) => ({
+      ...ev,
+      wrapId: ev.rumorId,
+      streamPk: "aa".repeat(32),
+      sealKind: KIND_SEAL_ENCRYPTED,
+      seal: {} as NostrEvent,
+    });
+    await writeOpened(
+      r.c.cidHex,
+      [
+        plane({
+          rumorId: "03".repeat(32),
+          author: r.c.owner.pk,
+          kind: 3309,
+          content: "",
+          tags: [["p", alice.pk]],
+          ms: now - 5 * MIN,
+          createdAt: Math.floor((now - 5 * MIN) / 1000),
+        }),
+        plane({
+          rumorId: "04".repeat(32),
+          author: alice.pk,
+          kind: 3306,
+          content: "join",
+          tags: [],
+          ms: now - 4 * MIN,
+          createdAt: Math.floor((now - 4 * MIN) / 1000),
+        }),
+      ],
+      "guestbook",
+    );
+    const adapter = new ConcordAdapter();
+    (adapter as unknown as { resolve: () => Promise<unknown> }).resolve =
+      async () => ({
+        community: r.community,
+        channel: r.channel,
+        folded: r.folded,
+      });
+    const conversation = {
+      id: `${r.c.cidHex}:${r.channel.idHex}`,
+    } as Conversation;
+    expect(
+      await adapter.loadReplyMessage(conversation, { id: after.rumorId }),
+    ).toBeNull();
   });
 });
