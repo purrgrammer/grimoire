@@ -14,9 +14,12 @@ import {
   isLive,
   liveEntries,
   canonical32,
+  canonicalSnapshotBytes,
   mergeCommunityLists,
   parseCommunityList,
   rehydrateCommunity,
+  revOf,
+  sortChannelsByIdBytes,
   type CommunityList,
   type CommunityListEntry,
   type JoinMaterial,
@@ -544,7 +547,11 @@ describe("mergeCommunityLists and key material", () => {
       },
       { entries: [entryOf(jm)], tombstones: [] },
     ]);
-    expect(merged.entries[0].seed).toEqual(jm);
+    // The two are ONE snapshot as §8 decodes them — the embedded copy inherits
+    // the entry's id — so either object may come back; the bytes must match.
+    expect(canonicalSnapshotBytes(merged.entries[0].seed!, community_id)).toBe(
+      canonicalSnapshotBytes(jm, community_id),
+    );
   });
 
   it("unions private channel keys instead of picking one snapshot", () => {
@@ -606,5 +613,193 @@ describe("mergeCommunityLists and key material", () => {
       { entries: [withChannels(jm, [revoked])], tombstones: [] },
     ]);
     expect(merged.entries[0].current.channels).toEqual([]);
+  });
+});
+
+describe("canonicalSnapshotBytes (CORD-02 §8, the tie-break)", () => {
+  const b64 = (hex: string) =>
+    btoa(String.fromCharCode(...hex32(hex)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+  it("inherits the entry's id when the embedded snapshot omits it", () => {
+    const jm = makeJoinMaterial();
+    const { community_id, ...withoutId } = jm;
+    expect(canonicalSnapshotBytes(withoutId, community_id)).toBe(
+      canonicalSnapshotBytes(jm, community_id),
+    );
+    expect(canonicalSnapshotBytes(withoutId, community_id)).toContain(
+      `"community_id":"${community_id}"`,
+    );
+  });
+
+  it("is independent of key order and of the spelling of named fields", () => {
+    const jm = makeJoinMaterial({
+      channels: [chan("aa".repeat(32), 1, "bb".repeat(32))],
+    });
+    const shuffled: JoinMaterial = {
+      name: jm.name,
+      channels: [
+        { name: "c", epoch: 1, key: b64("bb".repeat(32)), id: "AA".repeat(32) },
+      ],
+      relays: jm.relays,
+      root_epoch: jm.root_epoch,
+      community_root: b64(jm.community_root),
+      owner_salt: jm.owner_salt,
+      owner: jm.owner.toUpperCase(),
+    };
+    expect(canonicalSnapshotBytes(shuffled, jm.community_id)).toBe(
+      canonicalSnapshotBytes(jm, jm.community_id),
+    );
+    // …and every named value is spelled as 64 lowercase hex in the result.
+    expect(canonicalSnapshotBytes(shuffled, jm.community_id)).toContain(
+      `"key":"${"bb".repeat(32)}"`,
+    );
+  });
+
+  it("carries unknown fields as they are, sorted among the known keys", () => {
+    const jm = makeJoinMaterial();
+    const bytes = canonicalSnapshotBytes(
+      { ...jm, zz_future: b64("cd".repeat(32)), aa_future: { y: 1, x: 2 } },
+      jm.community_id,
+    );
+    expect(bytes.startsWith('{"aa_future":{"x":2,"y":1},"channels":')).toBe(
+      true,
+    );
+    expect(bytes.endsWith(`"zz_future":"${b64("cd".repeat(32))}"}`)).toBe(true);
+    expect(bytes).not.toContain(" ");
+  });
+});
+
+describe("revOf (CORD-02 §8)", () => {
+  it("reads absent as 0 and bounds what it accepts", () => {
+    const jm = makeJoinMaterial();
+    expect(revOf(jm)).toBe(0);
+    expect(revOf({ ...jm, rev: 3 })).toBe(3);
+    expect(revOf({ ...jm, rev: 2 ** 53 - 1 })).toBe(2 ** 53 - 1);
+    // Above 2^53 − 1 reads as 0, per the spec; so does anything no conformant
+    // writer produces.
+    expect(revOf({ ...jm, rev: 2 ** 53 })).toBe(0);
+    expect(revOf({ ...jm, rev: -1 })).toBe(0);
+    expect(revOf({ ...jm, rev: 1.5 })).toBe(0);
+    expect(revOf({ ...jm, rev: "7" as unknown as number })).toBe(0);
+  });
+});
+
+describe("mergeCommunityLists and revisions (CORD-02 §8)", () => {
+  it("lets the higher revision win within one epoch, whatever the bytes say", () => {
+    const jm = makeJoinMaterial({ name: "A" });
+    // "Z" sorts after "A", so bytes alone would keep the stale copy.
+    const revised = { ...jm, name: "Z", rev: 1 };
+    for (const order of [
+      [entryOf(jm), entryOf(revised)],
+      [entryOf(revised), entryOf(jm)],
+    ]) {
+      const merged = mergeCommunityLists(
+        order.map((entry) => ({ entries: [entry], tombstones: [] })),
+      );
+      expect(merged.entries[0].current.name).toBe("Z");
+      expect(merged.entries[0].current.rev).toBe(1);
+    }
+  });
+
+  it("ranks revision above generation", () => {
+    // A revision is a writer's explicit word that it built on what it read;
+    // the fragment-over-legacy rank is only a guess about staleness.
+    const jm = makeJoinMaterial({ name: "Fragment" });
+    const legacy = { ...jm, name: "Legacy", rev: 2 };
+    const merged = mergeCommunityLists([
+      { list: { entries: [entryOf(jm)], tombstones: [] }, rank: 0 },
+      { list: { entries: [entryOf(legacy)], tombstones: [] }, rank: 1 },
+    ]);
+    expect(merged.entries[0].current.name).toBe("Legacy");
+  });
+
+  it("still lets a higher epoch beat a higher revision", () => {
+    const jm = makeJoinMaterial({ root_epoch: 1 });
+    const merged = mergeCommunityLists([
+      { entries: [entryOf({ ...jm, rev: 9 })], tombstones: [] },
+      { entries: [entryOf({ ...jm, root_epoch: 2 })], tombstones: [] },
+    ]);
+    expect(merged.entries[0].current.root_epoch).toBe(2);
+  });
+
+  it("falls back to the lowest canonical bytes at an equal revision", () => {
+    const jm = makeJoinMaterial({ name: "B" });
+    const merged = mergeCommunityLists([
+      { entries: [entryOf({ ...jm, name: "B", rev: 1 })], tombstones: [] },
+      { entries: [entryOf({ ...jm, name: "A", rev: 1 })], tombstones: [] },
+    ]);
+    expect(merged.entries[0].current.name).toBe("A");
+  });
+
+  it("applies the same order to the seed", () => {
+    const jm = makeJoinMaterial({ name: "Old" });
+    const merged = mergeCommunityLists([
+      {
+        entries: [entryOf({ ...jm, root_epoch: 3 }, { seed: jm })],
+        tombstones: [],
+      },
+      {
+        entries: [
+          entryOf({ ...jm, root_epoch: 3 }, { seed: { ...jm, rev: 1 } }),
+        ],
+        tombstones: [],
+      },
+    ]);
+    expect(merged.entries[0].seed?.rev).toBe(1);
+  });
+});
+
+describe("channel order (CORD-02 §8: by id bytes, never spelling)", () => {
+  // Byte 0x00 opens as "A" in base64url, byte 0xd0 as "0" — and "0" sorts
+  // before "A" as a string while 0x00 sorts before 0xd0 as bytes.
+  const low = "00".repeat(32);
+  const high = "d0" + "00".repeat(31);
+  const b64 = (hex: string) =>
+    btoa(String.fromCharCode(...hex32(hex)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+  it("sorts by the decoded bytes whatever the spelling", () => {
+    expect(b64(high) < b64(low)).toBe(true); // the trap
+    expect(
+      sortChannelsByIdBytes([chan(b64(high), 0), chan(b64(low), 0)]).map(
+        (c) => c.id,
+      ),
+    ).toEqual([b64(low), b64(high)]);
+    expect(
+      sortChannelsByIdBytes([chan(high, 0), chan(low, 0)]).map((c) => c.id),
+    ).toEqual([low, high]);
+  });
+
+  it("keeps an unreadable id last, in arrival order, rather than dropping it", () => {
+    const sorted = sortChannelsByIdBytes([
+      chan("??", 0),
+      chan(high, 0),
+      chan("!!", 0),
+      chan(low, 0),
+    ]);
+    expect(sorted.map((c) => c.id)).toEqual([low, high, "??", "!!"]);
+  });
+
+  it("orders a merged key set by bytes, not by which side arrived first", () => {
+    const jm = makeJoinMaterial();
+    const merged = mergeCommunityLists([
+      {
+        entries: [entryOf({ ...jm, channels: [chan(high, 0)] })],
+        tombstones: [],
+      },
+      {
+        entries: [entryOf({ ...jm, channels: [chan(low, 0)] })],
+        tombstones: [],
+      },
+    ]);
+    expect(merged.entries[0].current.channels.map((c) => c.id)).toEqual([
+      low,
+      high,
+    ]);
   });
 });

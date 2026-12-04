@@ -37,6 +37,7 @@ import {
   joinTags,
   JOIN_RUMOR,
   LIST_MAX_BYTES,
+  reviseEntry,
   serializeCommunityList,
 } from "@/lib/concord/join";
 import {
@@ -126,6 +127,13 @@ interface ListWrite {
  * A member with no List at all gets the retired kind, which is what the
  * ecosystem reads today; one holding only fragments gets a fragment, because
  * re-minting a generation they have migrated off is not this client's call.
+ *
+ * Whichever documents are written, the joined membership itself is ONE entry
+ * built from every copy read (§8: a writer MUST build its snapshot from what it
+ * read — every channel key, every unknown field) plus the bundle, with `rev`
+ * stamped against the newest copy ({@link reviseEntry}). The join ranks below
+ * every copy read, so at an equal epoch the read snapshot is the base and the
+ * bundle only adds to it; a bundle at a fresher epoch still wins outright.
  */
 function planWrites(
   slots: WriteSlot[],
@@ -137,6 +145,30 @@ function planWrites(
     return [{ kind: KIND_COMMUNITY_LIST_LEGACY, d: "", list: justJoined }];
   }
 
+  // Fragments outrank the retired generation at equal epoch and revision, as
+  // the reader ranks them (`syncCommunities`); the join ranks below both.
+  const ranked = slots.map((slot) => ({
+    list: slot.list,
+    rank: slot.kind === KIND_COMMUNITY_LIST_LEGACY ? 1 : 0,
+  }));
+  const findEntry = (list: CommunityList) =>
+    list.entries.find((e) => e.community_id?.toLowerCase() === communityId);
+  const read = findEntry(mergeCommunityLists(ranked));
+  const joined = reviseEntry(
+    read,
+    findEntry(mergeCommunityLists([...ranked, { list: justJoined, rank: 2 }]))!,
+  );
+  /** `list` with the joined membership in place of whatever it held for it. */
+  const withJoined = (list: CommunityList): CommunityList => ({
+    ...list,
+    entries: [
+      ...list.entries.filter(
+        (e) => e.community_id?.toLowerCase() !== communityId,
+      ),
+      joined,
+    ],
+  });
+
   const fragments = slots.filter((slot) => slot.kind === KIND_COMMUNITY_LIST);
   const legacy = slots.find((slot) => slot.kind === KIND_COMMUNITY_LIST_LEGACY);
   const writes: ListWrite[] = [];
@@ -145,18 +177,12 @@ function planWrites(
     writes.push({
       kind: KIND_COMMUNITY_LIST_LEGACY,
       d: "",
-      list: mergeCommunityLists([
-        ...slots.map((slot) => ({ list: slot.list })),
-        { list: justJoined },
-      ]),
+      list: withJoined(mergeCommunityLists(ranked)),
       // Convergence is what the union buys, and it is worth exactly one event.
       // A union that outgrows one drops back to this document's own contents
       // plus the join: the generations stay apart, which is the state we were
       // already in, rather than the member being unable to join at all.
-      ifTooLarge: mergeCommunityLists([
-        { list: legacy.list },
-        { list: justJoined },
-      ]),
+      ifTooLarge: withJoined(legacy.list),
       replaces: legacy,
     });
   }
@@ -184,10 +210,7 @@ function planWrites(
     writes.push({
       kind: KIND_COMMUNITY_LIST,
       d: fragment.d,
-      list: mergeCommunityLists([
-        { list: fragment.list },
-        { list: justJoined },
-      ]),
+      list: withJoined(fragment.list),
       replaces: fragment,
     });
   }
@@ -243,8 +266,11 @@ async function writeMembership(
   // NIP-44 plaintext understates it by roughly a third, so a List that passes a
   // plaintext check can still be refused by every relay — freezing the member's
   // memberships at their last accepted state with no error raised anywhere.
+  // And measured in BYTES, which is what a relay counts: `.length` is UTF-16
+  // units, which undercounts every non-ASCII character in a name or a relay URL.
+  const utf8 = new TextEncoder();
   const fits = (event: NostrEvent) =>
-    JSON.stringify(event).length <= LIST_MAX_BYTES;
+    utf8.encode(JSON.stringify(event)).length <= LIST_MAX_BYTES;
 
   const signed: NostrEvent[] = [];
   for (const write of planWrites(slots, entry, communityId)) {
