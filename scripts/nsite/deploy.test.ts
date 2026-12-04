@@ -13,7 +13,7 @@ import { join } from "node:path";
  */
 
 const script = join(__dirname, "deploy.sh");
-const noopOutput = readFileSync(join(__dirname, "fixtures/noop.log"), "utf8");
+const noopOutput = readFileSync(join(__dirname, "fixtures/noop-output.txt"), "utf8");
 
 /** A stand-in nsyte that prints `output` and exits with `code`. */
 function fakeNsyte(output: string, code: number): string {
