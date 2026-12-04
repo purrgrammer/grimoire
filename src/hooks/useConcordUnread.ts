@@ -13,6 +13,7 @@
 
 import { useEffect, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import Dexie, { type ObservabilitySet } from "dexie";
 import { use$ } from "applesauce-react/hooks";
 
 import {
@@ -24,7 +25,9 @@ import {
   channelUnreadSummary,
   type ChannelUnread,
 } from "@/services/concord-rumor-store";
-import { readStoredState } from "@/services/concord-state";
+import { foldStoredControl, readStoredState } from "@/services/concord-state";
+import { controlWriteTouches } from "@/services/concord-channel-resolve";
+import { channelsView } from "@/lib/concord/channels";
 import { guestbookRowCount, queryPlane } from "@/services/concord-rumor-store";
 import { rowJudgesOf, type RowStands } from "@/services/concord-writer-judge";
 import accountManager from "@/services/accounts";
@@ -115,11 +118,28 @@ export function useConcordUnreadTotals(
   const communityKey = communities
     .map((c) => `${c.idHex}@${c.rootEpoch}`)
     .join(",");
+  // Bumped by every committed write that can move one of these communities'
+  // Control folds (a ledger edition among them), so their totals follow the
+  // ledger rather than the fold read when the sidebar first rendered.
+  const [controlVersion, setControlVersion] = useState(0);
+  useEffect(() => {
+    const ids = communityKey
+      .split(",")
+      .filter(Boolean)
+      .map((entry) => entry.split("@")[0]);
+    const onWrite = (parts: ObservabilitySet) => {
+      if (controlWriteTouches(parts, ids)) setControlVersion((v) => v + 1);
+    };
+    Dexie.on("storagemutated", onWrite);
+    return () => Dexie.on("storagemutated").unsubscribe(onWrite);
+  }, [communityKey]);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const found = await foldsOfCommunities(communities);
+      // The first read paints from the materialized folds; a control write
+      // since then refolds from the stored editions.
+      const found = await foldsOfCommunities(communities, controlVersion > 0);
       if (!cancelled) setFoldsOf(found);
     })();
     return () => {
@@ -128,7 +148,7 @@ export function useConcordUnreadTotals(
     // Keyed on the (id, epoch) pairs, like `useConcordIcons`: the vault yields
     // fresh objects on every read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [communityKey]);
+  }, [communityKey, controlVersion]);
 
   const directoryKey = foldKey(foldsOf);
 
@@ -145,6 +165,7 @@ export function useConcordUnreadTotals(
           fold.channelIds,
           nowSecs,
           fold.banned,
+          await judgesFor(fold.source, pubkey),
         ),
       );
     }
@@ -158,6 +179,10 @@ export function useConcordUnreadTotals(
 interface FoldOfCommunity {
   channelIds: string[];
   banned: ReadonlySet<string>;
+  /** The community and its fold, for its Channels' Writers ledger judges. */
+  source: { community: Community; folded: FoldedControl };
+  /** What of the fold the judges read, as a string: its identity here. */
+  stamp: string;
 }
 
 /**
@@ -211,14 +236,26 @@ const judgeMemo = new Map<
  */
 async function foldsOfCommunities(
   communities: Community[],
+  refold: boolean,
 ): Promise<Map<string, FoldOfCommunity>> {
   const found = new Map<string, FoldOfCommunity>();
   for (const community of communities) {
-    const state = await readStoredState(community).catch(() => undefined);
-    if (!state) continue;
+    // After a control write, folded from the stored editions rather than the
+    // materialized fold alone: that one is rewritten only when a community is
+    // opened, and a ledger that moved since must reach these totals too.
+    // Memoized on the edition set.
+    const folded =
+      (refold
+        ? await foldStoredControl(community).catch(() => undefined)
+        : undefined) ??
+      (await readStoredState(community).catch(() => undefined))?.folded;
+    if (!folded) continue;
+    const channels = channelsView(community, folded);
     found.set(community.idHex, {
-      channelIds: state.channels.map((ch) => ch.idHex.toLowerCase()),
-      banned: state.folded.banned,
+      channelIds: channels.map((ch) => ch.idHex.toLowerCase()),
+      banned: folded.banned,
+      source: { community, folded },
+      stamp: channels.map((ch) => ch.writersStamp ?? "").join("|"),
     });
   }
   return found;
@@ -229,7 +266,7 @@ function foldKey(folds: Map<string, FoldOfCommunity>): string {
   return [...folds.entries()]
     .map(
       ([id, fold]) =>
-        `${id}:${fold.channelIds.join("+")}!${[...fold.banned].sort().join("+")}`,
+        `${id}:${fold.channelIds.join("+")}!${[...fold.banned].sort().join("+")}#${fold.stamp}`,
     )
     .join(",");
 }

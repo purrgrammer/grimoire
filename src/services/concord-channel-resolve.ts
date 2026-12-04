@@ -94,6 +94,28 @@ export function _invalidateResolvedChannels(parts: ObservabilitySet): void {
   }
 }
 
+/**
+ * Whether a committed write can have changed the Control fold of any of
+ * `communityIds`: a membership or key table, a control rumor of one of them,
+ * or a rumor write whose kinds Dexie didn't report. The same reading as
+ * {@link _invalidateResolvedChannels}, for a caller holding folds of its own.
+ */
+export function controlWriteTouches(
+  parts: ObservabilitySet,
+  communityIds: Iterable<string>,
+): boolean {
+  const names = Object.keys(parts);
+  if (names.some((n) => WHOLE_TABLES.some((t) => n.startsWith(t)))) return true;
+  if (!names.some((n) => n.startsWith(RUMORS))) return false;
+  const byKind = parts[RUMORS_BY_KIND];
+  if (!byKind) return true;
+  const touched = RangeSet(byKind);
+  for (const id of communityIds) {
+    if (CONTROL_KINDS.some((kind) => touched.hasKey([id, kind]))) return true;
+  }
+  return false;
+}
+
 let listening = false;
 
 /**
