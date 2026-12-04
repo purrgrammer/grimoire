@@ -1,0 +1,883 @@
+# Concord compliance
+
+Grimoire's Concord implementation audited against the Concord specification
+(CORD-01 to CORD-08) at spec head
+[`7e4eb23`](https://github.com/concord-protocol/concord/commit/7e4eb233e057d32c7a2dce72abfcac05f54e0692)
+(2026-11-25, "CORD-03 §1 Locked Channels"). Code audited: `main` at `bb70958`.
+
+This document is the ledger the fix PRs cite. Every row is one normative rule
+(a MUST / SHOULD / MAY, or a declarative reader rule), its status in grimoire,
+and the file and line where that status was read off. Line numbers drift; the
+rule text and the file name are the durable part.
+
+## How to read a status
+
+| Status | Meaning |
+| --- | --- |
+| implemented | the rule is enforced, at the cited line |
+| partial | enforced in part; the note says which half is missing |
+| missing | nothing in grimoire enforces it |
+| divergent | grimoire does something *different* from the spec; the note says what |
+| n/a | a writer-side rule for an event grimoire never produces (verified against `send.ts` and `concord-publish.ts`), or a relay/broker duty |
+
+Grimoire **writes**: chat messages (9/1111), reactions (7), self-deletes (5),
+private zaps, a Guestbook Join (3306), voice presence (23313), and its own
+Community List (33302 and the retired 13302). It **never writes** Control
+editions, rekeys, snapshots, kicks, timeouts, nicknames, invite links or Direct
+Invites. So the writer half of CORD-04/05/06 is n/a, and the reader half is
+where the gaps are.
+
+## Summary
+
+578 rules. Counted from the tables below.
+
+| Status | Rules |
+| --- | --- |
+| implemented | 267 |
+| partial | 79 |
+| missing | 131 |
+| divergent | 42 |
+| n/a | 59 |
+
+Per section:
+
+| CORD | Rules | implemented | partial | missing | divergent | n/a | What is missing, in one line |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 01 Private Streams | 41 | 28 | 4 | 4 | 2 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
+| 02 Communities | 121 | 76 | 18 | 11 | 6 | 10 | joiner snapshot rule; Community List writer MUSTs (`rev`, `seed` omission, dead entries); 3314/3315 |
+| 03 Channels | 66 | 10 | 13 | 32 | 7 | 4 | restricted and Locked Channels (writer ledger, certificates, sealed history); sealed private metadata; `wepoch`; Categories; access plane |
+| 04 §1–5 Roles, Banlist, citations | 96 | 42 | 17 | 21 | 9 | 7 | Roles v2 (vsk 13, `@everyone`, rank keys, marked editions); per-entry Banlist rank; Role-bits ⊆ signer |
+| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 16 | 10 | 35 | 4 | 13 | channel permissions (ACL, sync, collapse, reactions), Timeouts, Tenure, Nicknames, role mentions |
+| 05 Invites | 45 | 24 | 7 | 5 | 3 | 6 | root authentication at accept; held-base match; banned/dissolved refusal |
+| 06 Rekeys | 57 | 27 | 6 | 8 | 7 | 9 | owner-omitted rotation; zero-blob/undecryptable blob as removal; `sever`; `newepoch` binding; wide blobs |
+| 07 + 08 Calls, Disappearing | 74 | 44 | 4 | 15 | 4 | 7 | call moderation (SPEAK/VIDEO, directives); iroh presence; mute/deafen tags |
+
+## Where the implementation comes from
+
+`src/lib/concord/*` and `src/services/concord-*` are a port of the **armada**
+client (Soapbox's Concord web client) at its commit `bc19d1f`, as the headers
+of every ported file say. That snapshot predates three spec merges:
+
+- **#23** (2026-11-09) CORD-05 §1 — authenticate the `community_root` at
+  accept (the genesis anchor).
+- **#25** (2026-11-09) "Channels, Roles and Voice" — Roles v2 (`vsk 13`,
+  `@everyone`, rank keys, marked editions `eh`/`eb`), channel permissions
+  (`vsk 14` overwrites, `vsk 17` sync), Categories (`vsk 15`), Tenure
+  (`vsk 16`), Timeouts (3314), Nicknames (3315), role mentions, call
+  moderation directives (23314), peer-to-peer calls.
+- **#27** (2026-11-25) CORD-03 §1 Locked Channels, scoped writer certificates,
+  sealed history (3321); CORD-03 §2 `history`; CORD-04 §8 reactions an author
+  couldn't make; CORD-02 §5 the joiner's snapshot rule.
+
+Grimoire therefore folds the **legacy Roster only** (`vsk 1` Roles with
+`position` and `scope`). CORD-04 §2 calls activating Roles v2 "a flag day":
+a client that does not implement it "drops every action taken under
+authority it can't see, a Refounding included, so it stops following the
+Community at the next rotation a new-style admin performs." Grimoire is that
+client today. In a Community that has activated Roles v2:
+
+- `vsk 13` editions are stored and ignored; `vsk 1` Roles keep conferring
+  authority the spec says "stand for nothing" (`control.ts:744`);
+- Grants naming `vsk 13` role ids resolve to nothing, so every v2 admin is
+  roleless here: their channel, metadata, banlist and pin editions fail
+  authorization, their kicks are dropped, and their Refoundings fail the
+  `BAN` check (`concord-rekey-watch.ts:357`) — the community freezes at that
+  epoch;
+- the member list shows the owner as admin and everyone else as a plain
+  member.
+
+The derivations are not the problem: all 21 of the spec's Appendix A.6 test
+vectors that grimoire can derive pass (`derive-spec-vectors.test.ts`), and the
+nine labels grimoire lacks (`everyone`, `acl`, `sync`, `writers`, `tenure`,
+`edition-binding`, `channel-writer`, `channel-access`, `wrap-owner`) were
+computed through its raw A.1/A.2 helpers during the audit and match too. The
+edition-hash vector (`3c1d4111…`) reproduces from `version.ts`; the marked
+form (`462cc81a…`) would reproduce by appending the label and signer, but
+nothing computes it.
+
+## Library decision: `@applesauce/concord`
+
+### What happened in applesauce
+
+applesauce (hzrd149) implemented Concord as `packages/concord`
+("applesauce-concord", July–August 2026, published only as `0.0.0-concord-*`
+snapshots) and removed it from the monorepo on 2026-09-09
+(`3c74583 docs(25.5): research Concord removal`, `a5bbfa0 chore(25.5-01):
+remove concord workspace surface`). The removal was a **repository
+extraction before the v7.0.0 release**, not an abandonment: the planning
+records say "Concord leaves this monorepo before v7 (user, 2026-09-09) … the
+separate Concord repository owns its future releases", so that thirteen core
+packages could ship 7.0.0 in a `linked` changeset group without Concord's
+cadence. An earlier seed ("review Concord protocol compatibility before
+stable release") shows spec churn was a concern; the new repo answers it by
+pinning the spec as a git submodule.
+
+### The library today
+
+| | `@applesauce/concord` | grimoire's port |
+| --- | --- | --- |
+| Source | github.com/hzrd149/applesauce-concord, JSR `@applesauce/concord` | `src/lib/concord`, `src/services/concord-*` |
+| Version / activity | 0.3.0 (2026-11-30); 156 commits; last commit 2026-12-02 | armada `bc19d1f` port; last spec-facing change #432 |
+| Spec target | submodule `refs/concord` pinned at **`7e4eb23`** (current head) | pre-#23/#25/#27 |
+| Roles v2, ACL, Tenure, Writers ledger, Locked channels, Timeouts, Nicknames | yes (`helpers/roles-v2.ts`, `channel-permissions.ts`, `channel-sync.ts`, `writers.ts`, …) | no |
+| Tests | 318 test files, ~65k lines; a MUST/SHOULD **conformance ledger** of 204 entries (195 covered, 10 residual) | 66 Concord test files |
+| License | MIT | — |
+| Runtime | browsers, Deno, Node, Bun; Deno-first, published to JSR (npm alias `@jsr/applesauce__concord` via `npm.jsr.io`, verified to import under Node 24) | — |
+| Dependencies | applesauce **v7** (`core ^7.1.3`, `relay ^7.2.0`, `signers ^7.3.0`, `loaders ^7.4.0`, `common`, `extra`), rxjs, nostr-idb | applesauce **v6** (`core ^6.2.0`, `relay ^6.2.1`, …) |
+| Minified size (esbuild, applesauce/noble/rxjs external) | `/helpers` 161 KB (52 KB gzip); full client 995 KB (305 KB gzip) | 14 core lib modules 237 KB (83 KB gzip), plus services and hooks |
+| Architecture | `ConcordClient` owns sync, storage (`nostr-idb`), auth and key material; accepts an injected v7 `RelayPool`; six barrels (`/helpers` is pure, no I/O) | Dexie tables, Jotai, a dedicated Concord pool via `createResumablePool()`, `relay-resume` |
+
+### Recommendation
+
+**Adopt `@applesauce/concord`, in two steps, and not as a drop-in.**
+
+1. **Prerequisite: move grimoire to applesauce v7.** The library imports
+   `applesauce-core/helpers` at runtime from every barrel but `/helpers`'s
+   leaf modules, and its `RelayPool`/`EventStore` types are v7's. Pulling it
+   in on v6 nests a second applesauce-core, and two event stores with
+   different `verifyEvent` wiring is exactly the class of bug CLAUDE.md
+   warns about. Dependabot already proposes the relay (#450) and wallet
+   (#451) bumps; the upgrade is an owner decision and its own PR series.
+2. **Then adopt the protocol layers first** (`/helpers`, `/factories`,
+   `/operations`, `/casts`): the fold (Roles v2, marked editions, ACL
+   resolution, Tenure, Writers ledger), the Community List canonical form,
+   the invite codecs. These are pure and side-effect free, so they slot
+   under grimoire's existing relay, storage and auth layer, which must stay
+   grimoire's (singleton pools, `BlockingRelayPool`, resume-after-sleep,
+   `relayAuthManager`). Evaluate the `ConcordClient` engine separately
+   afterwards; it duplicates sync, storage and auth that grimoire already
+   owns and would need the pool-injection and auth-handler seams checked
+   against the exceptions in CLAUDE.md.
+
+Why not keep ours: the 131 missing and 42 divergent rules above are mostly
+one program, Roles v2 and everything built on it (channel permissions,
+Tenure, Timeouts, Nicknames, restricted and Locked Channels, sealed
+metadata). applesauce-concord implemented that in roughly 70k lines over
+four months, with a conformance ledger, under the author of grimoire's own
+base stack. Re-porting it from armada would duplicate a maintained MIT
+library and arrive later than the flag day. Why not switch today: the v6/v7
+split, the 0.x API churn (every minor so far had breaking changes), and the
+size of the engine. Until the upgrade, **keep ours and close the bounded,
+security-relevant gaps** that do not depend on Roles v2 (the plan below).
+
+Pieces worth borrowing now regardless: the conformance-ledger shape (this
+document is it), and its factories as **interop fixtures** (`node` can import
+`@jsr/applesauce__concord/factories` and mint a Community whose planes
+grimoire's fold then has to read; that is the reference-implementation test
+the spec repo itself does not ship).
+
+## Security-relevant gaps, in priority order
+
+Each item names the rows it summarizes and the PR that closes it. "Program"
+means it depends on Roles v2 and is deferred to the library adoption above.
+
+1. **Roles v2 is not folded** (CORD-04 §1–§3: `vsk 13`, `@everyone`, rank
+   keys, `eh`/`eb` marked editions, unmarked `vsk 13–18` refusal). On a
+   migrated Community grimoire enforces a stale legacy roster and freezes at
+   the next Refounding. **Program.**
+2. **No root authentication at accept** (CORD-05 §1 genesis anchor; held
+   Community's `community_root`/`control_pk`/`root_epoch` must match;
+   banned or dissolved refusal; 64-byte `label`; `control_pk` shape; rumor
+   `expiration` on a Direct Invite). A bundle pairing a real
+   `(community_id, owner, owner_salt)` with an attacker root seats the joiner
+   on attacker planes; a bundle can also move a held membership's root.
+   **PR: invite acceptance.**
+3. **Rekey reader** (CORD-06 §1–§3): a base rotation with no blob for the
+   owner (or for a `BAN` holder the rotator cannot act on) is adopted; a
+   zero-blob or undecryptable-at-our-locator rotation is read as our
+   removal; a base blob wider than 136 bytes is rejected (forking this client
+   off at that epoch); `newepoch = prevepoch + 1` and address binding are
+   unchecked; `sever` is never read, so a malformed one is accepted; a
+   chunk-count extension is dropped. **PR: rekey hardening.**
+4. **Banlist and roster hardening on the legacy Roster** (CORD-04 §1–§4):
+   no per-entry "signer strictly outranks the banned member" check; no
+   500-entry cap; a Role may carry bits its signer lacks (escalation); a
+   Grant naming one unknown Role is dropped whole, so the member's old
+   higher Grant stands; a ban removes every Control edition its target ever
+   signed (Tenure would keep them). **PR: banlist/roster**, Tenure itself is
+   program.
+5. **Restricted and Locked Channels are absent** (CORD-03 §1): no writer
+   addresses, certificates, ledger, held posts, take-backs; `wepoch` is not
+   checked, so a writer's rumor re-wrapped under the read key stands at the
+   read address. `wepoch` refusal is a small reader fix; the rest is
+   program. **PR: chat reader (wepoch, future-dated hold, optional rumor
+   id).**
+6. **Sealed private-channel metadata is rejected as malformed** (CORD-03
+   §2): a sealed `deleted: true` never folds, so a deleted Private Channel
+   keeps rendering; a public→private conversion is not recognised and
+   grimoire keeps posting to the root plane. Needs the seal, `prev` and
+   `creator` logic; **program** (ships with Roles v2 in the library).
+7. **Channel permissions, Timeouts, Nicknames** (CORD-04 §8, §10;
+   CORD-02 §5): `vsk 14`/`17` ignored; 3314/3315 refused at ingest; posts
+   lacking SEND_MESSAGES are not collapsed; reactions lacking
+   ADD_REACTIONS are counted. **Program.**
+8. **Community List writer** (CORD-02 §8): writes `seed` equal to
+   `current`, a `community_id` inside the embedded snapshot, no `rev`,
+   `channels` in insertion order, dead entries (`added_at ≤ removed_at`)
+   re-published, the 65,536 ceiling measured in UTF-16 units. Byte-identical
+   serialization across devices is what the canonical-bytes tiebreak rests
+   on. **PR: list writer.**
+9. **Guestbook** (CORD-02 §5, CORD-04 §6): a joiner with no recorded
+   refounder honors no snapshot (spec: the earliest from the owner or a
+   `BAN` holder, lower npub on a tie); a Kick from a `BAN`-only holder is
+   dropped (it is how a lifted Ban writes the departure); a lost or
+   snapshot-omitted Join is never restored. **PR: guestbook.**
+10. **Future-dated messages render at once** (CORD-03 §3): a message dated
+    ahead sits under everyone's timeline until its time; only the unread
+    badge is bounded. **PR: chat reader.**
+11. **Invite link tombstone not terminal** (CORD-05 §2): only the newest
+    kind 33301 event is read, so an older `vsk 9` beside a newer live bundle
+    is ignored; the fetch filters on `#d` the spec says not to trust.
+    **PR: invite link.**
+12. **Call moderation absent, iroh presence dropped** (CORD-07 §4, §7):
+    SPEAK/VIDEO/PRIORITY_SPEAKER, Timeouts and directives are not applied;
+    a `joined` on a transport grimoire does not speak is dropped instead of
+    shown as "in the call elsewhere"; staleness is timed from the rumor's
+    stamp, not arrival. Presence fix is small; moderation is program.
+13. **Pins ignore deletes and local edits** (CORD-04 §7): a self-deleted
+    message stays pinned; a pin whose message was edited is not marked.
+14. **Deletions** (CORD-01): the wrap's `p` key is random and discarded, so
+    a member cannot delete their own ciphertext from relays
+    (`concord/wrap-owner` not derived); no check that a relay rejects
+    giftwrap deletions by author.
+15. **Dissolution does not halt subscriptions** (CORD-02 §9): the UI goes
+    read-only but the wire keeps decrypting and storing a dead Community.
+
+## Backward compatibility
+
+Every fix above is reader-side or tightens a writer rule the spec already
+mandates, so a Community created under an older spec revision still opens:
+legacy (pre-split) Control epochs stay readable (`control-address.ts`), a
+72-byte base blob is still honored, the retired kind 13302 List is still read
+and (for armada interop) written, and the legacy Roster keeps folding until a
+Community activates Roles v2. The one place the spec changed a wire format
+with a migration rule, the Community List's base64url spelling, is already
+handled both ways (`community-list.ts:149-186`).
+
+## Method
+
+Eight audits, one per CORD document (CORD-04 split at §6), each extracting
+every normative sentence from the spec file and locating the enforcing code
+by reading it, not its comments. Statuses were then spot-checked by the
+author of this document. The spec's own test vectors were run through
+`derive.ts` (all pass); the edition-hash vector was reproduced by hand.
+
+The tables follow. Line numbers refer to `main` at `bb70958`.
+
+## CORD-01 Private Streams
+
+| Section | Rule (≤25 words, quote key spec phrase) | Level | Status | Grimoire (file:line) | Note |
+|---|---|---|---|---|---|
+| Intro | "Participants sign NIP-59 giftwrap events with the shared key and publish them to relays" | rule | implemented | `src/lib/concord/stream.ts:182-190` | `wrapSeal` signs with `stream.sk` via `finalizeEvent`. |
+| Intro | "query the stream by its public key: `{kinds:[1059], authors:[<stream pubkey>]}`" | rule | implemented | `src/lib/concord/wire-spec.ts:135,157`; `src/lib/concord/plane-sync.ts:671` | Filters are exactly `{kinds:[KIND_WRAP], authors:[...]}`. |
+| Intro | "Joining a stream means receiving the private key, typically via an invite link" | rule | implemented | `src/services/concord-join.ts:343-371`; `src/lib/concord/invite.ts` | Key arrives in the invite bundle; group key derived from it. |
+| Stream Event | Wrap is kind 1059 with "fixed author" = stream pubkey, "ephemeral `p` tag" | rule | implemented | writer `stream.ts:176-189`; reader `stream.ts:282-293` | Writer tags `[["p", randomPk]]`; reader checks `wrap.pubkey === stream.pk`. |
+| Stream Event | Wrap "NIP-44-encrypted under the stream conversation key (self-ECDH …), never the `p`-tagged key" | rule | implemented | `stream.ts:185` (encrypt), `:313` (decrypt); `src/lib/concord/derive.ts:257` | `convKey = getConversationKey(sk, pk)` of the stream's own key. |
+| Stream Event | "The seal is kind 20013 (encrypted) or 20014 (plaintext), not kind 13" | rule | implemented | writer `stream.ts:143-157`; reader `stream.ts:320-322` | Type-restricted parameter on `sealRumor`. |
+| Stream Event | Seal carries "real author's signature"; rumor `pubkey` is the real author | rule | implemented | `stream.ts:152-157` (signer signs seal); `:328`, `:346-351` | One signer round-trip, on the seal. |
+| Stream Event | "`created_at` is not altered or tweaked" | rule | implemented | `stream.ts:117` (rumor), `:156` (seal), `:187` (wrap) | Seconds only; sub-second rides the `ms` tag. |
+| Stream Event | "A reader drops a stream event at the first failure, in order" | rule | implemented | `stream.ts:282-361` | Check order matches the spec's order exactly. |
+| Stream Event | Drop 1: "the wrap is kind `1059` or `21059` with `pubkey` the stream address" | rule | implemented | `stream.ts:282-293` | — |
+| Stream Event | Drop 2: "on a Write-Restricted Stream, the wrap's signature verifies" | rule | implemented | `stream.ts:298-309`; `src/lib/concord/control-address.ts:83` | `restricted: true` set only on the split Control Plane view; missing `sig` also refused. |
+| Stream Event | Drop 3: "the wrap decrypts" | rule | implemented | `stream.ts:311-319` | — |
+| Stream Event | Drop 4: "the seal is kind `20013` or `20014`" | rule | implemented | `stream.ts:320-322` | — |
+| Stream Event | Drop 5: "the seal's signature verifies" | rule | implemented | `stream.ts:328-330`; `src/lib/concord/verify-cache.ts:50-76` | Memo recomputes the id from this copy before trusting the cache. |
+| Stream Event | Drop 6: "the rumor's `pubkey` equals the seal's" | rule | implemented | `stream.ts:346-351` | — |
+| Stream Event | Drop 7: "a rumor id, *if carried*, equals the id recomputed from its fields" | rule | divergent | `stream.ts:352-361` | A rumor with no `id` field is dropped; spec treats the id as optional and recomputes it. |
+| Encrypted vs plaintext | Kind 20013: "the rumor is NIP-44-encrypted inside the already-encrypted wrap" | rule | implemented | writer `stream.ts:149-150`; reader `stream.ts:335-336` | — |
+| Encrypted vs plaintext | Kind 20014: "the seal's `content` holds the rumor's serialized JSON string verbatim" | rule | partial | reader `stream.ts:337-338`; writer `stream.ts:151` | Reader implemented; grimoire never publishes a plaintext seal (writer path exists, used only by tests). |
+| Encrypted vs plaintext | "a re-wrap MUST carry the exact bytes forward, never re-serialize them" | MUST | n/a | `stream.ts:383-394` | `rewrapSeal` forwards the seal's `content` string untouched, but no production code calls it (grimoire never compacts). |
+| Encrypted vs plaintext | "Which form applies is a fixed property of the protocol … never a per-message choice" | rule | implemented | `src/lib/concord/chat.ts:120-122`; `src/services/concord-rumor-store.ts:277-282`; `edition.ts:161-166`; `rekey.ts:196-200`; `guestbook.ts:158`; `dissolution.ts:55-60` | Writers hard-code 20013 (`send.ts:219`, `concord-join.ts:368`, `concord-presence.ts:258`); the `kinds.ts:214` "NOTHING ENFORCES THIS YET" comment is stale. |
+| Encoding | "Hex is lowercase … 64 lowercase hex characters" | rule | partial | writer `derive.ts:62` (`bytesToHex`), `stream.ts:177`; reader `derive.ts:65-70` | `hex32` accepts uppercase (`/i`) and lowercases it; equality checks (`stream.ts:288,439`) are strict. |
+| Encoding | "Decimal strings are canonical … a reader refuses any other spelling" | rule | partial | `stream.ts:254-260` (`ms`); `src/lib/concord/edition.ts:43`; `stream.ts:445` (epoch) | `expiration` and `timer` tags are parsed with lenient `Number()` (`disappearing.ts:63,101`), deliberately for armada parity. |
+| Encoding | "An encrypted application document may choose its own encoding" (Community List only) | MAY | implemented | `src/lib/concord/community-list.ts:149-174`; `src/lib/concord/join.ts:103-160` | Reader accepts hex and base64url; writer spells base64url on kind 33302 (CORD-02 §8 rows). |
+| Encoding | "Pubkeys are x-only hex, never bech32" | rule | implemented | `stream.ts:177` (`getPublicKey`), `:288`; `concord-adapter.ts:975` | No `nip19` decode anywhere in `src/lib/concord` or `src/services/concord-*`. |
+| Encoding | "Tag values are strings … decimal form with no leading zeros: `"4"`, never `4`" | rule | implemented | `stream.ts:118,180,408`; `src/lib/concord/send.ts:72,77,201,209` | All numeric tag values pass through `String()`/`toString()`. |
+| Encoding | "Empty content is `""`, never `null` and never omitted" | rule | implemented | `src/lib/chat/adapters/concord-adapter.ts:840`; `stream.ts:120-126` | Deletes send `content: ""`; `buildRumor` types content as `string`. |
+| Encoding | "`created_at` is unix seconds, untweaked. Sub-second ordering rides a tag" | rule | implemented | `stream.ts:117-118`, `:245-262` | `["ms", 0..999]`, strict decimal. |
+| Binding | "MAY bind them: commit the context as tags inside the signed rumor, and check them against the coordinate whose key opened the wrap" | MAY | implemented | `stream.ts:402-451`; `send.ts:190`; `chat.ts:123`; `src/services/concord-presence.ts:193` | Duplicate binding tags are refused rather than disambiguated (`stream.ts:413-427`). |
+| Write-Restricted | "MAY split them: the stream keypair … held by a narrower set of writers, … content encrypted under … a *second* shared key" | MAY | partial | `control-address.ts:71-85` | Read side implemented (address = `control_pk`, convKey from root); grimoire never signs a control wrap, so the writer side is unexercised. |
+| Write-Restricted | "A reader then needs only the writers' *pubkey* to subscribe, verify the wrap signatures, and decrypt, but cannot mint a wrap" | rule | implemented | `control-address.ts:62-66,84`; `stream.ts:298-309` | `sk` present only when the held `controlRoot` derives to the held address. |
+| Write-Restricted | "a valid wrap proves only that *some* writer published it"; seal authority scheme unchanged | rule | implemented | `src/lib/concord/control.ts:353` (`citationSatisfied`); `edition.ts:150-166` | Edition authority is checked on the seal author's citation, not the wrap. |
+| Deletions | "relays should reject giftwrap deletions by author" | SHOULD | n/a | — | Relay-side rule; grimoire runs no relay. |
+| Deletions | "Clients should use at least one relay that rejects giftwrap deletions" | SHOULD | missing | `src/services/concord-publish.ts:117-125`; `concord-join.ts:370` | Relays come from the bundle/community verbatim; no NIP-11 or policy probe exists. |
+| Deletions | "Users delete their content in a stream by sending giftwrapped kind 5 deletion events" | rule | implemented | `concord-adapter.ts:820-851`; `send.ts:200-202` | Self-delete only; reader applies self or authorized-moderator deletes (`chat.ts:473-490,594-615`). |
+| Deletions | "They can also delete their own giftwraps by `p` tag … if the client saved the ephemeral key" | MAY | missing | `stream.ts:176`; `send.ts:221-225` | Ephemeral `sk` is generated and discarded; no bare kind-5 by `p` is ever built. |
+| Deletions | "A client holding the author's secret key SHOULD derive that key (`concord/wrap-owner`)" | SHOULD | missing | `stream.ts:176` | No `wrap-owner` label anywhere in `src/`; `p` is random. Grimoire's signers (NIP-07/46) usually expose no secret, so only nsec accounts could ever derive it. |
+| Deletions | "A client checks a derived key against the wrap's `p` tag before deleting with it" | rule | missing | — | Follows from the two rows above. |
+| Deletions | "clients SHOULD give them an `expiration` (NIP-40) …" | SHOULD | divergent | `send.ts:208-209`; `src/lib/concord/disappearing.ts:43-46,86` | Kind 5 is in `NEVER_EXPIRING_CHAT_KINDS`, so no deletion ever gets an expiration; grimoire follows CORD-08 §2, which contradicts this SHOULD (a spec-internal tension). |
+| Deletions | "A deletion that is the only thing hiding a stored giftwrap, such as a moderator's, gets none" | rule | implemented | `disappearing.ts:86` | Vacuously: grimoire never stamps any deletion, and never issues moderator deletes. |
+| Removing Participants | "Removing a participant requires a new stream" | rule | n/a | `src/services/concord-rekey-watch.ts:4-7` | Grimoire never rotates or kicks; it only adopts rotations others publish. |
+| Removing Participants | "upgrading an existing chatroom to a new stream and merging events from both into one view" | MAY | implemented | `src/lib/concord/types.ts:247`; `chat.ts:107-113,129-131`; `concord-rekey-watch.ts`; `src/services/concord-adoptions.ts:1-12` | A channel holds every epoch's stream; wraps are opened by matching `wrap.pubkey`, retired epochs cut off at `retiredAt`. |
+
+## CORD-02 Communities
+
+| Section | Rule (≤25 words, quote key spec phrase) | Level | Status | Grimoire (file:line) | Note |
+|---|---|---|---|---|---|
+| §1 | `community_id = sha256("concord/community" ‖ owner_xonly ‖ owner_salt)` | rule | implemented | `src/lib/concord/derive.ts:603-615` | Plain SHA-256, not hkdf; spec vector reproduces. |
+| §1 | `owner_salt` travels in invites, "letting any member recompute the community_id and confirm the founder" | rule | implemented | `src/lib/concord/invite.ts:111-122`, `src/lib/concord/community-list.ts:697-700` | Bundle and List entry both fail closed on mismatch. |
+| §1 | Genesis is "exactly two owner-signed editions" (metadata + `general`) at epoch 0 | rule | n/a | `src/lib/concord/control.ts:5-7` | Grimoire never creates a Community; reader does not validate genesis shape. |
+| §1 | Roles v2 activated right after genesis, first `@everyone` lists `#general` | rule | n/a | — | Creator-side; grimoire folds no vsk 13 at all (see App. B). |
+| §2 | `community_root` is a separate key "deliberately not derived from the community_id" | rule | implemented | `src/lib/concord/community-list.ts:703-704` | Root read from join material, never derived. |
+| §2 | Every member holds `control_pk` "delivered in invites, synced in the Community List, handed forward by base rekey blobs" | rule | implemented | `src/lib/concord/invite.ts:58`, `community-list.ts:67,710`, `src/lib/concord/rekey.ts:144-145` | All three delivery paths read. |
+| §2 | Only `control_root` holders can mint a verifying wrap; "forgery fails the wrap signature and is dropped" | MUST | implemented | `src/lib/concord/stream.ts:298-309`, `src/lib/concord/control-address.ts:83` | `restricted: true` forces wrap-signature verification on split epochs. |
+| §2 | Possession of `control_root` "is a spam gate, never authority"; editions judged by sealed actor's rank | rule | implemented | `src/lib/concord/control.ts:804-813` | Roster gate applied to every edition regardless of wrap signer. |
+| §2 | `control_root` delivered in Grant, "synced across its holder's own devices in the Community List" | rule | partial | `src/lib/concord/community-list.ts:74,745-752`, `src/services/concord-join.ts` | Read and preserved; Grant-delivered `controlWrap` not ingested into the List (grimoire never promotes). |
+| §3 | Epoch is a `u64` counter bumped only on Rekey | rule | implemented | `src/lib/concord/derive.ts:78-86` | `bigint` throughout; `u64be` big-endian. |
+| §4 | `group_key`: seed = hkdf, sk = scalar_normalize, pk = xonly | rule | implemented | `src/lib/concord/derive.ts:266-292` | Spec vectors reproduce for every label grimoire derives. |
+| §4 | Plane events live at `{"kinds":[1059],"authors":[pk]}` | rule | implemented | `src/lib/concord/plane-sync.ts:671-672,938-941` | Control and Guestbook sweeps filter exactly so. |
+| §4 | True time is `created_at*1000 + ms`; every comparison uses this basis | rule | implemented | `src/lib/concord/stream.ts:245-262,369` | `OpenedEvent.ms` used by coalesce, feed, fold tiebreaks. |
+| §4 | First `ms` tag "MUST be a decimal in 0..999 without leading zeros"; else malformed and dropped; valueless tag malformed | MUST | implemented | `src/lib/concord/stream.ts:253-260` | Strict regex; throws → wrap dropped. |
+| §4 | Absent `ms` means 0 | rule | implemented | `src/lib/concord/stream.ts:247` | — |
+| §4 | Control editions and kind 3303 "carry none" | rule | n/a | `src/lib/concord/edition.ts:104` | Grimoire writes neither; builder passes `ms: null`. |
+| §5 | Control Plane: `control_pk` from `control_root`, `control_conv_key` from `community_root` | rule | implemented | `src/lib/concord/control-address.ts:49,62-66,71-77` | Address held, conv key derived from root. |
+| §5 | Reader "subscribes by control_pk — held, never derived", checks wrap signature, decrypts with conv key | rule | implemented | `src/lib/concord/control-address.ts:71-86`, `src/lib/concord/stream.ts:298-313` | — |
+| §5 | "A verifying wrap proves only that a control_root holder published it"; seal actor + Roster sole authority | rule | implemented | `src/lib/concord/control.ts:804-813` | — |
+| §5 | Legacy epochs: client "MUST retain" `concord/control` pk/sk as address+signer for pre-split epochs | MUST | implemented | `src/lib/concord/control-address.ts:50-53`, `src/lib/concord/derive.ts:381-394` | Legacy branch when `controlPk` absent; test `control-address.test.ts:35-47`. |
+| §5 | Chat Plane: `channel_pk = group_key("concord/channel", channel_key, channel_id, epoch)` | rule | implemented | `src/lib/concord/derive.ts:362-370` | — |
+| §5 | `guestbook_pk = group_key("concord/guestbook", community_root, community_id, epoch)` | rule | implemented | `src/lib/concord/derive.ts:421-434`, `guestbook.ts:40-44` | Swept across every held epoch. |
+| §5 | Guestbook carries Joins, Leaves, Kicks, **Timeouts (3314)**, **Nicknames (3315)** | rule | partial | `src/lib/concord/kinds.ts:115-119,222-225` | 3314/3315 absent from registry and `PLANE_RULES`; refused at ingest, never rendered. |
+| §5 | Coalesce flat: "latest Join, Leave, or Kick wins" per npub | rule | implemented | `src/lib/concord/guestbook.ts:129-223` | — |
+| §5 | Kick honored only if signer holds `KICK`, "or BAN for the departure a lifted Ban writes", and outranks target | rule | partial | `src/services/concord-members.ts:55-71` | Only `Permissions.KICK` checked; BAN-holder kick after a lifted Ban is refused. |
+| §5 | Observed authors: "every valid event a client decrypts names its real author" → observably present | rule | partial | `src/lib/concord/guestbook.ts:322-352`, `concord-members.test.ts:382` | Observation counts kinds 9 and 1111 only, not every decrypted event. |
+| §5 | Observation counts forward: newer than latest Leave/Kick/Ban "and newer than a Refounding whose snapshot omitted them" | rule | partial | `src/lib/concord/guestbook.ts:335-350` | Leave/Kick/Ban handled; the refounding-omission floor is not. |
+| §5 | Complete Memberlist = coalesced ∪ observed − Banlist | rule | implemented | `src/lib/concord/guestbook.ts:322-352`, `concord-members.ts:94-99` | — |
+| §5 | Entry "more than one hour ahead of the receiver's clock is dropped outright" | rule | implemented | `src/lib/concord/guestbook.ts:35,155,263` | Also cursor clamp at `plane-sync.ts:871`. |
+| §5 | `ms` outside 0..999 "is malformed and its entry is dropped, not interpreted" | rule | implemented | `src/lib/concord/stream.ts:253-260` | — |
+| §5 | Ties: self-signed/authorized Kick beats snapshot, then lower rumor id (inner event's) | rule | implemented | `src/lib/concord/guestbook.ts:139-147` | `rumorId` is the inner id. |
+| §5 | Snapshot is secondhand: seeds state; any self-signed entry "at or after its timestamp supersedes it" | rule | implemented | `src/lib/concord/guestbook.ts:145,211-217` | — |
+| §5 | Snapshot "honored only from the npub whose Refounding minted that epoch" | rule | partial | `src/lib/concord/guestbook.ts:56-65,201` | Set of refounders across held epochs, not per-epoch exact (acknowledged residual). |
+| §5 | Joiner "honors the earliest snapshot in the epoch from an npub its fold lets rotate the base, the owner or a holder of BAN, the lower npub breaking a tie" | rule | divergent | `src/lib/concord/guestbook.ts:50-55,311` | When no refounder is recorded grimoire honors NO snapshot (explicitly "never an owner fallback"); the new joiner rule (37f1ff1) is unimplemented. |
+| §5 | "A reader that adopted the rotation keeps the Rotator it verified" | rule | implemented | `src/services/concord-rekey-watch.ts:463`, `community-list.ts:706-708` | Refounder persisted per held root. |
+| §5 | Snapshot lists present members only, chunks at 400, one id + one timestamp, `i`/`n` 1-based | rule | partial | `src/lib/concord/guestbook.ts:200-219` | Chunks consumed independently (as spec allows) but `snap` tag never parsed or validated. |
+| §5 | Member absent from epoch's snapshot "publishes a fresh Join, self-signed and unsuppressable" | rule | missing | `src/services/concord-join.ts:351-372` | Join written only at invite accept; no own-state check after epoch adoption. |
+| §5 | Lost Join restored once, "SHOULD be dated by the plane rather than the clock" | SHOULD | missing | — | No lost-Join detection or restoration. |
+| §5 | "never publishes a Join while one of its own stands, and retries one by re-sending the same signed event" | rule | divergent | `src/services/concord-join.ts:361-367` | Each `joinFromInvite` mints a fresh rumor at `Date.now()`; no standing-Join check, no re-send of same event. |
+| §5 | Join `invite` tag "always three elements, "" when unlabelled" | rule | implemented | `src/lib/concord/join.ts:191-198` | — |
+| §5 | Join/Leave kind 3306, content is the verb | rule | implemented | `src/lib/concord/join.ts:201`, `guestbook.ts:162-169` | Leave never written (no leave UI). |
+| §5 | Kick 3309 names `p` target and cites `vac` Grant | rule | implemented | `src/lib/concord/guestbook.ts:185-198`, `edition.ts:66-79` | Reader only. |
+| §5 | Control seals "MUST be plaintext (kind 20014)" | MUST | implemented | `src/lib/concord/kinds.ts:221`, `concord-rumor-store.ts:278-283`, `edition.ts:161-166` | Enforced at ingest and parse. |
+| §5 | Chat, Guestbook, rekey seals "MUST be encrypted (kind 20013)" | MUST | implemented | `src/lib/concord/chat.ts:120`, `guestbook.ts:158-159`, `rekey.ts:195-200`, `send.ts:219`, `concord-join.ts:368` | Writer and reader sides. |
+| §5 | Channel access plane and writer addresses' seals MUST be encrypted | MUST | n/a | — | Grimoire implements neither plane. |
+| §6 | Metadata entity at `vsk 0`, gated by `MANAGE_METADATA` | rule | implemented | `src/lib/concord/control.ts:804-813` | — |
+| §6 | `name` caps at 64 bytes, `description` at 10000 bytes UTF-8 | rule | implemented | `src/lib/concord/control.ts:816-828`, `types.ts:26-28` | Oversize edition refused as malformed (see CORD-04 §1 "links but applies nothing" divergence). |
+| §6 | Icon/banner: fetch blob, decrypt, "verifies the hash, so a swapped blob fails closed" | rule | implemented | `src/lib/concord/image.ts:157-160` | — |
+| §6 | "A reader uses the first 5 distinct entries of any relay list and ignores the rest" | rule | implemented | `src/lib/concord/types.ts:35-49`, `control.ts:838`, `community-list.ts:799`, `invite.ts:100` | — |
+| §6 | Bundle/edition "MUST stay usable when its relay list is trimmed" | MUST | n/a | — | Writer rule; grimoire writes no metadata or bundles. |
+| §6 | Client "may optionally rebroadcast old events to a newly adopted relay" | MAY | missing | — | No rebroadcast. |
+| §6 | `voice_relays`: at most 8 `https://` URLs ≤256 bytes; reader "takes the first 8 entries that fit" | rule | missing | — | Field unread anywhere; grimoire has no peer-to-peer calls. |
+| §6 | `message_expiration` optional timer | rule | implemented | `src/lib/concord/disappearing.ts:37`, `types.ts:97` | — |
+| §6 | Editor "MUST round-trip fields it doesn't understand" in `custom`/top-level | MUST | n/a | `src/lib/concord/types.ts:99-101` | Grimoire never edits metadata; types keep unknowns. |
+| §7 | Invite delivers id, salt, root, current `control_pk`, channel keys | rule | implemented | `src/lib/concord/invite.ts:48-72,111-122` | Read side; Direct Invite also read. |
+| §8 | Community List is kind 33302 addressable, `d` = fragment index in decimal | rule | implemented | `src/services/concord-communities.ts:134-138,150-176`, `concord-join.ts:219` | — |
+| §8 | Published to "own write relays and the stock dictionary relays", read from both | rule | partial | `src/services/concord-communities.ts:146-148,155-156`, `concord-join.ts:253` | Outbox relays only; stock relays neither read nor written (documented). |
+| §8 | Every named 32-byte value is unpadded base64url, 43 chars, at any depth; writer writes only that | MUST | implemented | `src/lib/concord/join.ts:95-144,157-182` | 33302 written base64url; 13302 written hex. |
+| §8 | Reader reads any other spelling as malformed "except 64 lowercase hex" | rule | partial | `src/lib/concord/community-list.ts:151-186` | Accepts uppercase hex (`/i`) and non-canonical trailing bits (`atob` lenient). |
+| §8 | Unknown field "keeps its author's encoding verbatim and is never decoded" | MUST | divergent | `src/lib/concord/community-list.ts:197-226`, `join.ts:106-144` | Armada extensions `refounder`, `held_roots[].*`, `priors[].key`, `channel_cuts[].id` (not §8-named) are decoded and re-spelled. |
+| §8 | "Do not case-fold these" | rule | implemented | `src/lib/concord/community-list.ts:172-174` | Only hex branch lower-cases. |
+| §8 | Join material subset; "never the icon… never the link fields" | rule | implemented | `src/lib/concord/join.ts:44-67` | — |
+| §8 | Embedded snapshot "carries no community_id (it inherits the entry's)" — required omission | MUST | divergent | `src/lib/concord/join.ts:56-57,81-85` | Snapshot written with `community_id`; reader tolerates absence (`community-list.ts:697`). |
+| §8 | `seed` absent "whenever it equals current — byte equality" — required omission | MUST | divergent | `src/lib/concord/join.ts:83-84,161` | Fresh entry writes `seed` identical to `current`. |
+| §8 | Writer "MUST overwrite" seed's cosmetic fields (`name`, `relays`, channel names) from `current` | MUST | missing | `src/lib/concord/join.ts:157-182` | No seed rewrite on serialization. |
+| §8 | `channels` entry `{id,key,epoch,name}`; `key` absent for known-not-held and reader "MUST accept such an entry" | MUST | partial | `src/lib/concord/community-list.ts:787-796,355-358` | Merge preserves it; `rehydrateCommunity` skips it (no runtime channel) — entry survives in document. |
+| §8 | seed keeps lower epoch, current higher; within epoch higher `rev` wins, then lowest canonical bytes | rule | partial | `src/lib/concord/community-list.ts:306-320` | Epoch + canonical bytes implemented; `rev` never consulted. |
+| §8 | Canonical bytes: keys sorted bytewise, no whitespace, 32-byte values as lowercase hex, `community_id` present | rule | partial | `src/lib/concord/community-list.ts:277-287` | Sorted/compact/hex via `canonical32`; inherited `community_id` not injected before comparison. |
+| §8 | "An absent seed reads as equal to current" | rule | implemented | `src/lib/concord/community-list.ts:481-485` | — |
+| §8 | Foreign key material enters only through accept gates | rule | implemented | `src/lib/concord/invite.ts:111-122`, `concord-join.ts:291-296` | Bundle validated before `entryFromBundle` (but see CORD-05 §1 held-match row). |
+| §8 | `rev`: absent = 0, 0 never written, >2^53−1 reads as 0 | rule | missing | — | No `rev` handling at all. |
+| §8 | Writer changing a snapshot sets `rev` one past what it read; keeps it when unchanged | MUST | missing | `src/services/concord-join.ts:117-182` | Re-join at same epoch merges by bytes, never bumps `rev`. |
+| §8 | Writer "MUST build its snapshot from what it read": carry forward keys, `control_root`, unknown fields, higher channel epochs | MUST | implemented | `src/lib/concord/community-list.ts:428-516`, `concord-join.ts:171-178` | Merge unions channels/held_roots/unknowns; `control_root` carried via spread. |
+| §8 | Writer writes `channels` "ordered by the raw 32 bytes of each id" | MUST | missing | `src/lib/concord/community-list.ts:333-377` | Map insertion order, not byte order. |
+| §8 | Tombstone: newest of `added_at`/`removed_at` wins; one tombstone per Community at later `removed_at`; permanent | rule | implemented | `src/lib/concord/community-list.ts:565-571,622-627` | Reader only — grimoire never tombstones. |
+| §8 | Client "MUST omit an entry whose added_at does not exceed its Community's removed_at" | MUST | missing | `src/lib/concord/community-list.ts:534-574`, `concord-join.ts:207-213` | Merged document written with dead entries retained; `liveEntries` used only for the mirror. |
+| §8 | SHOULD capture departing Community's keys locally before tombstoning | SHOULD | n/a | — | No leave path. |
+| §8 | `frags` declared in every fragment; newest governs, "at equal age the larger value wins" | rule | implemented | `src/services/concord-communities.ts:283-292` | Writer carries fragment's own `frags` via `extras` (`community-list.ts:553`). |
+| §8 | Complete List = fragment at every index below `frags`; index ≥ `frags` out of range | rule | implemented | `src/services/concord-communities.ts:294-300` | — |
+| §8 | Reader "unions the fragments"; same `community_id` merges to one membership | rule | implemented | `src/lib/concord/community-list.ts:534-574` | — |
+| §8 | Scoped write rewrites only the fragment holding the membership | rule | implemented | `src/services/concord-join.ts:155-180` | Holding fragment, else newest (lowest index on tie). |
+| §8 | Repack "MUST NOT proceed without the complete List" | MUST | n/a | `src/services/concord-join.ts:244-248` | Grimoire never repacks; refuses instead. |
+| §8 | Every write is read-modify-write: "MUST union its own state into the newest copy… MUST NOT publish a fragment built from local state alone" | MUST | implemented | `src/services/concord-communities.ts:409-451`, `concord-join.ts:298-318` | Fresh fetch unioned with mirrored floor; unreadable slot aborts. |
+| §8 | Repack lowering `frags` "MUST empty the fragments it drops" | MUST | n/a | — | No repack. |
+| §8 | Client "MUST verify that the fully encoded event… does not exceed 65,536 bytes" and "MUST start a new fragment rather than exceed it" | MUST | partial | `src/services/concord-join.ts:229-248`, `join.ts:37` | Measured on signed event but via `.length` (UTF-16 units, not bytes); never starts a fragment — refuses the join. |
+| §8 | SHOULD pack to target comfortably under ceiling (ref. 56 KiB) | SHOULD | missing | `src/lib/concord/join.ts:35` | `LIST_TARGET_BYTES` defined, never used. |
+| §8 | Strictly-shrinking write exempt from ceiling | rule | n/a | — | Grimoire only ever adds. |
+| §8 | `created_at` "strictly greater than that fragment's previous value" | MUST | implemented | `src/services/concord-join.ts:223-227` | `max(now, prev+1)`. |
+| §8 | "MUST NOT republish from a copy older than the newest it has seen for that index" | MUST | implemented | `src/services/concord-communities.ts:409-451`, `concord-join.ts:147,178` | Fresh ∪ mirrored; `replaces` = newest. |
+| §8 | Relay tie-break at equal `created_at` is lowest id | rule | implemented | `src/services/concord-communities.ts:166-172` | Mirrors relay behaviour when picking newest copy. |
+| §8 | "MUST round-trip unknown fields verbatim" on fragment, entry, snapshot, tombstone, every `channels` entry | MUST | implemented | `src/lib/concord/community-list.ts:265-272,428-516`, `join.ts:161-181` | `structuredClone` + spread; test `community-list.test.ts:72,389,511`. |
+| §8 | "MUST NOT shed unknown fields to fit the ceiling" | MUST | implemented | `src/services/concord-join.ts:239-248` | Refuses rather than sheds. |
+| §8 | Fragment-level unknowns: reader unions, lowest index wins; writer "serializes them all onto fragment 0" | rule | partial | `src/lib/concord/community-list.ts:550-553`, `concord-communities.ts:303-306` | Reader side done; writer carries only the rewritten fragment's own extras, never consolidates onto fragment 0. |
+| §9 | `dissolved_pk = group_key("concord/dissolved", community_id, 0…0)` | rule | implemented | `src/lib/concord/derive.ts:494-497` | Spec vector reproduces. |
+| §9 | Presence of one valid owner-signed edition is the state; "only the owner's signature counts" | rule | implemented | `src/lib/concord/dissolution.ts:52`, `concord-dissolution.ts:93-143` | Verified against committed owner. |
+| §9 | Tombstone: kind 3308, `vsk 10`, plaintext seal | rule | implemented | `src/lib/concord/dissolution.ts:55-67` | — |
+| §9 | On sight client seals: "read-only, subscriptions halted" | rule | partial | `src/lib/chat/adapters/concord-adapter.ts:991-997`, `concord-outbox.ts:284-291`, `ConcordViewer.tsx:1154-1159` | Sends refused and badge shown; wire subscriptions and sweeps continue (`wire-spec.ts` has no dissolution gate). |
+| §9 | Seal one-way; terminal memo | rule | implemented | `src/services/concord-dissolution.ts:43-67,97-99` | Persisted to Dexie, never re-derived. |
+| §9 | "a Refounding cannot cross a tombstone (no epoch advance past it is honored)" | rule | implemented | `src/services/concord-rekey-watch.ts:329-333,513-517` | Both base and channel watches. |
+| §9 | Kick after tombstone refused, before honored (ordering) | rule | implemented | `src/services/concord-members.ts:55-60` | — |
+| §9 | Carve-out: member's delete of own past message "always honored, even post-seal" | rule | implemented | `src/lib/chat/adapters/concord-adapter.ts:991-997` | Kind 5 exempt from gate. |
+| §9 | Verifier "MUST check" `eid` equals this Community's id | MUST | implemented | `src/lib/concord/dissolution.ts:62-67` | Strict equality with `bytesToHex(communityId)`. |
+| §9 | "MUST refuse… including the all-zero placeholder" | MUST | implemented | `src/lib/concord/dissolution.ts:62-67`, test `dissolution.test.ts:87` | Equality check rejects zeros; explicit test. |
+| A.1 | `info = utf8(label) ‖ 0x00 ‖ id[32] ‖ epoch_be[8]?`; salt empty; len 32 | rule | implemented | `src/lib/concord/derive.ts:91-114` | — |
+| A.1 | Epoch is the only omittable field; `id` always 32 bytes (zeros where none) | rule | implemented | `src/lib/concord/derive.ts:96-108,496,556` | Test `derive.test.ts:211-228`. |
+| A.2 | `conv_key = nip44_conversation_key(sk, pk)` | rule | implemented | `src/lib/concord/derive.ts:255-262` | Lazy. |
+| A.3 | scalar_normalize: append counter byte starting at 0 on invalid scalar | rule | implemented | `src/lib/concord/derive.ts:124-137` | — |
+| A.5 | `prevcommit = sha256("concord/epoch-key-commitment" ‖ prev_epoch_be ‖ prev_key)` | rule | implemented | `src/lib/concord/derive.ts:636-647` | Vector reproduces. |
+| A.6 | Labels implemented: channel, control, control-signer, rekey-pseudonym, base-rekey-pseudonym, recipient-pseudonym, guestbook, voice-signer/media/sender, dissolved, grant, banlist, pins, invite-links, invite-key | rule | implemented | `src/lib/concord/derive.ts:29-44` | All reproduce spec vectors (`derive-spec-vectors.test.ts`). |
+| A.6 | Labels absent: `everyone`, `acl`, `sync`, `writers`, `tenure`, `edition-binding`, `channel-writer`, `channel-access`, `wrap-owner` | rule | missing | `src/lib/concord/derive.ts:16-18` | No derivation functions; the features they coordinate (CORD-03 §1/§5, CORD-04 §2/§8/§9, CORD-01 deletions) are not implemented. |
+| A.6 | Coordinate rows take raw A.1 output; address/signer/group rows take A.2 | rule | implemented | `src/lib/concord/derive.ts:534-595` vs `362-529` | — |
+| App. A | Test vectors table (30 vectors) | rule | implemented | `src/lib/concord/derive-spec-vectors.test.ts` | The 21 vectors grimoire can derive are pinned; the 9 for absent labels were computed through raw A.1/A.2 during the audit and match. |
+| App. B | NIP-44 65,535-byte cap "MUST enforce at every layer" | MUST | implemented | `src/lib/concord/stream.ts:70-84,150,185` | Seal and wrap encryption both checked. |
+| App. B | Every published event incl. outer wrap "MUST also serialize to at most 65,536 bytes" | MUST | partial | `src/services/concord-join.ts:233-234` | Only the Community List is measured; chat/Guestbook wraps have no size check. |
+| App. B | "no version tag, anywhere" | rule | implemented | `src/lib/concord/stream.ts:178-181`, `edition.ts:16-17` | Wrap tags are `p` (+ NIP-40 `expiration`). |
+| App. B | Durable kinds table (9, 1111, 7, 5, 1740, 3302, 3303, 3306, 3308, 3309, 3310, 3312) | rule | implemented | `src/lib/concord/kinds.ts:31-135` | 3314, 3315, 3320, 3321 absent (see §5 row). |
+| App. B | Retired numbers never reused | rule | implemented | `src/lib/concord/kinds.ts:9-10,169-170` | — |
+| App. B | Ephemeral: 21059 wrap; 23311, 23313, 23314 rumors | rule | partial | `src/lib/concord/kinds.ts:22,108,110`, `concord-ephemeral.ts:111` | 23314 voice directive not registered. |
+| App. B | Direct Invite: kind 3313 in kind-13 seal, `["k","3313"]` outer tag | rule | implemented | `src/lib/concord/direct-invite.ts:9-16`, `concord-invites.ts:143` | — |
+| App. B | 33301 bundle, 33302 List, 13303 Invite List, 13302 retired | rule | divergent | `src/lib/concord/kinds.ts:140-160`, `concord-join.ts:123-125,131-149` | Grimoire still WRITES retired 13302 (first List, or when member holds one) for armada interop. |
+| App. B | vsk registry 0–18 | rule | partial | `src/lib/concord/kinds.ts:164-185` | vsk 13 (Roles v2), 14, 15, 16, 17, 18 unregistered; fold reads vsk 1 only (`control.ts:744`). |
+
+## CORD-03 Channels
+
+| Section | Rule (≤25 words, quote key spec phrase) | Level | Status | Grimoire (file:line) | Note |
+|---|---|---|---|---|---|
+| §1 | Public `channel_pk = group_key("concord/channel", community_root, channel_id, root_epoch)` | rule | implemented | `derive.ts:29,362-376`; `channels.ts:247-251` | One stream per held root epoch, newest first. |
+| §1 | Private `channel_pk = group_key("concord/channel", channel_key, channel_id, channel_epoch)` | rule | implemented | `channels.ts:253-265,289-308` | Current key + retained priors; `retiredAt` cutoff is grimoire-specific (`chat.ts:124-131`). |
+| §1 Restricted | Channel is restricted when `@everyone … (−deny) ∪ allow` lacks SEND_MESSAGES | rule | missing | `roles.ts:19-31` | No SEND_MESSAGES bit, no `@everyone`, no overwrites → "restricted" cannot be computed. |
+| §1 Restricted | `writer_pk = group_key("concord/channel-writer", writer_secret, channel_id, writer_epoch)`; conv_key = read key | MUST | missing | `derive.ts:29-49`, `channels.ts:224-340` | No `concord/channel-writer` label; `Channel.streams` holds read addresses only; writer addresses never derived or fetched. |
+| §1 Restricted | Writer secret delivered on access plane at writer scope, tagged `["writer", pk]`; adopt only if it derives to the ledger's address and Roster lets them post | MUST | missing | — | No access plane, no adoption code (writer side n/a). |
+| §1 Certificates | Every writer-address post carries `["wcert", sig]` (kind 3320 preimage, `concord/writer-cert`); reader checks offline; "malformed one counts as none" | MUST | missing | `kinds.ts:28-114` (no 3320), `chat.ts:103-139` | No certificate verification anywhere; a 3320 rumor at a held address is stored but not rendered. |
+| §1 Certificates | Certifier secret at certifier scope; manager certifies without new epoch; leaver drops writer/certifier secrets | MUST | n/a | — | Grimoire never holds a writer/certifier secret. |
+| §1 Ledger | Writers ledger is vsk 18 at `writers_locator`; shape `{channel, ledger[], retired[]}`; ≤64 entries, epochs strictly rising, one entry appended per edition verbatim | rule | missing | `kinds.ts:164-181` (vsk stops at 12), `control.ts:703-708` | Unknown vsk folds to nothing — a vsk-18 edition is silently ignored. |
+| §1 Ledger | Malformation list (`channel` 64 hex & matches coordinate, integer bounds, x-only points, `at` non-decreasing, retired 4/5 elems, stop-after-open…) | rule | missing | — | No parser. |
+| §1 Ledger | Windows: writer/`open` hold from `at` to next; `stop` moves nothing, voids one member's cert from `at` (`from` optional) | rule | missing | — | — |
+| §1 Judging | Entry within 10 min of edition `created_at`; `by` = signer; judge whole chain; longest-history root, lower rumor id tiebreak; refuse >1h future; keep held head | rule | missing | `control.ts:845-895` | Channel fold has no ledger branch. |
+| §1 Minting / Moving / Restricting / Stops / Fresh epochs / Serving / Backstops / Residuals | Minter dating rules, MANAGE_CHANNELS, read-memberlist-then-publish, `["mint", part, parts]`, stop lines, fresh-epoch triggers, serve-only-from-minter/manager, rank-staggered backstops, rate limits | MUST/SHOULD | n/a | — | Writer-only; the reader-side consequences (what stands, take-backs, departures) are the rows below — all missing. |
+| §1 What moves | Reactions, deletions, voice presence/directives stay at the read address; everything else (typing incl.) moves to the writer address | rule | missing | `send.ts:189-191`, `channels.ts:249,278` | Everything is sent and read at the read address regardless of ledger state. |
+| §1 Locked | Locked when `@everyone` also lacks ADD_REACTIONS and CONNECT; `"locked": true` on writer entry; `rcert` scoped certificates cover reaction/presence/deletion, never a post | rule | missing | — | No `rcert`, no `locked`, no ADD_REACTIONS/CONNECT bits. |
+| §1 Sealed history | Kind 3321 seal pages (`{ids, range, next}` ≤300 ids), ledger `seal {page, read, until, run, count}`; below `until` a reader pages by id | rule | missing | `kinds.ts` (no 3321), `concord-channel-sync.ts:67-105` | History is always paged by date. |
+| §1 Quiet spans | Don't subscribe to read address while live window is Locked; anything dated inside a quiet span "dropped unopened, unkept and unflagged" except owner/MANAGE_CHANNELS | rule | missing | `concord-channel-sync.ts:67-74` | Always subscribes to every read stream. |
+| §1 What stands | Judge each post on arrival against ledger, Roster, memberlist; writer-address posts need window + cert + no stop + present; owner/manager/10-min grace exceptions | rule | missing | `chat.ts:103-139,434-612` | Every wrap that decrypts under a held stream with a correct binding stands (banned authors excepted, `chat.ts:468`). |
+| §1 Held posts | Post that doesn't stand is held apart (≤500 wraps / 4 MiB / 50 per author; 16 MiB per Community), re-judged on fold moves, manager sees flag | rule | missing | — | No hold queue; `concord-pending-wraps` is a no-key park, not a held-post queue. |
+| §1 Take-backs | On new `stop`/writer entry or Guestbook departure, refetch and re-judge shown posts; "its own posts it keeps" | rule | missing | — | — |
+| §1 Departures | Leave / authorized Kick opens a span away; posts at writer address during it never stand; owner always a member | rule | missing | `guestbook.ts` (exists), `chat.ts` (never consults it) | Guestbook is folded for the member list only; chat fold ignores presence. |
+| §2 | `name` string and `private` boolean required; `deleted`/`voice` booleans; `custom` object; malformed edition "still links the chain and stands as the head, and a reader applies nothing from it" | MUST | divergent | `control.ts:847-863`; fallback `control.ts:329-341,343-355` | A malformed edition is rejected as a candidate, so `pickHead` adopts the next-lower authorized edition (re-applying old content). Non-boolean `private` reads as public (`control.ts:890`). |
+| §2 | "A reader cuts a `name` past 64 bytes to the last whole character within 64" | rule | divergent | `control.ts:857-861`; test `control.test.ts:148` | Over-long name rejects the whole edition instead of truncating; also requires non-empty name (not a §2 rule). |
+| §2 | `"voice": true` reserved → read as `view: "voice"` when `view` absent; editors round-trip | rule | missing | `types.ts:105-112` | Field never read. |
+| §2 | Protocol fields `topic` (≤1024 B), `position` (rank key), `category` (hex32), `view`; wrong type/form "reads as absent" | rule | divergent | `channels.ts:33-34,43-75`; `types.ts:232-235` | Grimoire reads armada's `custom["armada.order"].position` and `custom["armada.category"].name` instead of the top-level protocol `position`/`category`; `topic` and `view` unread. |
+| §2 | Sort: `position` byte-by-byte, absent after present, then `name` as UTF-8 bytes, then id raw bytes | rule | divergent | `channels.ts:83-90` | Numeric position then `localeCompare` (locale-dependent), no id tiebreak. |
+| §2 | Channel whose `category` names no folded Category renders uncategorized | rule | divergent | `channels.ts:117-142` | Categories are emergent name groups; see §4. |
+| §2 View | MUST render unknown/unimplemented `view` as `"chat"`; MUST preserve `view` on every published edition | MUST | partial | — | Every channel opens as chat (accidentally compliant for unknown values; `forum`/`voice` presentations absent). No editions published. |
+| §2 History | `history: [[epoch, secret hex], …]` ≤128; reader derives each plane's address/conv key, auths as it, pages back across them; malformed entry "names nothing" | rule | missing | `channels.ts:224-340` | Only held roots/keys produce streams; a joiner after a Refounding never sees pre-Refounding public history. |
+| §2 History | MANAGE_CHANNELS holder publishes planes while `@everyone` holds READ_MESSAGE_HISTORY | SHOULD | n/a | — | Writer-only. |
+| §2 Sealed | Private Channel seals metadata: plaintext exactly `{private:true, epoch:"n", sealed}` (+`deleted`); `name` required inside; ignore other plaintext fields | rule | missing | `control.ts:857` | Sealed edition has no plain `name` → fails the gate → fold falls back to an older plain edition or to the held-key fallback with the join-time preview name (`channels.ts:311-337`). Renames/moves of a sealed channel never apply. |
+| §2 Sealed | `prev` = hex of edition's `ep` (null on first); mismatch → unreadable (anti-replay); `creator` x-only hex | rule | missing | — | Nothing is opened, so nothing is checked. |
+| §2 Sealed | Deletion re-publishes sealed content verbatim beside `"deleted": true`, exempt from `prev` check; takes only MANAGE_CHANNELS | rule | missing | `control.ts:857-863,869-881`; `channels.ts:311-337` | Sealed tombstone fails the `name` gate → never counted in `everDeleted` → channel keeps rendering from the held key. |
+| §2 Sealed | Re-seal after rekey, rank-staggered backstop; MUST NOT publish sealed edition from unread metadata | MUST | n/a | — | Writer-only. |
+| §2 | Legacy Roster keeps private metadata plain | rule | partial | `control.ts:847-895` | Plain form is the only form grimoire reads, so legacy communities fold correctly; Roles-v2 communities do not. |
+| §2 Creation | Random 32-byte id, first edition under MANAGE_CHANNELS; Private born at epoch 1, key delivered to creator + owner | MUST | implemented | `control.ts:849-853` | Reader gate: MANAGE_CHANNELS + `vac` citation (`control.ts:853`); minting is writer-side. |
+| §2 Aimed elsewhere | Edition at `community_id`, `everyone_locator`, `banlist_locator`, or an eid another vsk's authorized edition owns "folds as no Channel, removed from a reader that held it" | rule | missing | `control.ts:847`; `derive.ts:29-49` (no everyone locator) | A ghost Channel at e.g. the banlist coordinate would render. |
+| §2 | Reader folds every Channel the plane defines; invite bundle carries at most 256 | rule | implemented | `invite.ts:45,93-98`; `control.ts:847`; test `invite.test.ts:80` | — |
+| §2 Deletion | Terminal over the whole authorized chain, any branch; authorized judged on Roster as it stands; later edition cannot revive | rule | partial | `control.ts:864-895`; tests `control.test.ts:190,227` | Plain form only; sealed tombstones excluded (row above). |
+| §2 Deletion | Drop from display but keep keys (a Roster change can undo it) | rule | implemented | `channels.ts:234-239`; test `channels.test.ts:228,233` | `privateChannels` untouched. |
+| §2 Deletion | SHOULD drop Chat Plane store, delete own uploads nothing else uses, delete own wraps from relays, paced | SHOULD | missing | — | Rows stay in `concordRumors`; `concord-expiry.ts` handles NIP-40 only. |
+| §2 Convert → Private | Rotation at `n` committing to `(n−1, community_root)` from owner/MANAGE_CHANNELS; reader holding public "takes it as private and keyless", rekey walk looks at sealed epoch | rule | missing | `concord-rekey-watch.ts:524-535,567-585,629` | Watch iterates `community.privateChannels` only; a public channel is never watched. A converted channel stays public in grimoire and grimoire keeps posting to the root plane (`channels.ts:267-285`). |
+| §2 Convert → Private | Key holder reads root planes only before `public_until`; "what arrives there later stands nowhere" | rule | missing | `channels.ts:297-305` | Private view omits root streams entirely; no `public_until`. |
+| §2 Convert → Private | Legacy Roster: reader keeps Channel public whatever a plain edition says; writer MUST NOT publish | rule | partial | `control.ts:890` | Grimoire honours a plain `private:true` even on legacy; it has no v2/legacy distinction. |
+| §2 Convert → Public | `private:false` plain; reader drops key and derives from root; `history` lists private epochs | rule | partial | `channels.ts:267-285` | Switches to root for writes, still reads held private planes; `history` not read. |
+| §3 | Chat events wrapped as Stream events signed by `group_key`, sealed to author (encrypted seal) | MUST | implemented | `send.ts:211-225`; `stream.ts:280-370`; `chat.ts:118-121` | Rumor pubkey must equal seal signer (`stream.test.ts:155`). |
+| §3 | Load newest-first, paginate backwards, "querying every epoch pubkey they hold", plus `history` planes and every writer address | rule | partial | `concord-channel-sync.ts:67-105`; `concord-adapter.ts:1102-1104` | Per-(relay, stream) REQ with `until`. `history` planes and writer addresses absent. |
+| §3 | Hold a kind 9/1111 "dated more than a few seconds past its own clock until that time"; >1h ahead not held, stays on relays; paging steps past held | rule | divergent | `rumor-store.ts:311-318` (no clock check), `:508`; `concord-adapter.ts:492-493`; test `concord-adapter.test.ts:589` | Future-dated messages render immediately at the bottom; only the unread badge / read stamp is bounded at 3600 s (`concord-reads.ts:47`). |
+| §3 | Client SHOULD keep its clock by relays' HTTP `Date` | SHOULD | missing | — | — |
+| §3 | Each message MUST commit `["channel", id]` + `["epoch", n]`; receiver MUST check strict-equal against decrypting key, drop mismatch | MUST | implemented | `send.ts:189-191`; `stream.ts:401-451`; `chat.ts:122`; tests `stream.test.ts:254,273`, `send.test.ts:121` | Duplicate binding tags refused (`stream.ts:412-427`). |
+| §3 | Writer-address rumor commits `["wepoch", "<n>"]`, checked strict-equal; "a reader drops a rumor carrying `wepoch` at the read address", and one carrying it twice or malformed anywhere | MUST | missing | `stream.ts:434-451` | No `wepoch` handling; a rumor with `wepoch` at the read address is accepted. |
+| §3 | Inline quote = kind 9 + `q` (rumor id); threaded reply = kind 1111 with `K/E/P` root + `k/e/p` parent, root inherited verbatim | MUST | implemented | `send.ts:61-82`; `chat.ts:208-218`; `concord-adapter.ts:1519-1548`; tests `send.test.ts:63,78,140` | — |
+| §3 | Reactions, edits, deletes target by rumor id, "their `k` tag naming 9 or 1111" | MUST | partial | `send.ts:193-202`; `chat.ts:492-531` | `k` emitted on deletes only, not on reactions. Reads don't require `k`. |
+| §3 Titled posts | `subject` MAY mark a titled post; MUST NOT exceed 256 bytes; receiver truncates for display and "MUST NOT drop the message" | MUST | partial | `chat.ts:600-612` (not dropped) | Not dropped, but no Concord-side truncation or title rendering; grimoire never sends `subject`. |
+| §3 | Forum view: subject-bearing roots as feed; client without forum support renders as normal message with thread | MUST | partial | `concord-adapter.ts:1546-1548` | Thread off `E` root works; no forum presentation. |
+| §3 | Role mention `["role", id]` rendered as `@`+name; at most 16 per message | rule | missing | — | Tag ignored; no cap enforced on read. |
+| §3 Moderation | MANAGE_MESSAGES *in the Channel*, strictly outranking author, kind 5 with `e`/`k` + `vac`; honored "judged against the Roster as it stands"; undone if later stripped | MUST | partial | `chat.ts:284-300`; `chat.ts:578-596` | Strict outrank + `vac` + re-judged every fold. But `effectivePermissions` (`roles.ts:280-285`) unions roles of every scope, so a MANAGE_MESSAGES role scoped to channel A hides messages in channel B. Grimoire never issues hides. |
+| §3 Moderation | Hide is "a reader's courtesy, never an erasure" | rule | implemented | `chat.ts:405-418,578-596` | Rows kept; tombstone surfaced via `removed`. |
+| §4 | Category = Control entity vsk 15 at random `category_id`, `{name ≤64 cut, position rank key}`, `deleted` terminal, ≤100 lowest ids, aimed-elsewhere rule, round-trip | rule | missing | `kinds.ts:164-181` (no vsk 15); `channels.ts:34,65-75` | Categories are emergent from `custom["armada.category"].name`, case-folded (`channels.ts:78-80`). |
+| §4 | Categories sort as Channels do; uncategorized first; show a Category only while viewer sees ≥1 of its Channels | rule | partial | `channels.ts:117-142`; `ConcordChannelList.tsx:190-193`; test `channels.test.ts:165` | Uncategorized first and empty categories impossible; order is "first channel's position", not Category `position`. |
+| §4 | Deleting a Category unfiles Channels, ACL stays; new public Channel inside syncs | rule | missing | — | No Category entity or ACL sync. |
+| §5 | Key goes to exactly members whose resolved permissions hold VIEW_CHANNEL | rule | divergent | `channel-access.ts:62-72`; `roles.ts:19-31` | Entitlement = holds a Role `scope:{kind:"channel"}` for that id (legacy model); no VIEW_CHANNEL bit or overwrites. |
+| §5 Delivery | Path 1: Direct Invite bundle carries newly entitled keys | rule | partial | `concord-invites.ts:135-180`; `invite.ts:375-410` | Bundle keys adopted on epoch monotonicity alone; sender's entitlement / channel possession / ban status unchecked. |
+| §5 Delivery | Path 2: access plane `group_key("concord/channel-access", root, channel_id, root_epoch)`, kind 3303 `["delivery","access"]`, one blob per recipient | rule | missing | `derive.ts:29-49`; `concord-rekey-watch.ts:524-535` | Only rekey addresses are watched; no access plane. |
+| §5 Delivery | Adopt only if own fold says entitled, deliverer "holds the key's Channel and hasn't banned", epoch ≤1024 past held; "a delivery is never a rotation" | rule | partial | `concord-rekey-watch.ts:570-585`, `:629` | Rekey adoption is well-gated (rotator owner/BAN/MANAGE_CHANNELS, unbanned, `vac`, continuity, lookahead); deliveries don't exist. |
+| §5 Read Message History | Read-only blobs `["delivery","history"]`, history scope, 104-byte form, only from an entitled deliverer; without the bit history starts at access | rule | missing | `derive.ts:179-187` (a secret-less `GroupKey` view exists but nothing feeds it) | — |
+| §5 Revocation | Loser of VIEW_CHANNEL cut by rekey; MUST NOT publish a change you can't key; outranking backstop rotates | MUST | implemented | `concord-rekey-watch.ts:654-672`; `concord-adoptions.ts:220-229`; tests `concord-adoptions.test.ts:302,311`, `rekey-watch.test.ts:547` | Reader-side cut; exclusion only honoured from a rotator who strictly outranks the member (CORD-06). Writer duties n/a. |
+
+## CORD-04 Roles, §1–§5
+
+| Section | Rule (≤25 words, quote key spec phrase) | Level | Status | Grimoire (file:line) | Note |
+|---|---|---|---|---|---|
+| §1 | Edition carries `entity`, `version` "starting at 1, only ever climbs", `prev`, `content` | MUST | implemented | `src/lib/concord/edition.ts:149-212` | Parsed from `vsk`/`eid`/`ev`/`ep` tags |
+| §1 | Kind 3308 rumor with "plaintext seal (kind 20014)" | MUST | implemented | `edition.ts:150,161-166`; `src/services/concord-rumor-store.ts:277-281` | Encrypted-seal edition refused at parse and at ingest |
+| §1 | `vac` is "a sync floor, not the verdict"; rank resolved "against its current refuse-downgrade roster" | MUST | implemented | `src/lib/concord/control.ts:341-378,798-799` | Gates always read the current folded roster |
+| §1 | Writer emits tags "in the order shown: vsk, eid, ev, ep, vac, eh, eb, and no others" | MUST | n/a | `edition.ts:92-98` | Builder emits spec order minus eh/eb; never called in production |
+| §1 | Reader "refuses an edition carrying any of the seven twice" | MUST | partial | `edition.ts:168-178` | Checks 5 of 7; duplicate `eh`/`eb` not refused |
+| §1 | Refuse `eh "2"` with no `eb`; refuse "any other eh"; `eb` without `eh` reads unmarked | MUST | missing | — | `eh`/`eb` never read |
+| §1 | `ev` "canonical decimal (digits only, no leading zero)" | MUST | implemented | `edition.ts:43-48,186-188` | Regex `^(0|[1-9][0-9]*)$` |
+| §1 | `"0"` "parses but never anchors a chain" | MUST | partial | `src/lib/concord/version.ts:135-136`; `control.ts:268-274` | Not anchored, but with no floor the walk starts at v0 and `headCandidates` still pushes it first |
+| §1 | Ids/hashes "written in lowercase hex and read in either case" | MUST | implemented | `edition.ts:34,137-140`; `derive.ts:65-70` | — |
+| §1 | `vac` with <4 values, non-64-hex id/hash or non-canonical version "reads as absent" | MUST | implemented | `edition.ts:66-79` | — |
+| §1 | Edition hash = sha256 over `len64(label)‖label‖eid‖ver_be‖prev-flag‖prev‖len64(content)‖content`, label `vector-community/v1/edition` | MUST | implemented | `version.ts:23,38-73` | Reproduces spec vector `3c1d4111…` (now pinned in `version.test.ts`) |
+| §1 | `content` "hashed as the exact bytes on the wire, never re-serialized" | MUST | implemented | `edition.ts:192-197` | `TextEncoder().encode(opened.content)` |
+| §1 | Role/Grant/Banlist edition whose content doesn't parse "is never a head and links nothing" | MUST | partial | `control.ts:744-780,226-300` | Filtered from candidates, but `headCandidates` chain-walks the unfiltered list so the next edition still links through it |
+| §1 | Metadata/Channel edition breaking its form "still links and stands as the head, and applies nothing" | MUST | divergent | `control.ts:805-833,848-865` | Malformed edition fails the gate and is skipped; an older version becomes head instead |
+| §1 | Coordinates table: Role=`role_id`, Grant/Banlist/Pins/Registry derived | MUST | implemented | `derive.ts:534-567`; `control.ts:751-754,769-779,900,954,999` | — |
+| §1 | Coordinates for @everyone, ACL, Tenure, Channel sync, Writers ledger, Category | MUST | missing | `derive.ts:29-47` | No labels, no fold |
+| §1 | Fold "taking the highest version whose chain is intact", "refuse to downgrade" | MUST | implemented | `version.ts:113-161`; `control.ts:257-274,283-291` | — |
+| §1 | Intact walk goes "through editions the Roster refuses, which still link" | MUST | implemented | `control.ts:226-300` | Chain walk precedes gating |
+| §1 | Same-version tiebreak "authority first, then the lower rumor id, never the author-settable timestamp" | MUST | partial | `control.ts:469-483` (roles/grants); `version.ts:124`, `control.ts:294-297` (others) | Authority-first only for Roles/Grants; metadata/channel/banlist/pins use id alone |
+| §1 | "An edition whose signer isn't authorized is dropped" | MUST | implemented | `control.ts:303-314,504-520,560-577` | — |
+| §1 | Marked editions: `SHA-256(signing_bytes ‖ "concord/edition-signer" ‖ signer)`; refuse `eb` bound to another Community | MUST | missing | — | Preimage layout would reproduce `462cc81a…` but nothing computes it |
+| §1 | Refuse "an unmarked edition of a kind no older client wrote (vsk 13 to 18)" | MUST | missing | `control.ts:703-709` | vsk 13–18 ignored outright, neither refused nor folded |
+| §1 | Settled edition withheld: client "never judges past" it, "refetches" | MUST | partial | `control.ts:257-291`; `src/services/concord-state.ts:74-77,157-164,236-241` | Floor is session-only; `incomplete` re-arms a full sweep |
+| §1 | While withheld "only the owner's rival qualifies" for Role/Grant | MUST | missing | — | Gap suppresses every candidate above floor regardless of signer |
+| §1 | Refusing to downgrade: when Roster refuses the settled edition, fall back to predecessor "only on evidence a relay can't shape", else "stays the client's head, kept rather than dropped" | MUST | divergent | `control.ts:287`; `concord-state.ts:53-62` | Refused settled head yields *nothing*; below-floor predecessors excluded; entity silently drops out |
+| §1 | Ban "takes its target's editions out of the chain, except those a Tenure lists" | MUST | partial | `control.ts:659-685` | Two-pass exclusion implemented; no Tenure exception (see §4) |
+| §1 | "A Grant to a banned member is settled as absent outright" | MUST | missing | `control.ts:669-685` | Only editions *by* banned authors are excluded; their Grant stays in `roster.grants` |
+| §1 | Refounding: "fresh joiner" accepts highest authority-verified head; "tracking client" fails closed on dangling `prev` | MUST | implemented | `version.ts:169-191`; `control.ts:236-274`; `concord-state.ts:133-143` | Snapshot arm + floor |
+| §2 | Role (vsk 13) fields: `rank`, `permissions` string, `color`, `display`, `mentionable`, `deleted` | MUST | missing | `src/lib/concord/roles.ts:118-186` | Parser requires legacy `position`; vsk 13 never read |
+| §2 | "`deleted: true` makes an edition a deletion"; terminal, frees slot | MUST | missing | — | — |
+| §2 | @everyone entity: `permissions` required, `legacy` optional, "can't be deleted", no rank | MUST | missing | — | `effectivePermissions` is Roles-only (`roles.ts:281-286`) |
+| §2 | Grant: `member` required, `role_ids` reads `[]` when absent, optional `control_wrap` string | MUST | implemented | `roles.ts:224-249` | — |
+| §2 | "A field of the wrong type … makes the content unparseable" | MUST | partial | `roles.ts:230-240` | Non-string `role_ids` entries and non-string `control_wrap` are dropped, not refused |
+| §2 | Role name ≤64 bytes: writer refuses, "a reader cuts one past the cap" | MUST | divergent | `roles.ts:167-169` | Reader refuses (returns undefined) instead of truncating |
+| §2 | Member holds ≤64 Roles; reader "judges only the first 64 entries of role_ids, in array order" | MUST | implemented | `roles.ts:73,230-234` | — |
+| §2 | ≤100 live Roles: "the 100 lowest role_ids among the Roles not deleted", after authority | MUST | implemented | `control.ts:600-607` | No deletion concept, so "not deleted" is moot |
+| §2 | Role `role_id` "MUST equal its eid" | MUST | implemented | `control.ts:751-754` | — |
+| §2 | Grant coordinate must be `grant_locator(community_id, member)` | MUST | implemented | `control.ts:769-779` | — |
+| §2 | Every id "32 bytes in hex, written lowercase and read in either case" | MUST | partial | `roles.ts:144,175,227,242` vs `:230-234` | `role_id`/`member` validated+lowercased; `role_ids` entries neither hex-checked nor lowercased, so uppercase ids never resolve |
+| §2 | Roles "MAY carry fields this revision doesn't define … MUST round-trip" | MUST | n/a | — | Writer-only; reader drops unknowns (never writes back) |
+| §2 | Roster "owner-rooted … an entry that doesn't trace to the owner is not authority" | MUST | implemented | `control.ts:403-609` | Fixpoint from owner |
+| §2 | Legacy vsk-1 Role "requires role_id, name, position, permissions and scope"; "none may claim position 0" | MUST | partial | `roles.ts:141-186` | `position≥1` enforced; `name` and `scope` optional (default `""`/server) |
+| §2 | Legacy Admin id `sha256("vector/v2/role/admin/" ‖ community_id hex)` | MUST | n/a | — | Minting is writer-side; no reader obligation |
+| §2 | Community "on Roles v2 when its owner publishes @everyone"; "once a client settles on @everyone it stays moved" | MUST | missing | — | No activation detection |
+| §2 | After activation "clients fold Roles from vsk 13 alone, vsk 1 … stands for nothing" | MUST | divergent | `control.ts:744-756` | vsk 1 folded unconditionally; a migrated community's legacy Roles keep conferring authority here |
+| §2 | Grants "keep their coordinate while their role_ids resolve against vsk 13" | MUST | divergent | `control.ts:560-566` | Resolves against vsk-1 roster only; non-owner Grants naming vsk-13 ids fail `allKnown` and are dropped |
+| §2 | Migration carries Roles as "the next version of the Role's own chain" | SHOULD | n/a | — | Writer-side; reader groups by `(vsk,eid)` so the continuation is invisible |
+| §2 | Flag day: non-implementing client "drops every action taken under authority it can't see, a Refounding included" | — | divergent | `src/services/concord-rekey-watch.ts:352-363,578-588` | Grimoire IS this client: new-style admins' rotations fail `hasPermission(BAN)` |
+| §2 | Legacy list: switching edition lists ≤256 channels; "unmarked Channel edition counts only for a listed Channel" | MUST | missing | — | — |
+| §3 | Permission bits table, "frozen" | MUST | partial | `roles.ts:19-32` | Bits 0–6,8,9,11 named; 13–29 (channel perms, nicknames) absent as constants, though BigInt union preserves them |
+| §3 | Effective permissions = "union of @everyone and their Roles' bits" | MUST | partial | `roles.ts:281-286` | Roles only |
+| §3 | @everyone switching defaults (VIEW_CHANNEL…CHANGE_NICKNAME) | MUST | missing | — | — |
+| §3 | "There is no all-powerful bit" | MUST | implemented | `roles.ts:39-49` | — |
+| §3 | `permissions` decimal string; reader accepts string "ASCII digits only, leading zeros allowed, at most 2^64−1" or JSON integer | MUST | partial | `roles.ts:148-157` | No 2^64−1 ceiling; a finite float/negative number is truncated into a (possibly negative) BigInt |
+| §3 | Bits "judged over all 64, reserved and retired ones included" | MUST | implemented | `roles.ts:76-78,281-286` | BigInt arithmetic |
+| §3 | `rank` is a rank key "1 to 32 bytes over 0-9A-Za-z … never ending in 0", lower is higher | MUST | missing | `roles.ts:90-91,346-352` | Numeric `position` only |
+| §3 | Owner outranks every Role; "roleless member is effectively last"; rank = "lowest rank among their Roles" | MUST | implemented | `roles.ts:346-352,385-415` | — |
+| §3 | Peers "neither acts on the other"; display tie "by the lower role_id" | MUST | implemented | `roles.ts:112-114,385-394` | — |
+| §3 | Rank move re-signs affected Grants; "a client refuses the move when its user couldn't" | MUST | n/a | — | Writer-side |
+| §3 | Hard rule: "required bit **and** strictly outrank its target"; "no edition may claim a rank at or above its own signer" | MUST | implemented | `roles.ts:418-454`; `control.ts:504-512` | — |
+| §3 | Role edition judged "above both the rank it claims and the rank it replaces" | MUST | implemented | `control.ts:504-520` | — |
+| §3 | Grant judged "above every Role it hands out and above its member as the previous Grant left them" | MUST | implemented | `control.ts:560-577` | — |
+| §3 | "A Grant naming a Role that resolves to nothing still stands, handing out the rest" | MUST | divergent | `control.ts:563-566` | `allKnown` required for non-owner; such a Grant is dropped and predecessor stands |
+| §3 | Fork siblings "judged together, at the strictest rank claimed or replaced by any of them" | MUST | missing | `control.ts:498-520,554-577` | Siblings judged individually in authority order; first admissible wins |
+| §3 | Each version acts on what the newest admitted version below it left, "replayed from the oldest version a reader holds" | MUST | partial | `control.ts:316-339,499-519,555-575` | Ascending `standing` replay implemented, but below-floor versions are pre-filtered (`:287`) |
+| §3 | "A Role carries only bits its signer holds"; owner exempt | MUST | missing | `control.ts:504-517` | Only MANAGE_ROLES + outrank checked; carried bits not compared to signer's |
+| §3 | Grant "never to the signer themselves or to the owner, but for the owner's own" | MUST | partial | `control.ts:453-461` (self) | Self-grant dropped; non-owner Grant naming the owner not refused (harmless: owner rank never read from Roles) |
+| §3 | Owner's Roles "for display alone"; owner "outranks every Role all the same" | MUST | implemented | `roles.ts:374-394`; `src/services/concord-members.ts:193` | Owner always admin |
+| §3 | Staff = six bits (MANAGE_ROLES, MANAGE_CHANNELS, MANAGE_METADATA, BAN, CREATE_INVITE, PIN_MESSAGES) + owner | MUST | implemented | `roles.ts:62-68,336-343` | — |
+| §3 | Staff "judged on effective permissions, @everyone included" | MUST | partial | `roles.ts:336-343` | No @everyone |
+| §3 | `control_wrap`: NIP-44 pairwise, plaintext padded base64 of `epoch_be[8]‖control_root[32]`; recipient tries served editions newest-first, checks epoch and `control_pk` | MUST | missing | `roles.ts:201-213`; `src/lib/concord/types.ts:191-202`; `control-address.ts:54-66` | Round-tripped only; `controlRoot` comes solely from the Community List, so a staffer promoted via Grant can't NIP-42 the plane here |
+| §3 | "a wrap empty or longer than 1024 characters is ignored" | MUST | implemented | `roles.ts:222,235-240` | — |
+| §4 | Banlist "honored only if its signer holds BAN" | MUST | implemented | `control.ts:902-904` | — |
+| §4 | Content "isn't an array of strings is no Banlist edition … never reads as an empty list" | MUST | partial | `control.ts:907,913-919` | `Array.isArray` only; non-string entries skipped, edition still heads |
+| §4 | "Each entry stands only if its signer may ban that member, strictly outranking them" | MUST | missing | `control.ts:902-919` | No per-entry rank check; only the owner is filtered (`:666`) |
+| §4 | Reader "keeps the first 500 entries that stand" | MUST | missing | `control.ts:913-919` | Unbounded |
+| §4 | "a member already on the held Banlist heads it only on a sealed standing" | MUST | missing | — | No Tenure |
+| §4 | "drops **every** event a banned npub publishes" — chat, Guestbook, Control | MUST | implemented | `control.ts:669-685`; `concord-members.ts:73,94-99`; `concord-rekey-watch.ts:357,581` | — |
+| §4 | Ban "does not reach back into the decisions they made" — Tenure-sealed Channels, Roles, Grants, bans "outlive that moderator's ban" | MUST | divergent | `control.ts:674-680` | Pass 2 excludes *all* editions by the banned npub: banning a former admin erases every Channel/Role/Grant they authored |
+| §4 | Banned moderator's Kicks "count as members again" | MUST | implemented | `concord-members.ts:55-73` | Via `canActOnMember` against post-ban roster + `banned` option |
+| §4 | Coordinate `banlist_locator(community_id)`, vsk 4, list replaced entire | MUST | implemented | `derive.ts:554-557`; `control.ts:900-901` | — |
+| §4 | Writer "refuses an edit that would not fit"; bulk-ban, rate-limit, re-heal | SHOULD | n/a | — | Writer-only |
+| §5 | 1. "Verifies the seal, learning the actor's real npub" | MUST | implemented | `src/lib/concord/stream.ts:328,346,365` | Seal sig verified; rumor pubkey must equal seal pubkey |
+| §5 | 2–3. Fold Roster; actor "holds the action's required bit **and** strictly outranks its target, traced to the owner" | MUST | implemented | `control.ts:403-609`; `roles.ts:437-454`; `concord-members.ts:62-68` | — |
+| §5 | Write gate "plays no part"; "honored or dropped on its actor alone" | MUST | implemented | `control.ts` (all gates use `p.author`); `stream.ts:298-306` | Restricted wrap sig verified only as spam gate |
+| §5 | Non-owner Metadata, Channel, Pin List, Banlist edition "MUST cite, and an uncited one is never the head" | MUST | implemented | `control.ts:811,854,905,976` | — |
+| §5 | Non-owner Category and Writers ledger edition MUST cite | MUST | missing | — | Entities not folded |
+| §5 | Strip Grant (no resolving Role) "MUST cite" | MUST | implemented | `control.ts:573` | Covered by the stricter rule below |
+| §5 | "Any other Role, @everyone, Grant or Tenure edition MAY omit vac and is then judged on rank alone" | MUST | divergent | `control.ts:434-435,517,573` | Every non-owner Role/Grant edition is required to cite; an uncited one is dropped |
+| §5 | Overwrite and sync editions "judged without reading vac at all" | MUST | n/a | — | §8 entities, not folded |
+| §5 | Citation "first value MUST be grant_locator(community_id, signer)" | MUST | implemented | `control.ts:364-365` | — |
+| §5 | Block-until-synced: not honored "until it has synced that Grant to at least the cited version" | MUST | implemented | `control.ts:366-377` | — |
+| §5 | Exact cited version "requires the hash to match"; mismatch "parks exactly like an unsynced one" | MUST | implemented | `control.ts:372-374` | — |
+| §5 | Head "past the cited version takes the citation as satisfied without the hash" | MUST | implemented | `control.ts:369` | — |
+| §5 | "An edition a Tenure lists stands without its citation" | MUST | missing | — | No Tenure |
+| §5 | "Reads never block, only enforcement does"; clients "bound their re-fetching" | SHOULD | partial | `concord-state.ts:196-209,236-241` | Stored state paints immediately; `incomplete` re-reads the whole plane every sweep with no bound |
+
+## CORD-04 Roles, §6–§10
+
+| Section | Rule (≤25 words, quote key spec phrase) | Level | Status | Grimoire (file:line) | Note |
+|---|---|---|---|---|---|
+| §6 | Role Removal: strip revokes authority; "pending `vac` citations die with the revoked Grant" | MUST | implemented | `src/lib/concord/control.ts:353-366` (`citationSatisfied`) | Citation resolved against settled heads |
+| §6 | Cooperative Kick: authorized KICK marks target departed; "a compliant client tears the Community down locally" | SHOULD | partial | `src/lib/concord/guestbook.ts:185-197`; `src/services/concord-members.ts:55-71` | Roster marks `kick`; no self-kick teardown anywhere |
+| §6 | Cryptographic Removal: Ban + Refounding / private rekey | rule | n/a | `src/lib/concord/rekey.ts` | CORD-06 rows |
+| §6 | Composition: "Kick is Role Removal then the directive"; Ban = Banlist, strip, Refounding | MUST | n/a | — | Grimoire publishes no Kick/Ban |
+| §6 | "a Kick from a holder of neither KICK nor BAN is dropped" | MUST | divergent | `src/services/concord-members.ts:62-68` (`Permissions.KICK` only) | Also drops a Kick from a BAN-only holder |
+| §6 | "a Ban from a non-BAN holder is dropped" | MUST | implemented | `src/lib/concord/control.ts:902-912` | `isAuthorized(BAN)` + `vac` |
+| §6 | Reduction writes Tenure in same action; refuse if "hasn't folded every Control head" | MUST | n/a | — | No Control writes |
+| §6 | Lift writes "a Kick dated at the Ban (`created_at` of newest Banlist edition naming the member, `ms` `"0"`)" | MUST | n/a | — | Writer-side; reader side next rows |
+| §6 | Post-lift: pre-ban Join must not count; "A Join after the Ban outranks the Kick" | MUST | partial | `src/lib/concord/control.ts:920-940` (`bannedAt`); `src/lib/concord/guestbook.ts:335-349` | Reader-side heuristic reaches the same roster; not via the lift-Kick |
+| §6 | "A Kick from a `BAN` holder is honored as one from a `KICK` holder is" (7c64a24) | MUST | divergent | `src/services/concord-members.ts:62-68` | Lift-Kick from a BAN-only lifter dropped |
+| §7 | Pinning "gated by `PIN_MESSAGES`" and "authorized like any edition (§5, `vac` included)" | MUST | implemented | `src/lib/concord/control.ts:961-979` | `isAuthorizedIn` (legacy channel-scoped roles) + `citationOk` |
+| §7 | One Pin List per Channel, vsk 11 at `pins_locator(community_id, channel_id)`; foreign coordinate ignored | MUST | implemented | `src/lib/concord/derive.ts:543-550`; `control.ts:948-963` | |
+| §7 | Replaced entire; unpin is next edition; "no deletion event"; re-heal on collision | MUST | implemented | `control.ts:964-978` (`pickHead`) | Re-heal is writer-only |
+| §7 | Writer "MUST NOT build an edition from a list it could not read"; "withhold the write, not the render" | MUST | implemented | `src/hooks/useConcordPins.ts:42,54`; `src/components/ConcordPinsBar.tsx:36-45` | Render side: unavailable ≠ empty is kept apart; writer side n/a |
+| §7 | Two self-describing forms; "A reader accepts either form regardless of its metadata fold" | MUST | implemented | `src/lib/concord/pins.ts:305-335` | `BigInt(obj.epoch)` also accepts non-canonical epochs (lenient) |
+| §7 | Writer MUST use form matching folded type; private→public "MUST NOT be mechanically re-formed" | MUST | n/a | — | Writer-only |
+| §7 | After rekey / Banlist collateral, holders MAY/SHOULD republish list | SHOULD | n/a | — | Writer-only |
+| §7 | `keys` "76 bytes lowercase hex, read in lowercase only" | MUST | partial | `pins.ts:181,190` → `derive.ts:62` | Length checked; uppercase hex accepted |
+| §7 | Step 1: `seal.kind == 20013`, verify signature; seal pubkey is proven author | MUST | implemented | `pins.ts:185-186,252` | Sig cached via `verifyEventOnce` |
+| §7 | Step 2: parse NIP-44 v2 payload, "checks its MAC with `hmac_key`" | MUST | implemented | `pins.ts:146-154` | Constant-time compare |
+| §7 | Step 3: decrypt with chacha key/nonce, unpad, parse rumor | MUST | implemented | `pins.ts:155,47-67,198-203` | |
+| §7 | Step 4: rumor pubkey equals seal's; kind `9` or `1111`; `["channel", id]` "strict-equal to this list's Channel, absence failing" | MUST | implemented | `pins.ts:206-219` | Compared case-insensitively |
+| §7 | Step 5: "Recomputes the rumor's id… an embedded `id` is never trusted"; identity for dedupe | MUST | implemented | `pins.ts:224-232,248,365-370` | |
+| §7 | Any failure → entry dropped, edition folds normally; misshapen entry "dropped alone" | MUST | implemented | `pins.ts:244-247,361-373` | |
+| §7 | `wrap` "MUST treat it as untrusted"; jump-to-context only for members able to derive epoch; "fresh joiner… hides the affordance" | MUST / SHOULD | partial | `pins.ts:257` (unused); `src/components/ConcordViewer.tsx:376-379`; `ConcordPinsBar.tsx:106-111` | Jump by rumorId from local store (safe); affordance always shown |
+| §7 | "A client that can apply an Edit locally MUST do so" | MUST | partial | `src/lib/concord/chat.ts:578-592` | Timeline only; not applied to the pin row |
+| §7 | Curator SHOULD republish with `edit` bundle; MUST NOT republish text in another form | SHOULD/MUST | n/a | — | Writer-only |
+| §7 | "A client holding an Edit newer than the entry's proof MUST mark the pin as edited" | MUST | missing | `useConcordPins.ts:34-64`; `ConcordPinsBar.tsx:115-122` | Edited badge only from bundle; timeline edits never consulted |
+| §7 | `edit` bundle: same 5 steps, kind `3302`; "proven author MUST equal the original's"; `e` MUST name recomputed id | MUST | implemented | `pins.ts:263-282` | |
+| §7 | At most ONE bundle, newest; SHOULD offer refresh only when holding newer | SHOULD | n/a | `pins.ts:93` | Reader reads one |
+| §7 | Limits "25 entries" and "32,768 bytes of `content`" | MUST | implemented | `pins.ts:78-79` | |
+| §7 | Violating edition "NOT refused from the fold"; "every reader MUST treat its content as an empty list" | MUST | implemented | `pins.ts:306-308,331,351`; `control.ts:964` | Byte cap on exact carried bytes |
+| §7 | SHOULD surface remaining budget instead of bare count | SHOULD | n/a | — | No pin composer |
+| §7 | SHOULD bound backlog; "SHOULD cache entry verification by entry identity" | SHOULD | partial | `pins.ts:186`, `src/lib/concord/verify-cache.ts`; `useConcordPins.ts:39` | Sig cached; MAC+decrypt redone per content change |
+| §7 | Self-delete (kind 5, `e` = recomputed id, pubkey = proven author): "reader holding the delete MUST hide the entry immediately" | MUST | missing | `useConcordPins.ts:38` | Pins never cross-checked with chat deletes |
+| §7 | PIN_MESSAGES holders MUST ensure head drops entry; staggered omission edition | MUST | n/a | — | Writer-only |
+| §7 | "moderation suppression SHOULD extend to the pin entry" | SHOULD | missing | `chat.ts:594-618` (timeline only) | Banned/moderated author's pinned message still shown |
+| §8 | Overwrite entity vsk 14 at `acl_locator(community_id, scope, kind, target)`; `scope/target/allow/deny` | MUST | missing | `kinds.ts:164-185`; `derive.ts:29-49` (no `concord/acl`) | Fold ignores vsk 14 |
+| §8 | Reader ignores overwrite missing fields, wrong coordinate, non-standing Role, banned member, owner; keeps settled when unserved | MUST | missing | — | |
+| §8 | Sync entity vsk 17 at `sync_locator`; bad `sync` reads as absent | MUST | missing | — | |
+| §8 | Mask `134209568`; "reader clears every other bit… before judging"; writer MUST NOT set | MUST | missing | `roles.ts:19-32` (bits 13–26 undefined) | |
+| §8 | Resolution algorithm (S → @everyone → private −VIEW → roles → creator → member → ∅) | MUST | missing | `roles.ts:269-321` | Legacy: union of Role bits; channel-scoped roles only |
+| §8 | "Private Channel is closed to `@everyone`"; opens to "nobody but the owner and its creator until let in" | MUST | divergent | `src/lib/concord/channel-access.ts:62-72`; `concord-members.ts:178-191` | Audience = channel-scoped Role holders + observed key holders |
+| §8 | Sealed metadata `creator` let in while holding `MANAGE_CHANNELS` | MUST | missing | `src/lib/concord/types.ts:105-112` (no `creator`) | |
+| §8 | Reader takes key "from a deliverer its fold entitles or one holding `MANAGE_CHANNELS`" | MUST | partial | `src/services/concord-rekey-watch.ts:573-585` | Rekey path only (CORD-03 §5 rows) |
+| §8 | Sync semantics: category overwrites win; signer must write every touched overwrite; banned signer refused unless Tenure | MUST | missing | — | |
+| §8 | Who may edit: `MANAGE_ROLES` by downward support above target; nobody writes one for owner | MUST | missing | — | |
+| §8 | VIEW_CHANNEL/CONNECT: private "key possession"; public "an honest client hides it" | MUST | partial | `src/lib/concord/channels.ts:218-330` | Private = key held (ok); no public-channel hide |
+| §8 | READ_MESSAGE_HISTORY: "earlier epochs' read keys handed over at delivery" | rule | partial | `types.ts:123-135` (priors) | Key-possession only; no history deliveries |
+| §8 | Open channel: reader "collapses, never drops, a post whose author lacks SEND_MESSAGES" | MUST | missing | `chat.ts:567-575` | Every non-banned post rendered |
+| §8 | SPEAK/VIDEO/PRIORITY_SPEAKER "enforced by every receiver in the call" | MUST | missing | `src/lib/concord/voice.ts`, `src/services/concord-call.ts` | No permission check |
+| §8 | MANAGE_MESSAGES: "reader judging a moderation hide… in that Channel" | MUST | partial | `chat.ts:287-296` | Judged server-wide (`canActOnMember` + `vac`), no overwrites |
+| §8 | "reader doesn't count, show or list a reaction whose author lacks ADD_REACTIONS"; ignored, never deleted (06c8c3e) | MUST | missing | `chat.ts:503-516` | Every non-banned author's reaction tallied |
+| §8 | SEND_IN_THREADS/ATTACH_FILES/SEND/REACT: "honest client doesn't offer what its user lacks" | MUST | missing | `src/lib/chat/adapters/concord-adapter.ts:975-990` | Preflight checks only signed-in, banned, dissolved |
+| §8 | Timeout: kind 3314 Guestbook rumor, `""`, one `p`, one `until`, `vac`; signer `MODERATE_MEMBERS` server-wide, unbanned, strict outrank | MUST | missing | `kinds.ts:222-225`; `concord-rumor-store.ts:277-283` | 3314 refused at ingest, never folded |
+| §8 | `until` ≤ 28 days past rumor time (clamped); 1h horizon drop; newest by `ms` per target, lower id tiebreak | MUST | missing | — | |
+| §8 | While running: collapse posts dated/edited in window; stop offering composition/edits/reactions; call "unable to speak or show video" | MUST | missing | `chat.ts`, `concord-adapter.ts`, `concord-call.ts` | |
+| §8 | Exactly one `p`/`until`, u64 decimal; malformed/repeated/owner-naming dropped; past `until` lifts, writer lifts with `"0"` | MUST | missing | — | |
+| §8 | Timeout "judged against the Roster as it stands" | MUST | missing | — | |
+| §8 | Refounder re-issues running Timeouts dated as first issued | MUST | n/a | — | Refounder-side |
+| §8 | Mentions: `["role", id]` tags; notify when Role `mentionable` or author holds MENTION_EVERYONE; "otherwise… plain text" | MUST | missing | `src/lib/chat/mentions.ts:76-80` (`p` only); `src/lib/concord/notify.ts:108-121` | No `role` tag handling anywhere |
+| §8 | Tag counts only beside "`@` followed by the Role's current name byte for byte"; 64 lowercase hex; first 16 distinct; holder must hold Role; banned author pings nobody; Edit pings nobody | MUST | missing | — | Banned-author half holds incidentally (`chat.ts:455`) |
+| §9 | Tenure entity vsk 16 at `tenure_locator(community_id, member, sealer)`; ignore if coordinate names another sealer | MUST | missing | `kinds.ts`, `derive.ts` (no vsk 16 / label) | |
+| §9 | Listed editions "judged as if their author held `permissions` through a Role at `rank`"; lends nothing at/above rank; `vac` need not resolve | MUST | missing | `control.ts:744-790` (current-Roster gates only) | |
+| §9 | Tenure only on Roles v2; "marked"; "an unmarked one is ignored" | MUST | missing | `src/lib/concord/edition.ts:28-32` (no `eh`/`eb`) | No Roles v2 (vsk 13) fold at all |
+| §9 | Who writes / what it lists / can't seal whole / accumulation (16 entries, 512 heads) | MUST | n/a | — | Writer-side; reader caps (drop bad rank/heads, first 16/512) also missing |
+| §9 | Tenure is a Control head; tracked like Roles/Grants | MUST | missing | `control.ts:1026-1032` | |
+| §9 | "A ban drops the member's Chat-plane and Guestbook events but not their sealed decisions" | MUST | divergent | `control.ts:666-683` | Pass 2 drops every Control edition of a banned author |
+| §9 | Compaction carries every Tenure head | MUST | n/a | — | Refounder-side |
+| §10 | Nickname: kind 3315 Guestbook rumor; content = name, `""` clears; exactly one `p` else dropped | MUST | missing | `kinds.ts:222-225`; `concord-rumor-store.ts:277-283` | 3315 refused at ingest |
+| §10 | Own takes `CHANGE_NICKNAME` (@everyone's included), `vac` unread; "legacy Roster… every member may name themselves" | MUST | missing | `roles.ts:19-32` (no bit 29) | |
+| §10 | Others' takes `MANAGE_NICKNAMES` + strict outrank + `vac`; "Nobody names the owner but the owner" | MUST | missing | — | |
+| §10 | Writer trims, refuses >32 scalars or `Cc`; reader "drops one holding a control character and cuts one past 32" | MUST | missing | — | |
+| §10 | Newest by `ms` per target among permitted signers, lower id tiebreak; 1h horizon; "a banned signer's names nobody" | MUST | missing | — | |
+| §10 | Judged against Roster as it stands; own stops showing on losing `CHANGE_NICKNAME` | MUST | missing | — | |
+| §10 | "While a Timeout of theirs runs… a member's own Nicknames name nobody"; writer refuses | MUST | missing | — | |
+| §10 | Refounding: "only the live epoch's Nicknames count"; Refounder/member re-issue | MUST | missing | — | Writer half n/a |
+| §10 | Client shows Nickname wherever the Community names them, profile name beside on lookup | MUST | missing | `ConcordPinsBar.tsx:113`, roster via `UserName` | Profile name always |
+
+## CORD-05 Invites
+
+| Section | Rule (≤25 words, quote key spec phrase) | Level | Status | Grimoire (file:line) | Note |
+|---|---|---|---|---|---|
+| §1 | `community_id, owner, owner_salt, community_root, root_epoch, name` "are required"; `channels`/`relays` "may be absent" | MUST | partial | `src/lib/concord/invite.ts:92-122`, `src/lib/concord/direct-invite.ts:98-103` | Only owner/salt (via hash) and, for Direct Invites, `community_id`/`name` type-checked; `community_root`/`root_epoch` presence and shape never validated. |
+| §1 | "A Public Channel's grant carries the `community_root` itself as `key`, which is how a reader tells it from a Private one" | rule | missing | `src/lib/concord/community-list.ts:584-588` | `heldChannelKeys` returns channels verbatim; no key==root test anywhere. Public grants would persist as "private" keys. |
+| §1 | "A `control_pk` that isn't 64 hex characters reads as absent" | MUST | partial | `src/lib/concord/join.ts:62` (persists if truthy); `src/lib/concord/community-list.ts:648-652,700` (read as absent) | Read side correct; write side stores the malformed value into the List. |
+| §1 | `control_pk` absent "= a legacy, pre-split Community: fold Control at the legacy address" | MUST | implemented | `src/lib/concord/control-address.ts:47-55` | |
+| §1 | Owner proof: bundle "whose `owner` and `owner_salt` fail to reproduce the `community_id` is refused" | MUST | implemented | `src/lib/concord/invite.ts:113-120`, `src/lib/concord/derive.ts:618-630` | Applied to link bundles (`invite.ts:166`) and Direct Invites (`direct-invite.ts:104`). |
+| §1 | Genesis anchor: "before persisting a join, a client MUST verify that the owner's genesis metadata edition ... opens under the delivered keys" | MUST | missing | `src/services/concord-join.ts:281-342` | `joinFromInvite` checks only nip44 availability and expiry before writing the List, syncing and publishing the Join. No Control Plane read at all. |
+| §1 | Epoch>0 anchor is "the Community-bound metadata head plus at least one owner-signed edition, both opened under the delivered keys" | MUST | missing | — | Same as above; the metadata fold exists (`src/lib/concord/control.ts:801-845`) but is never consulted at join time. |
+| §1 | "an empty or unreachable plane defers the join, never waves it through" | MUST | missing | — | No anchor read, so no defer path. |
+| §1 | Held Community: "`community_root`, `control_pk`, and `root_epoch` MUST match the held entry, or the bundle is refused" | MUST | divergent | `src/lib/concord/invite.ts:374-409`, `src/components/ConcordViewer.tsx:526-541,553-581`, `src/lib/concord/community-list.ts:307-322,411-498` | A higher `root_epoch` is treated as a "catch-up" and accepted (`invite.ts:391`); `community_root`/`control_pk` never compared. Merge picks the higher-epoch snapshot; same epoch → canonical-bytes tiebreak (`community-list.ts:321`). |
+| §1 | A matching bundle "may vend Channel keys the member lacks" | MAY | implemented | `src/lib/concord/invite.ts:394-407`, `src/lib/concord/community-list.ts:464-470` | Channel union + cut floors. |
+| §1 | "reject a bundle carrying more than a sane channel count (Vector's ceiling is 256)" | MUST | implemented | `src/lib/concord/invite.ts:45,94-99` | |
+| §1 | "keep the first 5 distinct `relays`" | MUST | implemented | `src/lib/concord/invite.ts:100`, `src/lib/concord/types.ts:23,35-48` | |
+| §1 | Joiner echoes `creator_npub` and `label` in the Guestbook Join | rule | implemented | `src/lib/concord/join.ts:191-198`, `src/services/concord-join.ts:361-365` | |
+| §1 | "a joiner echoes a longer label [than 64 bytes], or a `creator_npub` that isn't a 64-hex key, as absent" | MUST | partial | `src/lib/concord/join.ts:193` (npub hex check), `:196` and `:86-88` (label verbatim) | Label is echoed uncapped in the Join tag and stored as `invite_ref` in the List. |
+| §1 | Fitting the event: creator "drops public grants, last first, until it fits" | SHOULD | n/a | — | Writer-only; grimoire mints no bundles (`invite.ts:21-22`). |
+| §1 | "An invite bundle is passive ... Nothing joins, subscribes, or announces presence until the user explicitly accepts" | MUST | implemented | `src/services/concord-invites.ts:193-235`, `src/components/ConcordViewer.tsx:507-515,553` | Link open = fetch+decrypt only; join only on click. (Icon fetch caveat under §6.) |
+| §2 | naddr is "`(kind 33301, link_signer, "")`" — bare, empty `d`; base is cosmetic, naddr+fragment "verbatim" | MUST | implemented | `src/lib/concord/invite.ts:294-315,325-353` | Accepts any base and bare `naddr#fragment`. |
+| §2 | `bundle_key = hkdf(token, "concord/invite-key")` "A.1 with id 0…0 and no epoch"; used directly as NIP-44 conversation key | MUST | implemented | `src/lib/concord/derive.ts:44,593-595`, `src/lib/concord/invite.ts:158` | Spec vector passes (`derive-spec-vectors.test.ts`). |
+| §2 | Bundle event: kind 33301, signed by `link_signer`, `["vsk","6"]` live | MUST | implemented | `src/lib/concord/invite.ts:141-154`, `src/lib/concord/kinds.ts:140,184` | Verifies kind, author, signature, vsk. |
+| §2 | "a fetcher filters by `kinds` and `authors` and checks the empty `d` itself" | MUST | divergent | `src/services/concord-invites.ts:201-206`, `src/lib/concord/invite.ts:136-167` | Filter includes `"#d": [""]` (relays index it inconsistently → bundle may be missed); `parseBundleEvent` never checks the `d` tag. |
+| §2 | "A revocation tombstone is terminal: one seen at any `created_at` revokes the link" (vsk 9) | MUST | partial | `src/lib/concord/invite.ts:148-151`, `src/services/concord-invites.ts:207-208` | Tombstone detected only if it is the single newest event (`limit: 1`, newest wins); an older vsk 9 beside a newer live bundle is ignored. |
+| §2 | Minting a fresh link signer; re-posting refreshes; retire by tombstone; retiring last link flips Private | rule | n/a | — | Writer-only. |
+| §2 | "Clients can check whether a link is still live by looking for a tombstone" | MAY | implemented | `src/lib/concord/invite.ts:148-151` | Only at open time; no standing check. |
+| §3 | Stock dictionary ids 1–4 (jskitty, asia.vectorapp, ditto, dreamith) | MUST | implemented | `src/lib/concord/invite.ts:182-192` | |
+| §3 | Fragment `[version][flags][relays?][token:16]` base64url, no padding | MUST | implemented | `src/lib/concord/invite.ts:197-278` | |
+| §3 | `version` "is `4`, and a decoder refuses any other value" | MUST | implemented | `src/lib/concord/invite.ts:43,224-238` | |
+| §3 | Bit 0 of `flags` selects stock set; "other bits are written 0 and ignored" | MUST | implemented | `src/lib/concord/invite.ts:195,239-243` | |
+| §3 | `count` byte "at most 3 (a decoder refuses more)" | MUST | implemented | `src/lib/concord/invite.ts:41,246-249` | |
+| §3 | Entry lead byte: 1..254 dict id; 0 wss-implied `[len][host]`; 255 verbatim `[len][url]` | MUST | implemented | `src/lib/concord/invite.ts:253-267` | |
+| §3 | "A decoder skips a dictionary id it doesn't know" | MUST | implemented | `src/lib/concord/invite.ts:254-260` | |
+| §3 | "refuses bytes left over after the token" | MUST | implemented | `src/lib/concord/invite.ts:271-276` | |
+| §4 | Invite List kind 13303, NIP-44 to self; merge rules, read-merge-write, `created_at` strictly greater, expiry drop, ceiling refusal | MUST | n/a | `src/lib/concord/kinds.ts:160` (constant only, unused) | Writer-only: grimoire mints no links so holds no Invite List. |
+| §5 | Registry `vsk 8` "honored only while its author holds `CREATE_INVITE`", coordinate bound to creator, content = signer pubkeys | MUST | implemented | `src/lib/concord/control.ts:982-1017`, `src/lib/concord/kinds.ts:171` | Also checks eid == creator's own locator and 64-hex entries. |
+| §5 | Aggregate set "is the Public/Private source of truth: non-empty means ... Public, empty means Private" | MUST | implemented | `src/components/ConcordViewer.tsx:296-311,1617-1640` | Undefined until fold lands. |
+| §5 | "A Registry edit accompanies every mint and every retire" | MUST | n/a | — | Writer-only. |
+| §6 | Direct Invite = "standard NIP-59 giftwrap ... kind `13` seal", rumor kind 3313, content = bundle JSON | MUST | implemented | `src/lib/concord/direct-invite.ts:63-81,91-108`, `src/lib/concord/kinds.ts:128` | Seal signature not `verifyEvent`-checked; authenticity rests on NIP-44 decrypt under ECDH(me, seal.pubkey) and `rumor.pubkey === seal.pubkey` (:76). |
+| §6 | Recipient "looks up exactly their invites, `{"kinds":[1059], "#p":["<me>"], "#k":["3313"]}`" | rule | implemented | `src/services/concord-invites.ts:140-151` | Bounded to 60 fetched / 20 unwrapped. |
+| §6 | "a client decrypting its general giftwrap inbox honors an untagged invite all the same"; tag is "a hint and never authority" | MUST | partial | `src/lib/concord/direct-invite.ts:95` (rumor kind is authority), `src/services/dm-store.ts:42,114-115` | Rumor kind decides for tagged wraps, but the NIP-17 inbox rejects every non-DM rumor kind, so an untagged 3313 is dropped there. |
+| §6 | Bundle "validates exactly as a fetched one": owner proof, genesis anchor, held base may not move, §1 bounds, `expires_at` | MUST | partial | `src/lib/concord/direct-invite.ts:104`, `src/services/concord-join.ts:291-293` | Owner proof, bounds, `expires_at` yes; genesis anchor and held-match refusal missing (see §1 rows). |
+| §6 | "Nothing — no relay connection, no icon fetch, no Join — happens before the user decides" | MUST | divergent | `src/components/ConcordInvitesPanel.tsx:177`, `src/hooks/useConcordImage.ts:28`, `src/lib/concord/image.ts:111` | The invite row fetches `bundle.icon.url` over HTTP as soon as it renders. |
+| §6 | Shelf life "the earlier of the bundle's `expires_at` and a NIP-40 `expiration` on the rumor" | MUST | partial | `src/services/concord-invites.ts:173`, `src/services/concord-join.ts:291` | Only `expires_at` is enforced; the rumor's `expiration` tag is never read. |
+| §6 | "A recipient refuses a Direct Invite to a Community that has banned it, or that it holds as dissolved" | MUST | missing | `src/services/concord-join.ts:281-342`, `src/components/ConcordViewer.tsx:553-581` | `dissolvedAt()` (`src/services/concord-dissolution.ts:43`) and `folded.banned` (`control.ts:897`) exist but neither is consulted on join. |
+| §6 | Can't be revoked; appears in no Registry; no permission gates it | rule | n/a | — | Sender-side / definitional. |
+| §6 | Outer `["k","3313"]` on wrap; NIP-40 mirrored onto wrap; delivery to recipient's 10050, else sender's write relays | MUST/MAY | n/a | — | Sender-only; grimoire never sends. Scanner mirrors the target: 10050 → NIP-65 read → stock set (`src/services/concord-invites.ts:73-106`). |
+| §6 | "a client SHOULD publish a `10050` list so invites find it" | SHOULD | implemented | `src/components/settings/RelayListsSettings.tsx:86` | User-driven editor; not automatic. |
+
+## CORD-06 Rekeys and Refoundings
+
+| Section | Rule (≤25 words, quote key spec phrase) | Level | Status | Grimoire (file:line) | Note |
+|---|---|---|---|---|---|
+| §1 | 3303 "delivering the fresh key to up to 80 participants… 60 for a base rotation" | MUST | n/a | — | Grimoire mints nothing: `concord-publish.ts`/`send.ts` have zero rekey/3303 references |
+| §1 | "a reader accepts 120" blobs per base event | SHOULD | partial | `src/lib/concord/rekey.ts:224-232` | No cap at all — accepts any array length. Lenient, not unsafe |
+| §1 | `id32(Scope)` is `channel_id`, or all-zero for `community_root` | MUST | implemented | `src/lib/concord/rekey.ts:59-70` | `ZERO32`, `ROOT_SCOPE_HEX`, `rekeyScopeId` |
+| §1 | "Scope binds to the blob's ciphertext… never be replayed against another" | MUST | implemented | `rekey.ts:99-103`, `rekey.ts:139-141` | Tested: channel↔channel splice (`rekey.test.ts:119`), base→channel splice (`concord-rekey-watch.test.ts:767`) |
+| §1 | Rekey rides kind 1059 → encrypted seal 20013 → rumor 3303; rotator = seal signer | MUST | implemented | `rekey.ts:192-200`; `src/lib/concord/kinds.ts:226`; `src/lib/concord/stream.ts:328-365` | Plaintext seal refused; rumor.pubkey must equal seal.pubkey |
+| §1 | Channel blob "is 72 bytes: scope_id ‖ epoch_be ‖ new_key" | MUST | implemented | `rekey.ts:91-105` | |
+| §1 | Base blob 104 (member) / 136 (staff); "72-byte base blob is a legacy… honored" | MUST | implemented | `rekey.ts:129-154` | |
+| §1 | Base blob "wider than 136… reads the root from its frozen 72-byte prefix, control_pk from 72..104, control_root… only when it derives… never forks an older client" | MUST | divergent | `rekey.ts:134-138` | Rejects any width ≠72/104/136 → exactly the "parks at the prior epoch entirely" grade §3 forbids. Test at `rekey.test.ts:190` pins the old behaviour |
+| §1 | "Any other width is malformed and the blob is dropped" | MUST | implemented | `rekey.ts:96-98`, `134-138` | Correct for <72 and non-aligned widths |
+| §1 | "verifies both [scope and epoch] against the event's tags before accepting the key" | MUST | implemented | `rekey.ts:99-103, 139-141`; `concord-rekey-watch.ts:427-431, 629-633` | Epoch passed is the set's `newEpoch` |
+| §1 | Staff "requires that new_control_root derive to exactly new_control_pk" | MUST | implemented | `rekey.ts:146-152` | Refused whole; tested `rekey.test.ts:176` |
+| §1 | Wrap key = NIP-44 conv key rotator↔recipient, one `nip44_decrypt` | MUST | implemented | `concord-rekey-watch.ts:426, 628`; `:80-82` (`PairwiseDecryptor`) | |
+| §1 | Writer/certifier scopes (72-byte) and history scope (104-byte) blobs | MUST | missing | — | No `writer-scope`/`certifier-scope`/`history-scope` label anywhere in `src/` |
+| §1 | "Deliveries are not rotations… doesn't advance an epoch, and nothing it omits removes anyone" | MUST | partial | `rekey.ts:209-213`; `kinds.ts:226` | No `delivery` tag handling. A delivery lacks `prevepoch`/`prevcommit` so `parseRekey` throws and it is dropped (never a removal) — correct by accident |
+| §1 | "MUST treat a 3303 whose delivery form, or blob width, it doesn't understand as carrying no removal verdict" | MUST | divergent | `concord-rekey-watch.ts:446-449` vs `:640-642` | Base: an unknown-width (or any undecryptable) blob at our locator throws → `sawExcludingRotation = true`. Channel path correctly treats it as "addressed, not removal" |
+| §2 | Receiver "either visibly removes them or switches to the new keys" | MUST | partial | `concord-adoptions.ts:226-229` (channel cut hides room); `concord-rekey-watch.ts:472-480` (base) | Base exclusion writes `excludedAtEpoch`; nothing outside adoptions/watch reads it — not surfaced as read-only |
+| §2 | Filter `kinds:[1059], authors:[next channel-epoch addresses under held roots, next base address]` | MUST | implemented | `concord-rekey-watch.ts:220-226, 335-336, 532-546` | Poll (2 min, `useConcordRekey.ts:30`), not a standing REQ; channel lookahead 1..8 epochs |
+| §2 | Channel rotation "under every root it has held since it last advanced that Channel" (Refounding seals under prior root) | MUST | implemented | `concord-rekey-watch.ts:532-546, 767-777`; `concord-adoptions.ts:202-209` | Base runs first, channels derive from every `heldRoots` entry |
+| §2 | `locator = hkdf(rotator_xonly ‖ recipient_xonly, "concord/recipient-pseudonym", scope_id, epoch)` | MUST | implemented | `src/lib/concord/derive.ts:575-590`; `rekey.ts:379-399` | Spec vector passes |
+| §2 | "must validate the rekey came from a role-authorized administrator before accepting" | MUST | implemented | `concord-rekey-watch.ts:354-366, 573-586` | Roster = current epoch's full Control fold (vsk 1 Roles only — see CORD-04 §2) |
+| §2 | Chunks `["chunk", i, n]` 1-based, correlated by rotator+scope+newepoch+prevcommit | MUST | implemented | `rekey.ts:216-223, 275-302` | Default `1/1` when tag absent (lenient) |
+| §2 | Rotator "MAY extend a rotation… chunks numbered past the original n declaring the new total; a reader unions every chunk's blobs, including two chunks claiming one index… complete… up to the largest n" | MUST | divergent | `rekey.ts:296` | A chunk whose `n` differs from the first-seen is dropped (`rekey.test.ts:309` pins it); duplicate index overwrites via `Map.set`, blobs not unioned |
+| §2 | "If any chunk contains your locator and its blob opens… shift; no other chunk is needed" | MUST | divergent | `concord-rekey-watch.ts:356, 580` (`set.complete` required) | Adoption waits for all `n` chunks. Availability only |
+| §2 | Removed "only once you hold all n chunks and none contains your locator… only by a Rotator that… strictly outranks you" | MUST | implemented | `concord-rekey-watch.ts:356-357, 389-397, 684-696`; `roles.ts:405-415` | |
+| §2 | "A missing chunk is never a removal… refetches until the set is complete" | MUST | implemented | `rekey.ts:298-300`; `concord-rekey-watch.ts:170-245` | Tested `concord-rekey-watch.test.ts:436` |
+| §2 | "A rotation carrying no blob removes nobody" | MUST | divergent | `concord-rekey-watch.ts:398-402, 684-696` | No `blobs.length === 0` guard; a complete empty rotation from an outranking rotator marks exclusion |
+| §2 | "a blob at your locator that won't open is never a removal" | MUST | divergent | `concord-rekey-watch.ts:446-449` vs `:606-607, 640-642` | Base `catch` sets `sawExcludingRotation`; channel path correct |
+| §2 | "non-owner rotation without a vac, or citing a Grant not yet synced, waits" | MUST | implemented | `src/lib/concord/control.ts:353-378`; `concord-rekey-watch.ts:364-366, 586` | Filtered before both adoption and exclusion → neither verdict |
+| §2 | "non-owner base rotation with no blob for the owner, or for a Grant holder its Rotator can't act on with BAN, is neither adopted nor read as a removal by anyone" | MUST | missing | `concord-rekey-watch.ts:383-450` | Only the viewer's own locator is computed; owner's/other staff's absence never checked |
+| §2 | Continuity: commitment over held key "equal the event's prevcommit"; higher prevepoch = gap; else fork, reject | MUST | implemented | `rekey.ts:311-323`; `concord-rekey-watch.ts:367, 625` | Channel: 8-epoch lookahead walks the gap |
+| §2 | "all chunks of one rotation carrying identical continuity fields" | MUST | partial | `rekey.ts:278, 285-292` | `newepoch`/`prevcommit` are in the correlation key; `prevepoch` and `vac` are taken from the first chunk, disagreement not detected |
+| §2 | Exception: Channel rotation committing to `(prevepoch, root)` = Public Channel made private, "extends the chain for a holder of an earlier private era's key" | MUST | missing | `rekey.ts:316-322` | Such a rotation is classified `fork` and never adopted |
+| §2 | "`newepoch` MUST be `prevepoch + 1` and the epoch the address was derived for, and a reader drops any other" | MUST | missing | `rekey.ts:191-248`; `concord-rumor-store.ts:369-389`, `:110-125` | No `prevEpoch+1` check; `streamPk` is not persisted so address↔`newepoch` binding is lost — stored rounds are matched by tag only |
+| §2 | "A member holding no key for the scope yet… adopts on authority and the blob's binding alone" | MUST | missing | `concord-rekey-watch.ts:510-512, 532` | Only channels already in `privateChannels` are watched; a first key via rotation never lands |
+| §3 | Refounder duties: compaction fold settles, root roll, republish at new Control address, channel rekeys under prior root, writer epochs, Timeouts, Guestbook seed | MUST | n/a | — | Grimoire never Refounds |
+| §3 | Base blobs carry the new control pair; "converging on a base rotation converges both" | MUST | implemented | `concord-rekey-watch.ts:437-443, 462-478`; `concord-adoptions.ts:195-201` | Pair is the blob's, never inherited (tested `concord-adoptions.test.ts:243`) |
+| §3 | "Channel Rekey requires MANAGE_CHANNELS or BAN… from the owner or an unbanned holder of either" | MUST | implemented | `concord-rekey-watch.ts:573-585` | |
+| §3 | "A Refounding requires BAN" | MUST | implemented | `concord-rekey-watch.ts:358-361` | |
+| §3 | "Rotator must strictly outrank every removed target" | MUST | partial | `concord-rekey-watch.ts:391-397, 688-693` | Checked for self only; other targets' absence (owner, higher staff) not examined |
+| §3 | "verifies the seal's real npub against its folded Roster… cites the Grant it acts under (vac)… just-demoted admin's rotation is never honored" | MUST | implemented | `stream.ts:346, 365`; `control.ts:353-378`; `src/lib/concord/edition.ts:66-79` | Tested `concord-rekey-watch.test.ts:1005-1039` |
+| §3 | "Holding a key is never authority" | MUST | implemented | `concord-rekey-watch.ts:351-361` | Banned rotator dropped outright |
+| §3 | Rotation duties: re-seal Pin List/metadata; "MUST NOT re-seal what it couldn't read"; MAY backstop | MUST | n/a | — | Writer-only |
+| §3 | Refounding "resumable, not atomic"; state acquired before first publish | rule | n/a | — | Writer-only |
+| §3 | Race: "lexicographically lowest new base key wins — the control_root pair rides the winner's blobs, never compared" | MUST | implemented | `rekey.ts:374-376`; `concord-rekey-watch.ts:434-443`; `concord-adoptions.ts:139-183` | Channel race: `concord-rekey-watch.ts:633` |
+| §3 | Converging client "adopts all the sibling's rotation carries… its control pair, its sever mark and its Rotator as the epoch's snapshot authority" | MUST | partial | `concord-adoptions.ts:147-175, 278-291`; `guestbook.ts:56` | Control pair and refounder follow the winner; `sever` not tracked at all |
+| §3 | "A client MAY keep the losing fork's key" | MAY | implemented | `concord-adoptions.ts:176-181` | Both roots held |
+| §3 | "same-epoch heal is down-only — a held epoch re-converges solely to a strictly lower sibling" | MUST | implemented | `concord-adoptions.ts:138-145` | |
+| §3 | Rotator "MUST mint the split" on any base rotation | MUST | n/a | — | Writer-only |
+| §3 | "A reader honors a 72-byte base blob at any epoch, folding that epoch's Control at the legacy address" | MUST | implemented | `rekey.ts:143`; `concord-adoptions.ts:195-200`; `src/lib/concord/control-address.ts:49-53` | |
+| §3 | "SHOULD warn when that downgrades a split Community" | SHOULD | missing | `concord-adoptions.ts:199` | A legacy blob after a split epoch silently clears `controlPk`; no warning anywhere |
+| §3 | Client "SHOULD offer staff a deliberate upgrade Refounding" | SHOULD | n/a | — | Writer-only |
+| §3 | Stale client reads base blob leniently (prefix) rather than enforcing width | MUST | divergent | `rekey.ts:134-138` | Duplicate of the >136 row; grimoire is the "second grade" the spec warns about |
+| §3 | Rotator "MUST NOT mirror editions to the new epoch's legacy-derived address" | MUST | n/a | — | Grimoire publishes no Control editions |
+| §3 | `["sever","1"]` — "Its only value is 1… any other value, or the tag twice, is malformed and refused" | MUST | missing | `rekey.ts:191-248` | Tag never read; a malformed-sever chunk is accepted as a normal rotation |
+| §3 | Sever "means nothing on a Channel scope"; read from "any chunk applies it to the whole rotation" | MUST | missing | — | No sever state |
+| §3 | Adopting client "SHOULD publish a revocation tombstone… MUST NOT refresh such a link into the new epoch"; links at/after epoch untouched | SHOULD/MUST | n/a | — | Grimoire creates no invite links and holds no Invite List |
+| §3 | "`sever` confers no authority: it rides a rotation the receiver has already judged in full" | MUST | n/a | — | Holds trivially since sever is ignored |
+
+## CORD-07 Audio/Video and CORD-08 Disappearing Messages
+
+| Section | Rule (≤25 words, quote key spec phrase) | Level | Status | Grimoire (file:line) | Note |
+|---|---|---|---|---|---|
+| 07 §1 | `voice_key = group_key("concord/voice-signer", channel_secret, channel_id, epoch)` | MUST | implemented | `src/lib/concord/derive.ts:36,445-453` | Spec vector passes |
+| 07 §1 | `voice_media_key = hkdf(channel_secret, "concord/voice-media", channel_id, epoch)` | MUST | implemented | `src/lib/concord/derive.ts:37,459-470` | Spec vector passes |
+| 07 §1 | `voice_key.pk` "is the SFU room name", `voice_key.sk signs token grants`; "never a stream address" | MUST | implemented | `src/lib/concord/voice.ts:155-170,204` | `voice.test.ts:126,469` |
+| 07 §1 | Keys "rotate exactly when the Channel's key does… clients rejoin the new room" | MUST | implemented | `src/lib/concord/call-sync.ts:89-94`; `src/services/concord-call.ts:705-760` | Rejoin on epoch/room change |
+| 07 §1 | Channel MAY present as voice Channel (`"view": "voice"`) | MAY | missing | — | No `view` handling |
+| 07 §1 | P2P: dial only members with VIEW_CHANNEL and CONNECT; brokered: "CONNECT is advisory" | SHOULD | n/a | `src/lib/concord/roles.ts:19-32` | No CONNECT bit exists; no p2p |
+| 07 §2 | "Both endpoints MUST be served over TLS" | MUST | implemented | `src/lib/concord/voice.ts:81,118-125` | Client refuses non-https origin |
+| 07 §2 | Grant: kind 27235 signed with `voice_key.sk`, sent as `Authorization: Concord <base64(event)>`, never touches a relay | MUST | implemented | `src/lib/concord/voice.ts:155-170,207` | `voice.test.ts:126` |
+| 07 §2 | Tags `u`, `method GET`, "MUST carry a nonce tag of 32 fresh random bytes" | MUST | implemented | `src/lib/concord/voice.ts:160-163` | `voice.test.ts:137` |
+| 07 §2 | `created_at` within ±60s | MUST | implemented | `src/lib/concord/voice.ts:165` | Client stamps now; check is broker-side |
+| 07 §2 | Replay set ≥240s; random identity "≥128 bits of fresh entropy"; abuse by rate limits | MUST | n/a | `src/lib/concord/voice.ts:308,417` | Broker duties; client only bounds identity length |
+| 07 §3 | "media MUST be end-to-end encrypted"; no plaintext fallback | MUST | implemented | `src/services/concord-call.ts:187-189,205-213,419` | Refuses to join without insertable streams |
+| 07 §3 | `sender_key = hkdf(voice_media_key, "concord/voice-sender", sha256(utf8(identity)))`, epoch omitted | MUST | implemented | `src/lib/concord/derive.ts:38,482-491`; `concord-call.ts:385,494` | Spec vector passes |
+| 07 §3 | AES-256-GCM, "keying stays strictly per-sender" | MUST | implemented | `src/services/concord-call.ts:160-167` | `sharedKey:false`, `keySize:256` |
+| 07 §3 | "an IV MUST never repeat under one derived frame key" | MUST | partial | `src/services/concord-call.ts:164-165` | Delegated to livekit-client frame cryptor; not verifiable in repo |
+| 07 §3 | "every client in a room MUST use the same media layer" | MUST | implemented | `src/services/concord-call.ts:150-158,329-333` | LiveKit e2ee worker, armada-identical options |
+| 07 §3 | Receiver "derives each publisher's key from the identity the SFU presents" | MUST | implemented | `src/services/concord-call.ts:475-498` | Pre-warms from presence too |
+| 07 §4 | Presence rides ephemeral 21059 wrap at Channel address, sealed 20013, with channel/epoch binding | MUST | implemented | `src/services/concord-presence.ts:189-196,242-265`; `kinds.ts:22,24` | `concord-presence.test.ts:177,306` |
+| 07 §4 | Kind 23313, content `joined`/`left`; `identity` and `broker` on joined only | MUST | implemented | `src/lib/concord/voice.ts:287-298,407-441` | `voice.test.ts:153-237` |
+| 07 §4 | "On join and every 30 seconds thereafter, publish a joined" | MUST | implemented | `src/services/concord-call.ts:503-516`; `voice.ts:42,58-60` | Jittered 24–30s |
+| 07 §4 | "On leave, best-effort publish a left" | SHOULD | implemented | `src/services/concord-call.ts:110,680-692` | 4s bound |
+| 07 §4 | joined MAY carry `["muted"]`/`["deafened"]`, "re-sent the moment either changes"; "Deafened implies muted" | MAY/MUST | missing | — | No muted/deafened tags anywhere; mute state read from SFU only |
+| 07 §4 | `["video","screen"]` / `["video","camera"]` while sharing | MAY | missing | — | Video state from SFU tracks only |
+| 07 §4 | "Per author, the latest presence wins… one dated no later than the presence a receiver holds… changes nothing" | MUST | divergent | `src/lib/concord/voice.ts:461-469,495-502` | Equal-ms with lower rumor id *does* replace |
+| 07 §4 | joined not followed within 90s "is stale and counts as absent" | MUST | implemented | `src/lib/concord/voice.ts:44,474`; `concord-presence.ts:44,107-110` | `voice.test.ts:316` |
+| 07 §4 | "A receiver times this from when each presence *arrived*" | MUST | divergent | `src/lib/concord/voice.ts:474`; `src/services/concord-presence.ts:108` | Timed from rumor `ms` stamp; a slow-clock member ages out between heartbeats |
+| 07 §4 | Drop presence "more than 60 seconds ahead of its own clock" | MUST | implemented | `src/services/concord-presence.ts:51,200` | No test |
+| 07 §4 | Drop presence "more than 5 minutes behind" (replay) | MUST | partial | `src/lib/concord/voice.ts:474` | No explicit check; stamp-based 90s staleness subsumes it |
+| 07 §4 | Treat `deafened` as muted; read endpoint hex; drop iroh joined with bad endpoint | MUST | missing | — | No deafened/endpoint parsing |
+| 07 §4 | "SHOULD answer a joined from an author it didn't hold… with its own joined within a couple of seconds, jittered" | SHOULD | missing | `src/services/concord-call.ts:290-302` | Newcomer waits ≤30s |
+| 07 §4 | Render SFU participant as member "only if exactly one author's fresh signed presence claims that identity"; contested/unclaimed unverified | MUST | implemented | `src/lib/call/roster.ts:74-80`; `voice.ts:470-488`; `concord-call.ts:486-495` | `voice.test.ts:336,358` |
+| 07 §4 | "A client MUST NOT drop presence for a transport it doesn't speak" (iroh `transport`/`endpoint`/`relay` tags) | MUST | divergent | `src/lib/concord/voice.ts:420-422` | joined without `identity` → `null`; iroh members invisible. `voice.test.ts:177` asserts the violation |
+| 07 §5 | Join the transport live presence names; p2p "when presence names both" | MUST | n/a | — | Brokered only; see iroh row |
+| 07 §5 | "If anyone is present, join their broker" | MUST | implemented | `src/lib/concord/voice.ts:515-530`; `concord-call.ts:308-311` | `voice.test.ts:377` |
+| 07 §5 | Tie: smallest `sha256(voice_room[32] ‖ utf8(origin))`, RFC 6454 origin | MUST | implemented | `src/lib/concord/voice.ts:74-113` | `voice.test.ts:71-117` |
+| 07 §5 | "If the room is empty, use your own preferred broker" | MUST | implemented | `src/services/concord-brokers.ts:17,42-45`; `voice.ts:524-529` | Default `https://armada.buzz` |
+| 07 §5 | Joiner "SHOULD listen for one full heartbeat interval (30 seconds)" before concluding empty | SHOULD | divergent | `src/services/concord-call.ts:98-107,305-307` | 1.5s; documented trade-off |
+| 07 §5 | "Probe the capability endpoint first and fall back if unreachable" | SHOULD | implemented | `src/lib/concord/voice.ts:177-192`; `concord-call.ts:320-327` | |
+| 07 §5 | Split "heals by the same tie-break: clients… migrate to the winner" | MUST | implemented | `src/lib/concord/voice.ts:547-569`; `concord-call.ts:520-552` | `voice.test.ts:415,429` |
+| 07 §5 | Hint "is untrusted input from a fellow member" | rule | implemented | `src/lib/concord/voice.ts:46,523` | Cap 3 hinted brokers; canonicalized |
+| 07 §6 | Video/screenshare "under the same per-sender keying and the same presence" | MUST | implemented | `src/services/concord-call.ts:350-357`; `useRoomTracks.ts:59-61` | |
+| 07 §7 | "a client can locally silence any participant" | MAY | implemented | `src/services/call-room.ts:159-183` | Per-member volume |
+| 07 §7 | "clients SHOULD refuse to render tracks whose identity fails presence verification" | SHOULD | implemented | `src/services/concord-call.ts:486-495`; `CallStage.tsx:142` | Random key material + no camera tile |
+| 07 §7 | Kick/Ban/Rekey "rotate the room name and the media key out from under the target" | MUST | implemented | `src/lib/concord/call-sync.ts:61-96`; `concord-call.ts:705-760` | `call-sync.test.ts:106-190` |
+| 07 §7 | Receiver "doesn't play audio from a member lacking SPEAK" | MUST | missing | `src/lib/concord/roles.ts:19-32` | No SPEAK bit defined |
+| 07 §7 | "nor video or a screen from one lacking VIDEO" | MUST | missing | — | No VIDEO bit |
+| 07 §7 | "ducks other speakers under one holding PRIORITY_SPEAKER" | MUST | missing | — | No PRIORITY_SPEAKER bit |
+| 07 §7 | "A member under a Timeout… can't speak or show video" | MUST | missing | — | No Timeout concept |
+| 07 §7 | Directive kind 23314 with `p`/`do`/`to`/`vac`; verbs mute/unmute/deafen/undeafen/move/disconnect | MUST | missing | — | No 23314 anywhere |
+| 07 §7 | Bits MUTE_MEMBERS/DEAFEN_MEMBERS/MOVE_MEMBERS, held "server-wide and strictly outrank the target" | MUST | missing | `src/lib/concord/roles.ts:19-32` | Bits absent |
+| 07 §7 | Drop directive carrying `p`/`do`/`to` twice, or move without `to` | MUST | missing | — | |
+| 07 §7 | Judge on arrival by Roster; honor while target in call; muted silent, deafened hears nothing, moved/disconnected leaves | MUST | missing | — | |
+| 07 §7 | Ignore directive >60s ahead / >5min behind / >10s before target's `joined` | MUST | missing | — | |
+| 07 §7 | "Per target, the newest directive of each pair… decides, a tie keeping them muted" | MUST | missing | — | |
+| 07 §7 | Moderator "re-asserts its standing directives whenever their target rejoins" | MUST | n/a | — | Grimoire issues no directives |
+| 07 §8 | iroh mesh, ALPN, codecs, "MUST decode VP8", "MUST NOT open a direct path without consent" | MUST | n/a | — | No p2p transport; presence rule covered above |
+| 08 §1 | `message_expiration` seconds; "Absent, 0, or malformed means off — a reader MUST NOT guess a default" | MUST | implemented | `src/lib/concord/disappearing.ts:34-40` | `disappearing.test.ts:23-33` |
+| 08 §1 | Editing it is a metadata edition under MANAGE_METADATA; older client carries field "through a rename untouched" | MUST | n/a | `src/lib/concord/types.ts:97` | Grimoire never edits community metadata |
+| 08 §1 | "The timer governs Chat planes only"; Control/Guestbook/Rekey/Access never expire | MUST | implemented | `src/services/concord-expiry.ts:80-82`; `concord-rumor-store.ts:317-318` | `concord-expiry.test.ts:98` |
+| 08 §2 | Sender "MUST attach the NIP-40 tag to every durable Chat-plane rumor", `created_at + message_expiration` | MUST | implemented | `src/lib/concord/send.ts:205-209`; `concord-adapter.ts:1005-1013`; `concord-outbox.ts:337-346` | Every chat seal goes via `buildChatSend` |
+| 08 §2 | "outer kind-1059 wrap MUST carry the same tag with the same value" | MUST | implemented | `src/lib/concord/send.ts:221-225`; `stream.ts:174-181` | `send.test.ts:219` |
+| 08 §2 | Kinds 5 and 1740 "MUST NOT carry the tag" | MUST | implemented | `src/lib/concord/disappearing.ts:43-46,86` | `send.test.ts:234`; 1740 never sent |
+| 08 §2 | "Ephemeral kinds… carry nothing" | MUST | implemented | `src/services/concord-presence.ts:264` | Typing not sent |
+| 08 §2 | Timer change "not retroactive"; "the tag as signed always governs" | MUST | implemented | `src/lib/concord/chat.ts:459`; `concord-adapter.ts:1009-1013` | Fold at send time only |
+| 08 §3 | "MUST refuse an already-expired rumor at ingest — never store it" | MUST | implemented | `src/services/concord-rumor-store.ts:313-318`; `concord-wire-ingest.ts:152-155` | `concord-rumor-store.test.ts:134` |
+| 08 §3 | "MUST NOT display an expired rumor, including one stored before its expiry passed" | MUST | implemented | `src/lib/concord/chat.ts:451-459`; `concord-rumor-store.ts:673,755` | `chat.test.ts:136`; unread counts skip too |
+| 08 §3 | "SHOULD physically purge expired rumors from local storage on a periodic sweep" | SHOULD | partial | `src/services/concord-expiry.ts:31,50-102`; `useConcordDissolved.ts:46` | Only runs while a Concord community is open |
+| 08 §3 | "readers judge by the rumor's copy alone" | MUST | implemented | `src/lib/concord/stream.ts:355,368`; `concord-rumor-store.ts:318` | `OpenedEvent.tags` = rumor tags |
+| 08 §4 | Actor "SHOULD post one notice into each Channel" after metadata edition | SHOULD | n/a | `src/lib/concord/disappearing.ts:5-7` | Grimoire never sets the timer |
+| 08 §4 | Notice: kind 1740, channel binding, `["timer","<seconds>"]`, `"0"` = off | MUST | implemented | `src/lib/concord/disappearing.ts:96-103`; `kinds.ts:53` | Reader side; `disappearing.test.ts:136-148` |
+| 08 §4 | "A client renders it as an inline notice row… timestamped and attributed" | SHOULD | partial | `src/lib/concord/chat.ts:450,461-470,674`; `disappearing.ts:131-139` | `timerNotices` has no consumer outside `chat.ts`; never rendered |
+| 08 §4 | Display "only if its author holds MANAGE_METADATA in the fold, and drops it otherwise" | MUST | implemented | `src/lib/concord/chat.ts:296-304,461-468`; `concord-adapter.ts:1262`, `concord-search.ts:85` | No test |
+| 08 §4 | "metadata fold is always the authority; a missing notice changes nothing" | MUST | implemented | `src/lib/chat/adapters/concord-adapter.ts:1013` | Timer read from fold only |
+| 08 Reg. | 1740 is a Chat-plane rumor kind | rule | implemented | `src/lib/concord/kinds.ts:53`; `concord-rumor-store.ts:458` | |
