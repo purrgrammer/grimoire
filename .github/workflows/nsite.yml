@@ -71,8 +71,12 @@ jobs:
       # nsyte's pre-deploy secrets scan reads the minified bundle's public keys (64-char hex) and words like
       # `token` as secrets, and in non-interactive mode stops on them. The build above runs with no secret in its
       # environment (NSITE_NBUNKSEC reaches this step alone), so dist cannot carry one.
+      #
+      # scripts/nsite/deploy.sh runs the command as written and only steps in when nsyte exits 1 with its
+      # "No new files to upload" refusal — a rebuild identical to what is already published — which it turns
+      # into a green, annotated no-op. Every other exit code and message is passed through.
       - name: Deploy the nsite
         if: steps.signer.outputs.skip != 'true'
         env:
           NSITE_NBUNKSEC: ${{ secrets.NSITE_NBUNKSEC }}
-        run: '"$RUNNER_TEMP/nsyte" deploy dist --sec "$NSITE_NBUNKSEC" --non-interactive --skip-secrets-scan'
+        run: scripts/nsite/deploy.sh "$RUNNER_TEMP/nsyte" deploy dist --sec "$NSITE_NBUNKSEC" --non-interactive --skip-secrets-scan

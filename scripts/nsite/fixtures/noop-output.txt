@@ -1,0 +1,15 @@
+[[32mINFO[39m] [36mauth[39m: Using NostrBunker (nbunksec from --sec) for signing...
+[36mDiscovering user preferences...[39m
+[36mScanning files in [90m/home/runner/work/grimoire/grimoire/[36m[37mdist[36m...[39m
+[[32mINFO[39m] [36mfiles[39m: Scanning local files in /home/runner/work/grimoire/grimoire/dist
+[[32mINFO[39m] [36mfiles[39m: Scan complete: 272 files included, 0 ignored.
+[32mFound 272 files to process for upload.[39m
+[[32mINFO[39m] [36mdeploy[39m: Found fallback file: /index.html
+[36mChecking for existing files on remote relays (named site "grimoire")...[39m
+[32mFound 273 existing remote file entries.[39m
+[36mComparing local and remote files...[39m
+[36m0 new, 272 unchanged, 1 to delete[39m
+[[32mINFO[39m] [36mdeploy[39m: Comparison result: 0 to upload, 272 unchanged, 1 to delete.
+[31mNo new files to upload. Use --sync to backfill servers, --force to re-upload all.[39m
+[[31mERROR[39m] [31mdeploy[39m: No new files to upload. Use --sync to backfill servers, --force to re-upload all.
+[[32mINFO[39m] [36mdeploy[39m: No new files to upload.
