@@ -18,6 +18,7 @@ import { planeRequest } from "@/lib/concord/plane-request";
 import { streamAuthsSettled } from "@/lib/concord/stream-auth";
 import { readUntilBelowQuiet } from "@/lib/concord/writers";
 import type { Channel, Community } from "@/lib/concord/types";
+import { ringAmendments } from "@/lib/concord/wire-bus";
 import { writeChatRumors } from "@/services/concord-rumor-store";
 import { walkSealedHistory } from "@/services/concord-sealed-history";
 import type { RelayPool } from "applesauce-relay";
@@ -133,6 +134,7 @@ export async function syncChannel(
       if (!stored.ok) return;
       fresh.push(...opened);
       opts.onFresh?.(opened);
+      ringAmendments(channel.idHex, opened);
     }),
   );
 

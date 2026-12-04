@@ -52,6 +52,8 @@ import type { FoldedControl } from "@/lib/concord/control";
 import { isExpired } from "@/lib/concord/disappearing";
 import {
   KIND_COMMENT,
+  KIND_DELETE,
+  KIND_EDIT,
   KIND_MESSAGE,
   KIND_REKEY,
   PLANE_KINDS,
@@ -842,6 +844,55 @@ export async function channelRumorsSince(
     return [];
   }
   return found;
+}
+
+/**
+ * The Chat-plane deletes and Edits this client holds that name one of
+ * `rumorIds` in `channelIdHex`: what amends a pin (CORD-04 §7, `amendPins`).
+ *
+ * Read by kind, not by date: a pinned message can be old and its Edit or
+ * delete arbitrarily newer, so no page window would reach both.
+ */
+export async function readPinAmendments(
+  communityId: string,
+  channelIdHex: string,
+  rumorIds: ReadonlySet<string>,
+  opts: {
+    /** The reader's clock, for refusing an expired row (CORD-08 §3). */
+    nowSecs?: number;
+    /**
+     * The Channel's Writers ledger verdict on a row (CORD-03 §1), where it
+     * keeps one: only a row it stands behind counts, at either address.
+     * Absent: a writer-address row never counts, a read-address row does.
+     */
+    stands?: (row: ConcordRumorRow) => boolean;
+  } = {},
+): Promise<OpenedEvent[]> {
+  const channel = channelIdHex.toLowerCase();
+  if (!communityId || !channel || rumorIds.size === 0) return [];
+  const nowSecs = opts.nowSecs ?? Math.floor(Date.now() / 1000);
+  try {
+    const rows = await db.concordRumors
+      .where("[communityId+kind]")
+      .anyOf([
+        [communityId, KIND_DELETE],
+        [communityId, KIND_EDIT],
+      ])
+      .filter(
+        (row) =>
+          row.channel === channel &&
+          row.tags.some(
+            (t) => t[0] === "e" && !!t[1] && rumorIds.has(t[1].toLowerCase()),
+          ) &&
+          // What the timeline refuses, the pin bar refuses too.
+          !isExpired(row.tags, nowSecs) &&
+          (opts.stands ? opts.stands(row) : !atWriterAddress(row)),
+      )
+      .toArray();
+    return rows.map(rowToOpened);
+  } catch {
+    return [];
+  }
 }
 
 /**

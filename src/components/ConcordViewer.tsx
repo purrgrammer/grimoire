@@ -327,6 +327,7 @@ export function ConcordViewer({
   const { pins, unavailable: pinsUnavailable } = useConcordPins(
     state?.folded,
     openChannel,
+    community,
   );
   const [showPins, setShowPins] = useState(false);
 
