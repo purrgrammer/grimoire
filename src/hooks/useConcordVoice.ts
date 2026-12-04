@@ -27,7 +27,7 @@ export function useChannelVoice(
   // The fold is stored against the watch that produced it, so switching
   // channel never renders the previous channel's call for a frame.
   const watchKey = channel
-    ? `${relayKey}|${channel.idHex}|${channel.current.group.pk}`
+    ? `${relayKey}|${channel.idHex}|${channel.current.group.pk}|${channel.writersStamp ?? ""}`
     : null;
   const [watched, setWatched] = useState<{
     key: string;
@@ -63,7 +63,8 @@ export function useCommunityVoiceCounts(
   // Identity of the watched set: channel ids paired with the epoch address the
   // presence rides, so a rekey re-subscribes and a reorder does not.
   const channelKey = channels
-    .map((ch) => `${ch.idHex}:${ch.current.group.pk}`)
+    // A Writers ledger that moves re-judges presence (`writersStamp`).
+    .map((ch) => `${ch.idHex}:${ch.current.group.pk}:${ch.writersStamp ?? ""}`)
     .join(",");
 
   useEffect(() => {

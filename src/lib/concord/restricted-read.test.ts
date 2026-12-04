@@ -46,7 +46,7 @@ import {
 } from "./stream";
 import type { Channel, Community } from "./types";
 import { buildWireSpec } from "./wire-spec";
-import { writerCertificateId } from "./writers";
+import { inQuietSpan, writerCertificateId } from "./writers";
 import { ConcordAdapter } from "@/lib/chat/adapters/concord-adapter";
 import { syncChannel } from "@/services/concord-channel-sync";
 import { writeChatRumors, writeOpened } from "@/services/concord-rumor-store";
@@ -552,5 +552,297 @@ describe("held posts, departures and take-backs (CORD-03 §1)", () => {
     expect(
       await adapter.loadReplyMessage(conversation, { id: after.rumorId }),
     ).toBeNull();
+  });
+});
+
+// ── Locked Channels (B3) ─────────────────────────────────────────────────────
+
+/** A public Channel Locked 30 minutes ago at writer epoch 1. */
+function locked(
+  relays: string[] = [],
+  top: (i: number) => Record<string, unknown> = () => ({}),
+  extra: Array<Record<string, unknown> & { at: number }> = [],
+) {
+  const c = v2Community();
+  const ch = random32();
+  const writer = writerGroupKey(random32(), ch, 1);
+  const certifier = actor();
+  const at = (Math.floor(Date.now() / 1000) - 30 * 60) * 1000;
+  const events = [
+    ...base(c, ch),
+    ...writersChain(
+      c,
+      ch,
+      [
+        {
+          at,
+          epoch: 1,
+          writer: writer.pk,
+          root: 0,
+          by: c.owner.pk,
+          certifier: certifier.pk,
+          locked: true,
+        },
+        ...extra,
+      ],
+      c.owner,
+      top,
+    ),
+  ];
+  const community = communityOf(c, relays);
+  const folded = foldControlState(
+    openControlEditions(events),
+    c.cid,
+    c.owner.pk,
+    undefined,
+    undefined,
+    true,
+    community,
+  );
+  const channel = channelsView(community, folded).find(
+    (x) => x.idHex === bytesToHex(ch),
+  )!;
+  return { c, community, channel, ch, writer, certifier, at, folded };
+}
+
+describe("Locked Channel read (CORD-03 §1)", () => {
+  it("folds the live window Locked and its read address quiet from ten minutes in", () => {
+    const r = locked();
+    expect(writerRouting(r.folded, r.channel.idHex)).toEqual({ locked: true });
+    expect(r.channel.readQuiet).toEqual({
+      live: true,
+      spans: [{ from: r.at + 10 * MIN }],
+    });
+  });
+
+  it("subscribes the writer address, never the Locked read address", () => {
+    const r = locked(["wss://relay.example"]);
+    const spec = buildWireSpec({
+      channels: [
+        {
+          relays: r.community.relays,
+          channel: r.channel,
+          communityIdHex: r.c.cidHex,
+        },
+      ],
+      control: [],
+    });
+    const subs = JSON.stringify(spec.subs);
+    expect(subs).toContain(r.writer.pk);
+    expect(subs).not.toContain(r.channel.current.group.pk);
+    // What it pages by date still opens there.
+    expect(spec.channelByPk.get(r.channel.current.group.pk)).toBe(r.channel);
+  });
+
+  it("drops a read-address post inside the quiet span for every reader, but the owner's", async () => {
+    const r = locked();
+    const member = actor();
+    const quiet = Date.now() - 5 * MIN;
+    const opened = await openChatBatch(
+      [
+        await wrap(r, member, quiet, { content: "backdated into the lock" }),
+        await wrap(r, r.c.owner, quiet + 1, { content: "owner's notice" }),
+      ],
+      r.channel,
+    );
+    expect(opened).toHaveLength(2);
+    const t = foldTimeline(
+      opened.map((ev) => ({ ...ev, channelIdHex: r.channel.idHex, epoch: 0n })),
+      {
+        ...chatModerationOf(
+          r.folded,
+          r.c.cid,
+          r.channel.idHex,
+          undefined,
+          undefined,
+          { ...writerContextOf(r.community), self: r.c.owner.pk },
+        ),
+      },
+    );
+    // Not even flagged for the owner, who manages it: "unflagged".
+    expect(t.messages.map((m) => m.content)).toEqual(["owner's notice"]);
+    expect(t.collapsed.size).toBe(0);
+  });
+
+  it("counts voice presence at the Locked read address only as the ledger judges it", () => {
+    const r = locked();
+    const stands = r.channel.presenceStands!;
+    expect(stands).toBeDefined();
+    // Inside the move's ten minutes: the owner stands; a member only with
+    // CONNECT (the test Roster's @everyone holds it).
+    expect(stands(r.c.owner.pk, r.at + 5 * MIN)).toBe(true);
+    // Past them, the read address is quiet: no presence counts, the owner's
+    // included ("except a post").
+    expect(stands(actor().pk, Date.now())).toBe(false);
+    expect(stands(r.c.owner.pk, Date.now())).toBe(false);
+  });
+
+  it("projects a well-formed seal from the head, and none that breaks its bounds", () => {
+    const sealAt = (Math.floor(Date.now() / 1000) - 5 * 60) * 1000;
+    const run = (Math.floor(Date.now() / 1000) - 30 * 60) * 1000;
+    const withSeal = (until: number) =>
+      locked(
+        [],
+        (i) =>
+          i === 1
+            ? { seal: { page: null, read: 0, until, run, count: 0 } }
+            : {},
+        [{ at: sealAt, sealed: 0 }],
+      );
+    const r = withSeal(run + 10 * MIN);
+    expect(r.folded.writers?.get(r.channel.idHex)?.seal).toEqual({
+      page: null,
+      read: 0,
+      until: run + 10 * MIN,
+      run,
+      count: 0,
+    });
+    const bad = withSeal(run + 10 * MIN + 1);
+    expect(bad.folded.writers?.get(bad.channel.idHex)?.seal).toBeUndefined();
+    // The malformed seal breaks nothing else.
+    expect(bad.channel.readQuiet?.live).toBe(true);
+  });
+});
+
+/** A wrap re-dated to `ms`, as a client publishing then would date it. */
+function redated(ev: NostrEvent, ms: number, sk: Uint8Array): NostrEvent {
+  return finalizeEvent(
+    {
+      kind: ev.kind,
+      content: ev.content,
+      tags: ev.tags,
+      created_at: Math.floor(ms / 1000),
+    },
+    sk,
+  );
+}
+
+describe("Locked Channel sync over a relay (CORD-03 §1)", () => {
+  let relay: MockRelay | undefined;
+  let pool: RelayPool | undefined;
+
+  afterAll(async () => {
+    pool?.close?.();
+    await relay?.close();
+  });
+
+  it("pages the read address by date only below its quiet span", async () => {
+    const r = locked();
+    const member = actor();
+    const sk = r.channel.streams[0].group.sk!;
+    const before = redated(
+      await wrap(r, member, r.at - 5 * MIN, { content: "before the lock" }),
+      r.at - 5 * MIN,
+      sk,
+    );
+    const inside = redated(
+      await wrap(r, member, Date.now() - 5 * MIN, {
+        content: "inside the quiet span",
+      }),
+      Date.now() - 5 * MIN,
+      sk,
+    );
+    relay = await startMockRelay({ kind: "paged", events: [before, inside] });
+    pool = new RelayPool();
+    const result = await syncChannel(
+      { ...r.community, relays: [relay.url] },
+      r.channel,
+      { pool },
+    );
+    expect(result.fresh.map((ev) => ev.content)).toEqual(["before the lock"]);
+  });
+});
+
+describe("a sealed Locked run past the ledger's cap (review of #485)", () => {
+  it("stays quiet over its retired windows", async () => {
+    const c = v2Community();
+    const ch = random32();
+    const certifier = actor();
+    const T0 = (Math.floor(Date.now() / 1000) - 4 * 3600) * 1000;
+    const w = [1, 2, 3].map((e) => writerGroupKey(random32(), ch, e));
+    const entries: Array<Record<string, unknown> & { at: number }> = [
+      1, 2, 3,
+    ].map((epoch, i) => ({
+      at: T0 + i * 60 * MIN,
+      epoch,
+      writer: w[i].pk,
+      root: 0,
+      by: c.owner.pk,
+      certifier: certifier.pk,
+      locked: true,
+    }));
+    // 63 stops push epochs 1 and 2 past the 64-entry cap into `retired`.
+    for (let i = 0; i < 63; i++) {
+      entries.push({ at: T0 + 121 * MIN + i, stop: actor().pk });
+    }
+    const seal = {
+      page: null,
+      read: 0,
+      until: T0 + 10 * MIN,
+      run: T0,
+      count: 0,
+    };
+    const retiredFor = (n: number) => [
+      ...(n > 64 ? [[1, w[0].pk, T0, T0 + 60 * MIN, certifier.pk]] : []),
+      ...(n > 65
+        ? [[2, w[1].pk, T0 + 60 * MIN, T0 + 120 * MIN, certifier.pk]]
+        : []),
+    ];
+    const events = [
+      ...base(c, ch),
+      ...writersChain(c, ch, entries, c.owner, (i) => {
+        const n = i + 1;
+        const retired = retiredFor(n);
+        return {
+          ledger: entries.slice(Math.max(0, n - 64), n),
+          ...(retired.length ? { retired } : {}),
+          seal,
+        };
+      }),
+    ];
+    const community = communityOf(c);
+    await prepareControlFold(openControlEditions(events), c.cid);
+    const folded = foldControlState(
+      openControlEditions(events),
+      c.cid,
+      c.owner.pk,
+      undefined,
+      undefined,
+      true,
+      community,
+    );
+    const view = folded.writers!.get(bytesToHex(ch))!;
+    // The retired windows read as retired, and keep no `locked` flag.
+    expect(
+      view.windows.map((x) => [x.epoch, x.retired === true, x.locked === true]),
+    ).toEqual([
+      [1, true, false],
+      [2, true, false],
+      [3, false, true],
+    ]);
+    // "over the seal's own run … which holds even once the run's early
+    // entries retire".
+    expect(inQuietSpan(view, T0 + 90 * MIN)).toBe(true);
+    expect(inQuietSpan(view, T0 + 30 * MIN)).toBe(true);
+    expect(inQuietSpan(view, T0 + 5 * MIN)).toBe(false);
+  });
+});
+
+describe("the Writers ledger stamp a presence watch keys on (review of #485)", () => {
+  it("moves when the ledger reopens a Locked Channel, and the judge with it", () => {
+    const lockedNow = locked();
+    const reopened = locked([], () => ({}), [
+      { at: (Math.floor(Date.now() / 1000) - 60) * 1000, open: true },
+    ]);
+    expect(lockedNow.channel.writersStamp).toBeDefined();
+    expect(reopened.channel.writersStamp).not.toBe(
+      lockedNow.channel.writersStamp,
+    );
+    // Reopened: the read address takes presence again.
+    expect(reopened.channel.readQuiet?.live).toBe(false);
+    expect(reopened.channel.presenceStands!(actor().pk, Date.now())).toBe(true);
+    expect(lockedNow.channel.presenceStands!(actor().pk, Date.now())).toBe(
+      false,
+    );
   });
 });

@@ -63,6 +63,13 @@ interface ChannelPresence {
   /** Reaction nonces already fired, so a replay never floats twice. */
   seen: Set<string>;
   subscribers: number;
+  /**
+   * The newest view of the channel a watcher handed in. The shared REQ
+   * outlives the watcher that opened it, so ingest judges by this, never by
+   * the view captured at subscribe time: a Writers ledger that moves (a lock,
+   * a reopen) must reach presence already being listened to.
+   */
+  channel?: Channel;
   release?: () => void;
   decay?: ReturnType<typeof setInterval>;
 }
@@ -137,13 +144,14 @@ export function watchChannelVoice(
 ): () => void {
   const streamPk = channel.current.group.pk;
   const state = stateFor(streamPk);
+  state.channel = channel;
   if (watchers.onFold) state.foldWatchers.add(watchers.onFold);
   if (watchers.onReaction) state.reactionWatchers.add(watchers.onReaction);
   state.subscribers += 1;
 
   if (state.subscribers === 1) {
     state.release = subscribeEphemeral(relays, [streamPk], (event) =>
-      ingest(state, channel, event),
+      ingest(state, state.channel ?? channel, event),
     );
     state.decay = setInterval(() => recompute(state), DECAY_MS);
   }
@@ -198,6 +206,15 @@ function ingest(
   const entry = parsePresence(opened);
   if (!entry) return;
   if (entry.ms > Date.now() + MAX_SKEW_MS) return;
+  // A Locked window's presence is judged like any other write before it is
+  // counted (CORD-03 §1): at the read address only the owner, a manager, or
+  // a CONNECT holder inside the move's grace shows.
+  if (
+    channel.presenceStands &&
+    !channel.presenceStands(entry.author, entry.ms)
+  ) {
+    return;
+  }
 
   const prev = state.latest.get(entry.author);
   if (!prev || newerPresence(entry, prev)) {

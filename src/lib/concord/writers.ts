@@ -22,6 +22,10 @@
  *   - a writer-address post dated in an open stretch stands that way only
  *     "when dated at or past its window's start"; before it, only its
  *     certificate can make it stand.
+ *
+ * Locked Channels (scoped `rcert` certificates, what moves in a Locked
+ * window, quiet spans, the ledger's `seal`) are written from the spec text
+ * alone: the library at `c2eb843` reads none of them.
  */
 
 import { schnorr } from "@noble/curves/secp256k1.js";
@@ -67,6 +71,11 @@ export interface WriterWindowView {
   stops: Map<string, number>;
   /** A Locked window (`"locked": true` on its live entry). */
   locked?: boolean;
+  /**
+   * Moved to the ledger's `retired` list by the cap. Its `locked` flag is
+   * gone, so it can't say whether it was unlocked.
+   */
+  retired?: boolean;
 }
 
 /**
@@ -80,6 +89,136 @@ export interface WritersView {
   openWindows: Array<{ from: number; to?: number }>;
   /** The newest moving entry, when it is a writer entry. */
   active?: { epoch: number; writer: string; root: number; locked: boolean };
+  /**
+   * The Channel's newest seal (CORD-03 §1 "Sealed history"), when one is
+   * well-formed: the read address held exactly the seal chain's ids before
+   * `until`, and its run's quiet span holds even once the run's entries retire.
+   */
+  seal?: LedgerSeal;
+}
+
+/** A ledger's top-level `seal` (CORD-03 §1). Times are unix ms. */
+export interface LedgerSeal {
+  /** The first (newest) seal page's wrap event id; null when none. */
+  page: string | null;
+  /** The read epoch that opens the first page. */
+  read: number;
+  until: number;
+  run: number;
+  count: number;
+}
+
+/**
+ * A ledger's `seal`, or undefined: "a reader reads a `seal` that breaks this,
+ * or lacks a field, as none" — `until` never more than ten minutes past `run`.
+ */
+export function readLedgerSeal(raw: unknown): LedgerSeal | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const r = raw as Record<string, unknown>;
+  const int = (v: unknown): v is number =>
+    typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  if (!("page" in r)) return undefined;
+  const page =
+    r.page === null
+      ? null
+      : typeof r.page === "string" && /^[0-9a-f]{64}$/i.test(r.page)
+        ? r.page.toLowerCase()
+        : undefined;
+  if (page === undefined) return undefined;
+  if (!int(r.read) || !int(r.until) || !int(r.run) || !int(r.count)) {
+    return undefined;
+  }
+  if (r.until > r.run + TEN_MINUTES) return undefined;
+  return { page, read: r.read, until: r.until, run: r.run, count: r.count };
+}
+
+/** A stretch of time, `to` exclusive and absent while it is open-ended. */
+export interface Span {
+  from: number;
+  to?: number;
+}
+
+const spansMemo = new WeakMap<WritersView, Span[]>();
+
+/**
+ * The read address's quiet spans (CORD-03 §1 "Quiet spans"): each run of
+ * consecutive Locked windows from ten minutes past its start until the first
+ * window after it that isn't Locked, and the seal's own run likewise.
+ *
+ * A retired window keeps no `locked` flag, so past the cap only the seal's
+ * run still reads as quiet; the seal's span ends at the first open window or
+ * live unlocked writer window after it, since a retired one can't say.
+ */
+export function quietSpans(view: WritersView): Span[] {
+  const memo = spansMemo.get(view);
+  if (memo) return memo;
+  const spans: Span[] = [];
+  const windows = [...view.windows].sort((a, b) => a.from - b.from);
+  let runStart: number | undefined;
+  for (let i = 0; i < windows.length; i++) {
+    const w = windows[i];
+    if (!w.locked) continue;
+    runStart ??= w.from;
+    const next = windows[i + 1];
+    // A fresh epoch inside a run (a stop's, a rekey's) continues it; an
+    // `open` between two windows leaves a gap and ends it.
+    if (next?.locked && w.to !== undefined && next.from === w.to) continue;
+    const from = runStart + TEN_MINUTES;
+    if (w.to === undefined || w.to > from) {
+      spans.push({ from, ...(w.to !== undefined ? { to: w.to } : {}) });
+    }
+    runStart = undefined;
+  }
+  const seal = view.seal;
+  if (seal) {
+    const from = seal.run + TEN_MINUTES;
+    const ends = [
+      ...view.openWindows.map((o) => o.from),
+      ...view.windows.filter((w) => !w.retired && !w.locked).map((w) => w.from),
+    ].filter((at) => at > seal.run);
+    const to = ends.length > 0 ? Math.min(...ends) : undefined;
+    if (to === undefined || to > from) {
+      spans.push({ from, ...(to !== undefined ? { to } : {}) });
+    }
+  }
+  spansMemo.set(view, spans);
+  return spans;
+}
+
+/**
+ * Where a by-date read of the read address resumes (an inclusive `until`, in
+ * unix seconds), stepping below every quiet span it would start inside: a
+ * reader never "pages it by date inside a quiet span … and when a stretch it
+ * reads by date runs dry it goes on from below the next quiet span". A
+ * missing `until` reads from now. Undefined means no bound applies.
+ */
+export function readUntilBelowQuiet(
+  untilSecs: number | undefined,
+  spans: readonly Span[],
+  nowMs: number = Date.now(),
+): number | undefined {
+  // The newest ms the read would reach: an inclusive `until` covers its whole
+  // second.
+  let top = untilSecs === undefined ? nowMs : untilSecs * 1000 + 999;
+  let moved = false;
+  for (let guard = 0; guard <= spans.length; guard++) {
+    const inside = spans.find(
+      ({ from, to }) => from <= top && top < (to ?? Infinity),
+    );
+    if (!inside) break;
+    top = inside.from - 1;
+    moved = true;
+  }
+  return moved ? Math.floor(top / 1000) : untilSecs;
+}
+
+/** Whether `ms` falls inside one of the read address's quiet spans. */
+export function inQuietSpan(view: WritersView, ms: number): boolean {
+  return quietSpans(view).some(
+    ({ from, to }) => ms >= from && ms < (to ?? Infinity),
+  );
 }
 
 // ── Certificates ─────────────────────────────────────────────────────────────
@@ -92,6 +231,16 @@ function epochBytes(epoch: number): Uint8Array {
   return out;
 }
 
+function concat(parts: Uint8Array[]): Uint8Array {
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    all.set(p, at);
+    at += p.length;
+  }
+  return all;
+}
+
 /**
  * `d = sha256("concord/writer-cert" ‖ community_id ‖ channel_id ‖ epoch as 8
  * bytes big-endian ‖ writer pubkey)` (CORD-03 §1).
@@ -102,20 +251,52 @@ export function writerCertificateDigest(
   epoch: number,
   writer: string,
 ): Uint8Array {
-  const parts = [
-    ASCII.encode("concord/writer-cert"),
-    hexToBytes(communityIdHex),
-    hexToBytes(channelIdHex),
-    epochBytes(epoch),
-    hexToBytes(writer),
-  ];
-  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    all.set(p, at);
-    at += p.length;
-  }
-  return sha256(all);
+  return sha256(
+    concat([
+      ASCII.encode("concord/writer-cert"),
+      hexToBytes(communityIdHex),
+      hexToBytes(channelIdHex),
+      epochBytes(epoch),
+      hexToBytes(writer),
+    ]),
+  );
+}
+
+/**
+ * A Locked Channel's scoped certificate digest (CORD-03 §1): `d =
+ * sha256("concord/writer-cert-scoped" ‖ community_id ‖ channel_id ‖ epoch as
+ * 8 bytes big-endian ‖ writer pubkey ‖ rights as 8 bytes big-endian)`.
+ */
+export function scopedCertificateDigest(
+  communityIdHex: string,
+  channelIdHex: string,
+  epoch: number,
+  writer: string,
+  rights: bigint,
+): Uint8Array {
+  const r = new Uint8Array(8);
+  new DataView(r.buffer).setBigUint64(0, rights);
+  return sha256(
+    concat([
+      ASCII.encode("concord/writer-cert-scoped"),
+      hexToBytes(communityIdHex),
+      hexToBytes(channelIdHex),
+      epochBytes(epoch),
+      hexToBytes(writer),
+      r,
+    ]),
+  );
+}
+
+/** The id of the never-published kind 3320 event over digest `d`. */
+function certificateEventId(certifier: string, d: Uint8Array): string {
+  return getEventHash({
+    pubkey: certifier,
+    created_at: 0,
+    kind: KIND_WRITER_CERT,
+    tags: [["digest", bytesToHex(d)]],
+    content: "",
+  });
 }
 
 /** The id of the unsigned kind 3320 event a certificate signs. */
@@ -126,20 +307,31 @@ export function writerCertificateId(
   writer: string,
   certifier: string,
 ): string {
-  return getEventHash({
-    pubkey: certifier,
-    created_at: 0,
-    kind: KIND_WRITER_CERT,
-    tags: [
-      [
-        "digest",
-        bytesToHex(
-          writerCertificateDigest(communityIdHex, channelIdHex, epoch, writer),
-        ),
-      ],
-    ],
-    content: "",
-  });
+  return certificateEventId(
+    certifier,
+    writerCertificateDigest(communityIdHex, channelIdHex, epoch, writer),
+  );
+}
+
+/** The id of the unsigned kind 3320 event a scoped certificate signs. */
+export function scopedCertificateId(
+  communityIdHex: string,
+  channelIdHex: string,
+  epoch: number,
+  writer: string,
+  certifier: string,
+  rights: bigint,
+): string {
+  return certificateEventId(
+    certifier,
+    scopedCertificateDigest(
+      communityIdHex,
+      channelIdHex,
+      epoch,
+      writer,
+      rights,
+    ),
+  );
 }
 
 /**
@@ -187,6 +379,71 @@ export function readWriterCertificate(
 ): string | undefined {
   const tag = tags.find(([name]) => name === "wcert");
   return tag?.length === 2 && LOWER_SIGNATURE.test(tag[1]) ? tag[1] : undefined;
+}
+
+/** CORD-04 bits a scoped certificate can cover (CORD-03 §1 Locked). */
+export const ADD_REACTIONS_BIT = 1n << 17n;
+export const CONNECT_BIT = 1n << 19n;
+const U64_MAX = (1n << 64n) - 1n;
+
+/** A write's scoped certificate: its signature and the rights it names. */
+export interface ScopedCertificate {
+  signature: string;
+  rights: bigint;
+}
+
+/**
+ * Whether `cert` is the certifier's scoped certificate for `writer` at this
+ * Community, Channel and writer epoch, over the rights it names. Anything
+ * malformed is false, never a throw.
+ */
+export function verifyScopedCertificate(
+  cert: ScopedCertificate | undefined,
+  communityIdHex: string,
+  channelIdHex: string,
+  epoch: number,
+  writer: string,
+  certifier: string,
+): boolean {
+  if (!cert || !LOWER_SIGNATURE.test(cert.signature)) return false;
+  if (cert.rights < 0n || cert.rights > U64_MAX) return false;
+  const ids = [communityIdHex, channelIdHex, writer, certifier];
+  if (!ids.every((id) => HEX32.test(id))) return false;
+  if (!Number.isSafeInteger(epoch) || epoch < 1) return false;
+  try {
+    return schnorr.verify(
+      hexToBytes(cert.signature),
+      hexToBytes(
+        scopedCertificateId(
+          communityIdHex,
+          channelIdHex,
+          epoch,
+          writer,
+          certifier,
+          cert.rights,
+        ),
+      ),
+      hexToBytes(certifier),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A write's scoped certificate is its FIRST `rcert` tag, `["rcert",
+ * "<signature hex>", "<rights decimal>"]`; a malformed one counts as none, as
+ * a `wcert` does. Rights past 8 bytes are malformed: the digest can't carry
+ * them.
+ */
+export function readScopedCertificate(
+  tags: readonly string[][],
+): ScopedCertificate | undefined {
+  const tag = tags.find(([name]) => name === "rcert");
+  if (tag?.length !== 3 || !LOWER_SIGNATURE.test(tag[1])) return undefined;
+  if (!CANONICAL_DECIMAL.test(tag[2]) || tag[2].length > 20) return undefined;
+  const rights = BigInt(tag[2]);
+  return rights <= U64_MAX ? { signature: tag[1], rights } : undefined;
 }
 
 /**
@@ -362,9 +619,74 @@ export function kindMoves(kind: number, locked = false): boolean {
   );
 }
 
-/** The CORD-04 bit a post of `kind` needs from the Roster. */
-export function postBitFor(kind: number): "SEND_MESSAGES" | "SEND_IN_THREADS" {
-  return kind === KIND_COMMENT ? "SEND_IN_THREADS" : "SEND_MESSAGES";
+/**
+ * The CORD-04 bit a write of `kind` needs from the Roster: "SEND_MESSAGES
+ * for a post, ADD_REACTIONS for a reaction, CONNECT for presence" (CORD-03
+ * §1 Locked). A deletion needs none here: "its signer's authority judges [it]
+ * as everywhere".
+ */
+export function postBitFor(
+  kind: number,
+):
+  | "SEND_MESSAGES"
+  | "SEND_IN_THREADS"
+  | "ADD_REACTIONS"
+  | "CONNECT"
+  | "VIEW_CHANNEL" {
+  if (kind === KIND_COMMENT) return "SEND_IN_THREADS";
+  if (kind === KIND_REACTION) return "ADD_REACTIONS";
+  if (kind === KIND_VOICE_PRESENCE || kind === KIND_VOICE_DIRECTIVE) {
+    return "CONNECT";
+  }
+  if (kind === KIND_DELETE) return "VIEW_CHANNEL";
+  return "SEND_MESSAGES";
+}
+
+/**
+ * Whether a write at `window`'s writer address carries a certificate that
+ * covers it (CORD-03 §1): "a whole certificate covers every write; a scoped
+ * one covers a reaction when its rights hold ADD_REACTIONS, voice presence and
+ * directives when they hold CONNECT, and a deletion always … it never covers a
+ * post, an edit, typing or a WebXDC signal". Scoped certificates exist only in
+ * a Locked window. An epoch naming no certifier is judged on its window alone.
+ */
+function certified(
+  write: JudgedWrite,
+  window: WriterWindowView,
+  j: WriterJudgment,
+): boolean {
+  if (!window.certifier) return true;
+  const whole = verifyWriterCertificate(
+    readWriterCertificate(write.tags),
+    j.communityIdHex,
+    j.channelIdHex,
+    window.epoch,
+    write.author,
+    window.certifier,
+  );
+  if (whole) return true;
+  // Posts, edits and signals (what moves outside a Locked window) need the
+  // whole certificate; nothing else reaches a writer address unlocked.
+  if (!window.locked || kindMoves(write.kind)) return false;
+  const scoped = readScopedCertificate(write.tags);
+  if (!scoped) return false;
+  const k = write.kind;
+  const covers =
+    k === KIND_DELETE ||
+    (k === KIND_REACTION && (scoped.rights & ADD_REACTIONS_BIT) !== 0n) ||
+    ((k === KIND_VOICE_PRESENCE || k === KIND_VOICE_DIRECTIVE) &&
+      (scoped.rights & CONNECT_BIT) !== 0n);
+  return (
+    covers &&
+    verifyScopedCertificate(
+      scoped,
+      j.communityIdHex,
+      j.channelIdHex,
+      window.epoch,
+      write.author,
+      window.certifier,
+    )
+  );
 }
 
 /** The reader's facts for one Channel, at one moment. */
@@ -434,6 +756,17 @@ export function judgeWrite(
   const away = j.departures?.(author) ?? [];
   const writerEpoch = writerEpochOf(tags);
   const windows = j.ledger.windows;
+  // "Anything that reaches it at the read address dated inside a quiet span is
+  // dropped unopened, unkept and unflagged, a manager included, and never
+  // stands, by the ledger or the Roster, except a post by the owner or a
+  // MANAGE_CHANNELS holder."
+  if (writerEpoch === undefined && inQuietSpan(j.ledger, ms)) {
+    const post = kindMoves(kind);
+    return post &&
+      (author === j.owner || (j.isMember(author) && j.manages(author)))
+      ? "stands"
+      : "drop";
+  }
   // "A post that came to a writer address the ledger it holds no longer
   // names stands nowhere": the epoch must still name the address it came to.
   const addressed =
@@ -445,19 +778,24 @@ export function judgeWrite(
             (write.writerAddress === undefined ||
               w.writer === write.writerAddress.toLowerCase()),
         );
+  const movingWindow = windows.find(
+    (w) => w.from <= ms && ms < effectiveEnd(w, j),
+  );
+  // "In a Locked window everything moves": judged by the window the write
+  // came to, or at the read address the window its date falls in.
+  const locked =
+    writerEpoch !== undefined
+      ? addressed?.locked === true
+      : movingWindow?.locked === true;
 
-  if (!kindMoves(kind)) {
-    // Reactions and voice stay at the read address outside a Locked window;
-    // a deletion "is judged by its signer wherever it lands". Locked windows
-    // and their scoped certificates are not read yet: at a writer address
-    // these never stand.
+  if (!kindMoves(kind, locked)) {
+    // Reactions and voice stay at the read address outside a Locked window,
+    // so at a writer address they never stand; a deletion "is judged by its
+    // signer wherever it lands".
     if (writerEpoch !== undefined && kind !== KIND_DELETE) return "drop";
     return "roster";
   }
 
-  const movingWindow = windows.find(
-    (w) => w.from <= ms && ms < effectiveEnd(w, j),
-  );
   if (writerEpoch !== undefined && !addressed) return "held";
   if (
     addressed &&
@@ -487,20 +825,7 @@ export function judgeWrite(
     const end = effectiveEnd(addressed, j);
     const stop = addressed.stops.get(author) ?? Infinity;
     const departed = departureCuts(addressed, ms, end, away);
-    if (
-      ms < end &&
-      ms < stop &&
-      !departed &&
-      (!addressed.certifier ||
-        verifyWriterCertificate(
-          readWriterCertificate(tags),
-          j.communityIdHex,
-          j.channelIdHex,
-          addressed.epoch,
-          author,
-          addressed.certifier,
-        ))
-    ) {
+    if (ms < end && ms < stop && !departed && certified(write, addressed, j)) {
       return "stands";
     }
     if (ms >= stop || departed) return "held";
@@ -508,7 +833,7 @@ export function judgeWrite(
   // "… and one by a member the restricted Channel lets post dated less than
   // ten minutes past the entry that moved its address, since their client may
   // not have read the move." The Roster vouches only while the Channel is
-  // restricted.
+  // restricted, and "reads the bit its kind needs".
   const move = movingWindow ?? addressed;
   if (
     move &&

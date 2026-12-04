@@ -255,6 +255,49 @@ describe("watchChannelVoice", () => {
   });
 });
 
+describe("a Writers ledger's presence judge (CORD-03 §1 Locked)", () => {
+  it("counts no presence the ledger doesn't stand behind", async () => {
+    let fold: VoicePresenceFold = { present: [], claims: new Map() };
+    const locked: Channel = { ...channel, presenceStands: () => false };
+    const stop = watchChannelVoice([relay.url], locked, {
+      onFold: (next) => {
+        fold = next;
+      },
+    });
+    await live();
+    relay.push(await presenceWrap({ status: "joined" }));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(fold.present).toEqual([]);
+    stop();
+  });
+
+  it("judges by the newest channel view while an older watch holds the REQ (review of #485)", async () => {
+    let fold: VoicePresenceFold = { present: [], claims: new Map() };
+    // The call holds the channel as it was Locked...
+    const stopOld = watchChannelVoice(
+      [relay.url],
+      { ...channel, presenceStands: () => false },
+      {},
+    );
+    // ...then the ledger reopens it and the sidebar watches the new view.
+    const stopNew = watchChannelVoice(
+      [relay.url],
+      { ...channel },
+      {
+        onFold: (next) => {
+          fold = next;
+        },
+      },
+    );
+    await live();
+    relay.push(await presenceWrap({ status: "joined" }));
+    await until(() => fold.present.length === 1);
+    expect(fold.present[0].author).toBe(MEMBER);
+    stopNew();
+    stopOld();
+  });
+});
+
 describe("the retained memory", () => {
   it("re-folds against the clock before seeding, so a dead call is not shown", async () => {
     // The memory is deliberately kept after the last watcher leaves, and the

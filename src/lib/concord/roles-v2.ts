@@ -70,7 +70,11 @@ import type {
   FoldedChannel,
   FoldedControl,
 } from "@/lib/concord/control";
-import type { WriterWindowView, WritersView } from "@/lib/concord/writers";
+import {
+  readLedgerSeal,
+  type WriterWindowView,
+  type WritersView,
+} from "@/lib/concord/writers";
 
 type WritersLedgerState =
   NonNullable<ControlVerification["writerLedgers"]> extends ReadonlyMap<
@@ -453,12 +457,21 @@ export function writerRouting(
 export function writersViewOf(
   ledger: WritersLedgerState,
 ): WritersView | undefined {
+  // `"locked": true` rides the live entry only: "a retired window keeps its
+  // address and dates but not its `locked` flag" (CORD-03 §1), so it is read
+  // off the head's own entries, never an older edition's.
   const lockedByEpoch = new Map<number, boolean>();
-  for (const edition of ledger.chain ?? []) {
-    for (const entry of edition.ledger ?? []) {
-      if (entry.kind !== "writer") continue;
-      lockedByEpoch.set(entry.epoch, entry.raw?.locked === true);
-    }
+  for (const entry of ledger.head?.ledger ?? []) {
+    if (entry.kind !== "writer") continue;
+    lockedByEpoch.set(entry.epoch, entry.raw?.locked === true);
+  }
+  const seal = readLedgerSeal(ledger.head?.rawBody?.seal);
+  // The library merges a retired window over its earlier live form, so a
+  // retired window can still carry `root`; the head's `retired` list is what
+  // says it retired.
+  const retiredEpochs = new Set<number>();
+  for (const r of ledger.head?.retired ?? []) {
+    if (Number.isSafeInteger(r?.epoch)) retiredEpochs.add(r.epoch);
   }
   const windows: WriterWindowView[] = [];
   for (const w of ledger.windows ?? []) {
@@ -483,6 +496,7 @@ export function writersViewOf(
         : {}),
       stops,
       ...(lockedByEpoch.get(w.epoch) ? { locked: true } : {}),
+      ...(retiredEpochs.has(w.epoch) ? { retired: true } : {}),
     });
   }
   const openWindows = (ledger.openWindows ?? [])
@@ -501,7 +515,12 @@ export function writersViewOf(
           locked: a.raw?.locked === true,
         }
       : undefined;
-  return { windows, openWindows, ...(active ? { active } : {}) };
+  return {
+    windows,
+    openWindows,
+    ...(active ? { active } : {}),
+    ...(seal ? { seal } : {}),
+  };
 }
 
 /** What a reader shows where it can't post (see {@link writesMoveAway}). */

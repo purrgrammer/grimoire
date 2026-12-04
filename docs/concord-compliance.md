@@ -32,14 +32,14 @@ where the gaps are.
 578 rules. Counted from the tables below. The tables are the audit at
 `bb70958`, re-scored for every PR since: #465–#471 (checked against the code
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
-of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, and the CORD-03 §1 restricted-Channel reader. Line numbers in untouched rows still refer
+of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, and the CORD-03 §1 restricted- and Locked-Channel reader. Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 361 |
-| partial | 78 |
-| missing | 58 |
+| implemented | 362 |
+| partial | 80 |
+| missing | 55 |
 | divergent | 21 |
 | n/a | 60 |
 
@@ -49,7 +49,7 @@ Per section:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
 | 02 Communities | 121 | 89 | 13 | 6 | 3 | 10 | Community List fragment split on overflow |
-| 03 Channels | 66 | 25 | 16 | 15 | 6 | 4 | Locked windows and sealed history, held-post byte caps; conversion key fetch; Categories; access plane |
+| 03 Channels | 66 | 26 | 18 | 12 | 6 | 4 | sealed-history pages, held-post byte caps; conversion key fetch; Categories; access plane |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 42 | 13 | 9 | 1 | 13 | role mentions, call moderation, live-epoch Nicknames; pins vs deletes |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
@@ -242,6 +242,20 @@ spec; noted for upstream, nothing filed:
    Roster reads". A Channel restricted by policy whose ledger isn't folded yet
    still posts, and is read, at its read address. The library treats that
    ledger as unavailable and holds every post.
+
+The library at `c2eb843` reads no Locked window (no `rcert`, no quiet spans,
+no `seal`, no kind 3321), so grimoire's Locked reader is written from the
+spec alone. Two readings of the text it had to settle, noted here:
+
+8. CORD-03 §1 Locked: `rights` is "a subset of ADD_REACTIONS and CONNECT".
+   A scoped certificate naming other bits is still verified over the rights
+   it names, and only those two bits are read from it; it never covers a post
+   whatever it names.
+9. CORD-03 §1 Quiet spans: a seal's run stays quiet "until the first window
+   after it that isn't Locked", but a retired window keeps no `locked` flag.
+   Only an `open` stretch or an unlocked writer window still on the ledger
+   ends a seal's span here; a retired one (named in the head's `retired`)
+   can't say it was unlocked.
 
 ### Slices
 
@@ -551,11 +565,11 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §1 Ledger | Windows: writer/`open` hold from `at` to next; `stop` moves nothing, voids one member's cert from `at` (`from` optional) | rule | implemented | library `pathWindows`; `writers.ts` (`judgeWrite`) | Stops carried per window, including ones surviving a retirement. |
 | §1 Judging | Entry within 10 min of edition `created_at`; `by` = signer; judge whole chain; longest-history root, lower rumor id tiebreak; refuse >1h future; keep held head | rule | implemented | `roles-v2.ts` (library `foldWritersLedger`) | Library fold; the tracking floor is session-only, like grimoire's own head floors. |
 | §1 Minting / Moving / Restricting / Stops / Fresh epochs / Serving / Backstops / Residuals | Minter dating rules, MANAGE_CHANNELS, read-memberlist-then-publish, `["mint", part, parts]`, stop lines, fresh-epoch triggers, serve-only-from-minter/manager, rank-staggered backstops, rate limits | MUST/SHOULD | n/a | — | Writer-only; the reader-side consequences (what stands, take-backs, departures) are the rows below — all missing. |
-| §1 What moves | Reactions, deletions, voice presence/directives stay at the read address; everything else (typing incl.) moves to the writer address | rule | partial | `roles-v2.ts` (`writesMoveAway`); `concord-adapter.ts` (`prepareSend`); `concord-outbox.ts`; `writer-routing.test.ts` | v2: while the ledger's newest moving entry is a writer entry, grimoire refuses every write that moves (all of them while Locked) before signing, and shows "Posting in restricted channels isn't supported yet" in place of the composer. It still neither reads nor writes writer addresses. Voice presence isn't gated. |
-| §1 Locked | Locked when `@everyone` also lacks ADD_REACTIONS and CONNECT; `"locked": true` on writer entry; `rcert` scoped certificates cover reaction/presence/deletion, never a post | rule | missing | — | No `rcert`, no `locked`, no ADD_REACTIONS/CONNECT bits. |
-| §1 Sealed history | Kind 3321 seal pages (`{ids, range, next}` ≤300 ids), ledger `seal {page, read, until, run, count}`; below `until` a reader pages by id | rule | missing | `kinds.ts` (no 3321), `concord-channel-sync.ts:67-105` | History is always paged by date. |
-| §1 Quiet spans | Don't subscribe to read address while live window is Locked; anything dated inside a quiet span "dropped unopened, unkept and unflagged" except owner/MANAGE_CHANNELS | rule | missing | `concord-channel-sync.ts:67-74` | Always subscribes to every read stream. |
-| §1 What stands | Judge each post on arrival against ledger, Roster, memberlist; writer-address posts need window + cert + no stop + present; owner/manager/10-min grace exceptions | rule | partial | `writers.ts` (`judgeWrite`, `departureCuts`); `chat.ts` (`writerJudge`, `foldTimeline`); `writers.test.ts`, `restricted-read.test.ts` | Judged on every fold of the timeline and of local search: windows, root cutovers, certificates, stops, departures (a Leave while it lasts, a Kick for the rest of its epoch), owner/manager (a manager away is none), the ten-minute grace (only while restricted). Outside writer windows the read address is judged as an open Channel (§8 collapse). Unread counts, notifications and presence skip writer-address posts; a reply preview shows one only where it stands. Missing: Locked windows and scoped certificates, quiet spans; read-address posts the ledger holds still badge. |
+| §1 What moves | Reactions, deletions, voice presence/directives stay at the read address; everything else (typing incl.) moves to the writer address | rule | partial | `roles-v2.ts` (`writesMoveAway`); `concord-adapter.ts` (`prepareSend`); `concord-outbox.ts`; `writer-routing.test.ts` | v2: while the ledger's newest moving entry is a writer entry, grimoire refuses every write that moves (all of them while Locked) before signing, and shows "Posting in restricted channels isn't supported yet" in place of the composer. Writer addresses are read (B1); writing there is not yet. Voice presence at the read address is judged by the ledger (`Channel.presenceStands`, `concord-presence.ts`): in a Locked window only the owner, a manager, or a CONNECT holder inside the move's grace shows, and nobody inside a quiet span. The shared presence watch judges by the newest channel view, and watches re-key when the ledger moves (`Channel.writersStamp`). Presence a scoped certificate stands at a writer address is not listened for, and grimoire still announces its own presence at the read address. |
+| §1 Locked | Locked when `@everyone` also lacks ADD_REACTIONS and CONNECT; `"locked": true` on writer entry; `rcert` scoped certificates cover reaction/presence/deletion, never a post | rule | implemented | `roles-v2.ts` (`writersViewOf`); `writers.ts` (`verifyScopedCertificate`, `readScopedCertificate`, `certified`, `judgeWrite`); `writers-locked.test.ts`, `restricted-read.test.ts` | Reader side. `locked` is read off the head's own entries only, so a retired window keeps none. In a Locked window everything moves: at the writer address a whole certificate covers every write, a scoped one a reaction on ADD_REACTIONS, presence and directives on CONNECT, a deletion always, never a post, edit or signal; at the read address a reaction, deletion or presence is judged as a post there (owner, manager, the grace by the kind's own bit). A certified reaction counts whatever ADD_REACTIONS the Roster now reads. First `rcert` decides; rights past 8 bytes are malformed. Spec vector (rights 131072) pinned. Deciding to Lock is the manager's (writer side, n/a). |
+| §1 Sealed history | Kind 3321 seal pages (`{ids, range, next}` ≤300 ids), ledger `seal {page, read, until, run, count}`; below `until` a reader pages by id | rule | partial | `writers.ts` (`readLedgerSeal`); `roles-v2.ts` (`writersViewOf`) | The head's `seal` is projected and checked (every field, `until` ≤ `run` + 10 min; anything else reads as none), and its run's quiet span is applied. Seal pages are not read: history below `until` is still paged by date, as for a run not yet sealed. |
+| §1 Quiet spans | Don't subscribe to read address while live window is Locked; anything dated inside a quiet span "dropped unopened, unkept and unflagged" except owner/MANAGE_CHANNELS | rule | partial | `writers.ts` (`quietSpans`, `inQuietSpan`, `readUntilBelowQuiet`); `wire-spec.ts`; `concord-channel-sync.ts`; `channels.ts` (`readQuiet`) | Spans run from ten minutes into each run of consecutive Locked windows (a fresh epoch continues one, an `open` ends it) to the first unlocked window, plus the seal's run. The read address isn't subscribed while the live window is Locked, and a by-date page that would start inside a span resumes below it. Anything there is dropped at every fold, unflagged, but a post by the owner or a present unbanned manager. Missing: a wrap that still arrives there (paging across a span's lower second) is opened and stored before the fold drops it. |
+| §1 What stands | Judge each post on arrival against ledger, Roster, memberlist; writer-address posts need window + cert + no stop + present; owner/manager/10-min grace exceptions | rule | partial | `writers.ts` (`judgeWrite`, `departureCuts`); `chat.ts` (`writerJudge`, `foldTimeline`); `writers.test.ts`, `restricted-read.test.ts` | Judged on every fold of the timeline and of local search: windows, root cutovers, certificates, stops, departures (a Leave while it lasts, a Kick for the rest of its epoch), owner/manager (a manager away is none), the ten-minute grace (only while restricted). Outside writer windows the read address is judged as an open Channel (§8 collapse). Unread counts, notifications and presence skip writer-address posts; a reply preview shows one only where it stands. Locked windows, scoped certificates and quiet spans: rows above. Missing: read-address posts the ledger holds still badge. |
 | §1 Held posts | Post that doesn't stand is held apart (≤500 wraps / 4 MiB / 50 per author; 16 MiB per Community), re-judged on fold moves, manager sees flag | rule | partial | `chat.ts` (`foldTimeline`, `HELD_CHANNEL_CAP`, `HELD_AUTHOR_CAP`); `ChatViewer.tsx` | Not shown, and judged again on every fold, so it joins the history once it stands. A reader who manages the Channel (the owner, or a present unbanned MANAGE_CHANNELS holder) sees a held message or threaded reply collapsed as "held: not an authorized poster here", at most 500 per Channel and 50 per author, nearest to now first; never a search hit. Missing: the byte caps, the 16 MiB Community budget (rumors stay in the store; held rows still count toward a page), and read-address held posts still badge. |
 | §1 Take-backs | On new `stop`/writer entry or Guestbook departure, refetch and re-judge shown posts; "its own posts it keeps" | rule | implemented | `chat.ts` (`foldTimeline`); `concord-adapter.ts` (fold and Guestbook doorbells); `concord-rumor-store.ts` (`writeFoldedControl`); `concord-members.ts` (`syncRoster`) | An open timeline re-reads when its Community's fold is written or its Guestbook takes fresh entries, and judges every stored post again at the address it came to and the epoch it committed (B1 keeps the address). The reader's own posts are kept. The rumor is kept, so no refetch by id is needed; one no relay serves any more stays, as the spec says. |
 | §1 Departures | Leave / authorized Kick opens a span away; posts at writer address during it never stand; owner always a member | rule | implemented | `writers.ts` (`foldWriterDepartures`, `departureCuts`); `concord-members.ts` (`readWriterDepartures`); `writers.test.ts`, `restricted-read.test.ts` | Ported from the library. Spans come from the stored Guestbook under the roster's own Kick (KICK or BAN, strict outrank, `vac`) and snapshot gates; a Join or an authorized snapshot chunk closes one, activity never does; ties at one millisecond follow the coalesce. Absence from the Guestbook is no departure. A Refounding's omission is read through the retired root's cutover (the fresh epoch closes the window), not the snapshot memberlist. |

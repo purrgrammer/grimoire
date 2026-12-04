@@ -862,7 +862,15 @@ export function foldTimeline(
       const target = eTargetOf(ev);
       if (!target || !ev.content) continue;
       if (deletedReactionIds.has(ev.rumorId)) continue;
-      if (moderation?.canReact && !moderation.canReact(ev.author)) continue;
+      // One the ledger stands behind (a Locked window's certified reaction)
+      // stays theirs whoever later demotes them, as a writer's post does.
+      if (
+        verdict !== "stands" &&
+        moderation?.canReact &&
+        !moderation.canReact(ev.author)
+      ) {
+        continue;
+      }
       const key = reactionContentKey(ev.content);
       const url = ev.tags.find((t) => t[0] === "emoji")?.[2];
       let byEmoji = reactions.get(target);
