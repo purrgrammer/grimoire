@@ -41,7 +41,7 @@ function walked(
     ids: [],
     range: [n, n],
     next: next === null ? null : { id: id(next), epoch: 0 },
-    rumors: new Map(rumors.map((r) => [r, 0])),
+    rumors: new Map(rumors.map((r) => [r, { ms: 0, post: true }])),
     listed: true,
   };
 }
@@ -104,7 +104,7 @@ describe("the seal chain a session walked", () => {
   it("follows pages and gathers the rumors they named", () => {
     recordSealPage(C, CH, walked(1, 2, ["r1"]));
     recordSealPage(C, CH, walked(2, null));
-    recordSealedRumors(C, CH, id(2), [{ rumorId: "r2", ms: 0 }]);
+    recordSealedRumors(C, CH, id(2), [{ rumorId: "r2", ms: 0, post: true }]);
     expect(sealChainOf(C, CH, seal(1)).state).toBe("complete");
     expect([...sealedRumorIds(C, CH, seal(1))].sort()).toEqual(["r1", "r2"]);
     // A seal whose chain starts lower names only what is below it.

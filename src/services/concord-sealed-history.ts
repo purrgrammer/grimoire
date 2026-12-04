@@ -15,7 +15,11 @@
  * from the first page, the first time the Channel is read.
  */
 
-import { openListedWrap, type OpenedChat } from "@/lib/concord/chat";
+import {
+  isTimelinePostKind,
+  openListedWrap,
+  type OpenedChat,
+} from "@/lib/concord/chat";
 import { KIND_WRAP } from "@/lib/concord/kinds";
 import { planeRequest } from "@/lib/concord/plane-request";
 import {
@@ -78,19 +82,19 @@ async function walkFrom(
   opts: SealWalkOptions,
 ): Promise<void> {
   const seal = { ...sealed.seal, count: 0 };
+  // Pages whose listed wraps this call already tried again: tried once a
+  // call, and never in the way of the pages past them.
+  const retried = new Set<string>();
   for (let fetched = 0; fetched < PAGES_PER_WALK; fetched++) {
     const chain = sealChainOf(community.idHex, channel.idHex, seal);
-    // A page whose listed wraps never arrived (a timeout, a failed store)
-    // is fetched again before the walk goes on past it.
-    if (chain.unlisted) {
-      const fresh = await fetchListed(
-        community,
-        channel,
-        chain.unlisted,
-        opts.pool,
-      );
-      if (fresh === undefined) return;
-      opts.onPage?.(fresh);
+    // A page whose listed wraps never arrived (no relay settled, a failed
+    // store) is fetched again; "it goes on from each page's range whether
+    // or not relays still serve its ids", so it never holds up the walk.
+    const unlisted = chain.pages.find((p) => !p.listed && !retried.has(p.id));
+    if (unlisted) {
+      retried.add(unlisted.id);
+      const fresh = await fetchListed(community, channel, unlisted, opts.pool);
+      if (fresh) opts.onPage?.(fresh);
       continue;
     }
     // Something older than the reader holds is already named: the next
@@ -136,9 +140,9 @@ async function walkFrom(
       return;
     }
     recordSealPage(community.idHex, channel.idHex, page);
+    retried.add(page.id);
     const fresh = await fetchListed(community, channel, page, opts.pool);
-    if (fresh === undefined) return;
-    opts.onPage?.(fresh);
+    if (fresh) opts.onPage?.(fresh);
   }
 }
 
@@ -195,7 +199,15 @@ async function fetchListed(
         limit: page.ids.length,
       };
       const result = await readPlane(url, filter, [page.plane], pool);
-      if (result.outcome === "eose") answered = true;
+      // Settled: EOSE, or a CLOSED (a relay capping ids per filter answers
+      // so for good). A timeout or a dead socket says nothing yet.
+      if (
+        result.outcome === "eose" ||
+        result.outcome === "closed" ||
+        result.outcome === "refused"
+      ) {
+        answered = true;
+      }
       for (const wrap of result.events) {
         if (byWrap.has(wrap.id) || !listedBy(page, wrap)) continue;
         const opened = openListedWrap(wrap, channel, page.plane);
@@ -213,7 +225,16 @@ async function fetchListed(
     );
     if (!stored.ok) return undefined;
   }
-  recordSealedRumors(community.idHex, channel.idHex, page.id, opened);
+  recordSealedRumors(
+    community.idHex,
+    channel.idHex,
+    page.id,
+    opened.map((ev) => ({
+      rumorId: ev.rumorId,
+      ms: ev.ms,
+      post: isTimelinePostKind(ev.kind),
+    })),
+  );
   return opened;
 }
 

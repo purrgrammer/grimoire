@@ -105,8 +105,11 @@ export interface WalkedPage extends SealPageBody {
   plane: string;
   /** The manager who vouched for it (the rumor's verified author). */
   signer: string;
-  /** Rumor id → its ms, for the listed wraps opened so far. */
-  rumors: Map<string, number>;
+  /**
+   * Rumor id → its ms and whether it is a timeline row (a message, not a
+   * reaction or a delete), for the listed wraps opened so far.
+   */
+  rumors: Map<string, { ms: number; post: boolean }>;
   /**
    * Whether its listed wraps were fetched: a relay answered, and what came
    * back was stored. A page that times out or fails to store is fetched again
@@ -279,12 +282,14 @@ export function recordSealedRumors(
   communityIdHex: string,
   channelIdHex: string,
   pageId: string,
-  rumors: ReadonlyArray<{ rumorId: string; ms: number }>,
+  rumors: ReadonlyArray<{ rumorId: string; ms: number; post: boolean }>,
 ): void {
   const walk = walkOf(communityIdHex, channelIdHex);
   const page = walk.pages.get(pageId);
   if (!page) return;
-  for (const r of rumors) page.rumors.set(r.rumorId, r.ms);
+  for (const r of rumors) {
+    page.rumors.set(r.rumorId, { ms: r.ms, post: r.post });
+  }
   page.listed = true;
   walk.version++;
 }
@@ -347,10 +352,14 @@ export function sealChainOf(
   return done("complete");
 }
 
-/** Whether the chain's pages name a rumor dated before `ms`. */
+/**
+ * Whether the chain's pages name a timeline row dated before `ms`. Reactions,
+ * deletes and edits don't count: a scroll they alone answer adds no row, and
+ * the viewer would take the history as ended.
+ */
 export function chainNamesBelow(chain: SealChain, ms: number): boolean {
   for (const page of chain.pages) {
-    for (const at of page.rumors.values()) if (at < ms) return true;
+    for (const r of page.rumors.values()) if (r.post && r.ms < ms) return true;
   }
   return false;
 }

@@ -584,3 +584,95 @@ describe("sealed history paging, review of the first cut", () => {
     }
   });
 });
+
+describe("sealed history paging, second review", () => {
+  it("goes on past a page that names only reactions below the reader's oldest row", async () => {
+    const c = v2Community();
+    const ch = random32();
+    const keys = plane(c, ch);
+    const run = runStart();
+    const until = run + 10 * MIN;
+    const a = await chat(keys, actor(), run - 90 * MIN, "a");
+    const recent = await chat(keys, actor(), run - 5 * MIN, "recent");
+    // A reaction, dated below `recent`: a seal lists what stands, reactions
+    // included, but it is no timeline row.
+    const read = keys.streams[0].group;
+    const reactor = actor();
+    const reaction = redated(
+      wrapSeal(
+        await sealRumor(
+          buildRumor({
+            kind: 7,
+            content: "+",
+            tags: [
+              ...channelBindingTags(keys.idHex, 0n),
+              ["e", "ee".repeat(32)],
+            ],
+            pubkey: reactor.pk,
+            ms: run - 30 * MIN,
+          }),
+          KIND_SEAL_ENCRYPTED,
+          read,
+          { signEvent: async (t) => finalizeEvent(t, reactor.sk) },
+        ),
+        read,
+      ),
+      run - 30 * MIN,
+      read.sk,
+    );
+    const p2 = await page(keys, c.owner, until, {
+      ids: [a.id],
+      range: [run - 90 * MIN, run - 90 * MIN],
+      next: null,
+    });
+    const p1 = await page(keys, c.owner, until, {
+      ids: [recent.id, reaction.id],
+      range: [run - 30 * MIN, run - 5 * MIN],
+      next: [p2.id, 0],
+    });
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [a, recent, reaction, p1, p2],
+    });
+    pool = new RelayPool();
+    const r = sealedLocked(c, ch, run, { page: p1.id, count: 3 }, [relay.url]);
+    await syncChannel(r.community, r.channel, { pool });
+    await syncChannel(r.community, r.channel, {
+      pool,
+      until: Math.floor((run - 5 * MIN) / 1000),
+    });
+    expect(await shown(c, r)).toEqual(["a", "recent"]);
+  });
+});
+
+describe("sealed history paging, a relay that refuses a page's ids", () => {
+  it("goes on past a page whose listed fetch every relay CLOSEs", async () => {
+    const c = v2Community();
+    const ch = random32();
+    const keys = plane(c, ch);
+    const run = runStart();
+    const until = run + 10 * MIN;
+    const a = await chat(keys, actor(), run - 90 * MIN, "a");
+    const p2 = await page(keys, c.owner, until, {
+      ids: [a.id],
+      range: [run - 90 * MIN, run - 90 * MIN],
+      next: null,
+    });
+    const p1 = await page(keys, c.owner, until, {
+      ids: ["cd".repeat(32), "ce".repeat(32)],
+      range: [run - 5 * MIN, run - 4 * MIN],
+      next: [p2.id, 0],
+    });
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [a, p1, p2],
+      maxIds: 1,
+    });
+    pool = new RelayPool();
+    const r = sealedLocked(c, ch, run, { page: p1.id, count: 3 }, [relay.url]);
+    for (let i = 0; i < 2; i++) {
+      await syncChannel(r.community, r.channel, { pool });
+    }
+    expect(await shown(c, r)).toEqual(["a"]);
+  });
+});
