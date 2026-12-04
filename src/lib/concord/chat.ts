@@ -415,6 +415,13 @@ export interface ChatModeration {
   /** The reader: "its own posts it keeps" (CORD-03 §1 "Take-backs"). */
   self?: string;
   /**
+   * The tombstone's ms when the Community is dissolved (CORD-02 §9): "nothing
+   * new is honored". A write dated after it is not shown, counted or applied,
+   * the reader's own included; the one carve-out is the spec's, a member's
+   * delete of their own past message.
+   */
+  dissolvedAtMs?: number;
+  /**
    * The Community and Channel a held post counts against, for the 16 MiB
    * Community budget (CORD-03 §1 "Held posts"). Set with `judgeWrite`.
    */
@@ -937,6 +944,15 @@ export function foldTimeline(
       continue;
     }
     if (moderation?.banned.has(ev.author)) continue;
+    // Past a dissolution's tombstone nothing new is honored (CORD-02 §9) but a
+    // self-delete, which the apply phase below tells from a moderator's.
+    if (
+      moderation?.dissolvedAtMs !== undefined &&
+      ev.ms > moderation.dissolvedAtMs &&
+      ev.kind !== KIND_DELETE
+    ) {
+      continue;
+    }
     // Expired rumors are refused at ingest (CORD-08 §3), but rows stored before
     // their deadline passed — and freshly-decrypted events folded in ahead of
     // the store round-trip — reach here, so the read side applies the rule too.
@@ -1174,6 +1190,13 @@ export function foldTimeline(
     // than whichever the Map happened to iterate first.
     let actor: { deleter: string; ms: number } | undefined;
     for (const [deleter, act] of deleters) {
+      // A moderator's delete after the tombstone is new authority (CORD-02 §9).
+      if (
+        moderation.dissolvedAtMs !== undefined &&
+        act.ms > moderation.dissolvedAtMs
+      ) {
+        continue;
+      }
       if (!moderation.canDelete(deleter, msg.author, act)) continue;
       if (!actor || act.ms < actor.ms) actor = { deleter, ms: act.ms };
     }

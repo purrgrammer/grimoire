@@ -37,6 +37,7 @@ import {
   type ConcordSearchFilters,
 } from "@/lib/concord/search";
 import type { Channel, Community } from "@/lib/concord/types";
+import { dissolvedAt } from "@/services/concord-dissolution";
 import { queryChannelRumors } from "@/services/concord-rumor-store";
 
 export interface ConcordSearchHit {
@@ -84,7 +85,11 @@ export async function searchConcordMessages(
     : channels;
   if (scope.length === 0) return [];
 
-  const moderation = chatModerationOf(folded, community.id);
+  // Nothing past a dissolution's tombstone is honored (CORD-02 §9), so it is
+  // never a hit either.
+  const dead = await dissolvedAt(community.idHex).catch(() => undefined);
+  const sealed = dead !== undefined ? { dissolvedAtMs: dead } : {};
+  const moderation = { ...chatModerationOf(folded, community.id), ...sealed };
   // No reader here: a held post is never a search hit, a manager's included.
   const writerContext = {
     ...writerContextOf(community),
@@ -111,14 +116,17 @@ export async function searchConcordMessages(
     const timeline = foldTimeline(
       filterEpochCutoff(opened, channel),
       folded.writers?.has(channel.idHex.toLowerCase())
-        ? chatModerationOf(
-            folded,
-            community.id,
-            channel.idHex,
-            undefined,
-            undefined,
-            writerContext,
-          )
+        ? {
+            ...chatModerationOf(
+              folded,
+              community.id,
+              channel.idHex,
+              undefined,
+              undefined,
+              writerContext,
+            ),
+            ...sealed,
+          }
         : moderation,
     );
     for (const message of timeline.messages) {

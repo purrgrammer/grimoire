@@ -14,6 +14,7 @@
  * decrypted in a previous session without re-paying the crypto.
  */
 
+import { dissolvedAt } from "@/services/concord-dissolution";
 import { channelsView } from "@/lib/concord/channels";
 import {
   currentControlPlane,
@@ -225,7 +226,11 @@ export async function syncCommunityState(
   community: Community,
 ): Promise<CommunityState> {
   const plane = currentControlPlane(community);
-  await sweepControl(community, plane.group);
+  // A dissolved Community is read-only and its sweeps halt (CORD-02 §9): the
+  // fold reads what the store holds.
+  if ((await dissolvedAt(community.idHex)) === undefined) {
+    await sweepControl(community, plane.group);
+  }
 
   const folded = await foldStoredControl(community, plane);
   if (!folded) {

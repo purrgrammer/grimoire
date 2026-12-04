@@ -115,7 +115,10 @@ import {
   type ResolvedChannel,
 } from "@/services/concord-channel-resolve";
 import { publishWrap } from "@/services/concord-publish";
-import { dissolvedAt } from "@/services/concord-dissolution";
+import {
+  DISSOLVED_POSTING_NOTICE,
+  dissolvedAt,
+} from "@/services/concord-dissolution";
 import {
   drainOutbox,
   enqueueOutbox,
@@ -328,10 +331,14 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         // channel in the store, in a filter and in a bug report, so it is worth
         // being able to copy.
         channelId: channel.idHex,
+        // CORD-02 §9: a dissolved Community takes nothing new. Otherwise,
         // CORD-03 §1: posts here go to a writer address grimoire can't write.
-        ...(writerRouting(folded, channel.idHex)
-          ? { composerNotice: RESTRICTED_POSTING_NOTICE }
-          : {}),
+        ...((await dissolvedAt(community.idHex).catch(() => undefined)) !==
+        undefined
+          ? { composerNotice: DISSOLVED_POSTING_NOTICE }
+          : writerRouting(folded, channel.idHex)
+            ? { composerNotice: RESTRICTED_POSTING_NOTICE }
+            : {}),
         // CORD-04 §10, as of this open: shown only inside this community's
         // own views (`NicknameProvider` in ChatViewer), never elsewhere.
         ...(nicknames.size > 0
@@ -1217,11 +1224,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     // block a legitimate send.
     if (kind !== KIND_DELETE) {
       const dead = await dissolvedAt(community.idHex).catch(() => undefined);
-      if (dead !== undefined) {
-        throw new Error(
-          "This community has been dissolved; it accepts nothing new.",
-        );
-      }
+      if (dead !== undefined) throw new Error(DISSOLVED_POSTING_NOTICE);
     }
     // Spend the budget BEFORE anything with a side effect, so a refusal leaves
     // nothing signed, published or stored to unwind.
@@ -1497,6 +1500,10 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     // nothing toward the Community's held budget, which the timeline window
     // judges (CORD-03 §1 "Held posts").
     if (options?.before !== undefined) delete moderation.heldScope;
+    // A dissolved Community's history still reads; nothing past the tombstone
+    // does (CORD-02 §9).
+    const dead = await dissolvedAt(community.idHex).catch(() => undefined);
+    if (dead !== undefined) moderation.dissolvedAtMs = dead;
     const timeline = foldTimeline(
       filterEpochCutoff(opened, channel),
       moderation,

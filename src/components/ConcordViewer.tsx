@@ -71,7 +71,7 @@ import {
 import { useConcordRekeyWatch } from "@/hooks/useConcordRekey";
 import { useConcordDissolved } from "@/hooks/useConcordDissolved";
 import { useConcordImage } from "@/hooks/useConcordImage";
-import type { ImagePointer } from "@/lib/concord/types";
+import type { Channel, ImagePointer } from "@/lib/concord/types";
 import { resolveOpenChannel } from "@/lib/concord/channels";
 import {
   buildBrowserGroupUpdate,
@@ -130,6 +130,7 @@ import type { ConcordIdentifier, ProtocolIdentifier } from "@/types/chat";
 
 /** A stable empty list, so a community-less render keeps constant hook inputs. */
 const EMPTY_RELAYS: string[] = [];
+const EMPTY_CHANNELS: Channel[] = [];
 
 interface ConcordViewerProps {
   /** community_id (lowercase hex), or a prefix of one. */
@@ -332,9 +333,18 @@ export function ConcordViewer({
   // Who is in a call, per channel and for the open one (CORD-07 §4). Watching
   // every channel rather than just the open one costs one REQ per relay in
   // total — and a call nobody can see is a call nobody joins.
+  // A dissolved Community holds no subscription open (CORD-02 §9), the
+  // ephemeral presence watch included.
+  const dissolved = dissolvedAtMs !== undefined;
   const voiceRelays = community?.relays ?? EMPTY_RELAYS;
-  const inCall = useCommunityVoiceCounts(voiceRelays, channels);
-  const openCall = useChannelVoice(voiceRelays, openChannel);
+  const inCall = useCommunityVoiceCounts(
+    voiceRelays,
+    dissolved ? EMPTY_CHANNELS : channels,
+  );
+  const openCall = useChannelVoice(
+    voiceRelays,
+    dissolved ? undefined : openChannel,
+  );
   const call = useAtomValue(callStateAtom);
   const addWindow = useAddWindow();
 

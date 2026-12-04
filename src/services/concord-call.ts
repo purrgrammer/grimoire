@@ -26,6 +26,7 @@
  *   ends it.
  */
 
+import { dissolvedAt } from "@/services/concord-dissolution";
 import { getDefaultStore } from "jotai";
 import {
   BaseKeyProvider,
@@ -201,6 +202,10 @@ export function callsSupported(): boolean {
  * Leaves any call already running first — one at a time, because the media
  * devices and the roster both assume it.
  */
+/** Why a call in a dissolved Community doesn't start. */
+export const DISSOLVED_CALL_ERROR =
+  "This community was dissolved by its owner; calls no longer start here.";
+
 export async function joinCall(opts: {
   community: Community;
   channel: Channel;
@@ -216,6 +221,11 @@ export async function joinCall(opts: {
       error:
         "This browser cannot encrypt call media, and Concord calls are never sent unencrypted.",
     });
+    return;
+  }
+  if ((await dissolvedAt(opts.community.idHex)) !== undefined) {
+    // Read-only: a dissolved Community announces nothing (CORD-02 §9).
+    patch({ status: "failed", error: DISSOLVED_CALL_ERROR });
     return;
   }
   if (!announcesPresenceAt(opts.channel)) {

@@ -26,6 +26,7 @@ import type { Community } from "@/lib/concord/types";
 import { controlScope, onWireScopes } from "@/lib/concord/wire-bus";
 import { buildWireSpec, type WireInputs } from "@/lib/concord/wire-spec";
 import { registerStreamKeys } from "@/lib/concord/stream-auth";
+import { dissolvedAt } from "@/services/concord-dissolution";
 import { readStoredState } from "@/services/concord-state";
 import { setWireSpec, stopWire } from "@/services/concord-wire";
 import { startOutboxDrain, stopOutboxDrain } from "@/services/concord-outbox";
@@ -56,16 +57,27 @@ export function releaseWire(): void {
   }
 }
 
-/** Assemble the spec from the store. No network. */
-async function buildInputs(communities: Community[]): Promise<WireInputs> {
+/**
+ * Assemble the spec from the store. No network.
+ *
+ * A dissolved Community subscribes to nothing (CORD-02 §9: "read-only,
+ * subscriptions halted"): its history reads from the store, and nothing new
+ * would be honored anyway. Exported for tests.
+ */
+export async function buildWireInputs(
+  communities: Community[],
+): Promise<WireInputs> {
   const inputs: WireInputs = { channels: [], control: [] };
 
   for (const community of communities) {
     if (community.relays.length === 0) continue;
+    // Its keys are still registered, below: a history page at a NIP-42
+    // relay authenticates as the stream it reads.
+    const dissolved = (await dissolvedAt(community.idHex)) !== undefined;
 
     const held = heldControlPlanes(community);
     const current = held.find((plane) => plane.epoch === community.rootEpoch);
-    if (current) {
+    if (current && !dissolved) {
       inputs.control.push({
         relays: community.relays,
         idHex: community.idHex,
@@ -73,8 +85,10 @@ async function buildInputs(communities: Community[]): Promise<WireInputs> {
         groups: held.map((plane) => plane.group),
         refounded: community.rootEpoch > 0n,
       });
-      // Scoped per community: a relay's NIP-42 challenge must only ever be
-      // answered with the stream keys that relay actually hosts.
+    }
+    // Scoped per community: a relay's NIP-42 challenge must only ever be
+    // answered with the stream keys that relay actually hosts.
+    if (current) {
       registerStreamKeys(
         held.map((plane) => plane.group),
         community.relays,
@@ -83,11 +97,13 @@ async function buildInputs(communities: Community[]): Promise<WireInputs> {
 
     const state = await readStoredState(community);
     for (const channel of state?.channels ?? []) {
-      inputs.channels.push({
-        relays: community.relays,
-        channel,
-        communityIdHex: community.idHex,
-      });
+      if (!dissolved) {
+        inputs.channels.push({
+          relays: community.relays,
+          channel,
+          communityIdHex: community.idHex,
+        });
+      }
       registerStreamKeys(
         channel.streams.map((stream) => stream.group),
         community.relays,
@@ -145,7 +161,7 @@ export function useConcordWire(communities: Community[]): void {
     let cancelled = false;
     void (async () => {
       try {
-        const inputs = await buildInputs(communities);
+        const inputs = await buildWireInputs(communities);
         // No teardown here on purpose: `setWireSpec` diffs per relay, so a spec
         // that did not change costs nothing and one that grew a channel restarts
         // only the relays that actually gained a filter.
