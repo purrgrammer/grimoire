@@ -203,6 +203,8 @@ export interface ConcordRumorRow {
   pubkey: string;
   content: string;
   tags: string[][];
+  /** A restricted Channel's writer address it arrived at (CORD-03 §1). */
+  writer?: string;
 }
 
 /** Control-snapshot rumor-id sets, per community epoch. Populated from phase 4. */
@@ -245,6 +247,8 @@ export interface ConcordPendingWrapRow {
   created_at: number;
   content: string;
   tags: string[][];
+  /** Kept when present: a writer address's wrap signature is its gate. */
+  sig?: string;
 }
 
 /**

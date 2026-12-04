@@ -305,6 +305,18 @@ describe("judgeWrite (CORD-03 §1 What stands)", () => {
     ).toBe("held");
   });
 
+  it("holds a post at an address the ledger no longer names for its epoch", () => {
+    // Review of #483: a fork switch can name epoch 1 at another address.
+    const write = {
+      ...post(WRITER, T0 + 30 * MIN, atWriter(WRITER)),
+      writerAddress: "ee".repeat(32),
+    };
+    expect(judgeWrite(write, judgment())).toBe("held");
+    expect(judgeWrite({ ...write, writerAddress: ADDRESS }, judgment())).toBe(
+      "stands",
+    );
+  });
+
   it("holds a post at a writer epoch the ledger doesn't name", () => {
     expect(
       judgeWrite(post(WRITER, T0 + 30 * MIN, atWriter(WRITER, 2)), judgment()),

@@ -122,7 +122,19 @@ function toRow(
     pubkey: opened.author,
     content: opened.content,
     tags: opened.tags,
+    ...(opened.writerAddress ? { writer: opened.writerAddress } : {}),
   };
+}
+
+/**
+ * Whether a stored chat row came to a restricted Channel's writer address
+ * (CORD-03 §1): the decode path refuses `wepoch` anywhere else. Whether it
+ * stands is the Writers ledger's call, which the raw scans below don't make,
+ * so they never count, notify or observe it: a held post is "never counted
+ * as unread, notified, previewed or taken as a sign of membership".
+ */
+function atWriterAddress(row: ConcordRumorRow): boolean {
+  return row.tags.some((t) => t[0] === "wepoch");
 }
 
 /** Reconstruct an {@link OpenedEvent} from a stored row. */
@@ -133,6 +145,7 @@ export function rowToOpened(row: ConcordRumorRow): OpenedEvent {
     kind: row.kind,
     content: row.content,
     tags: row.tags,
+    ...(row.writer ? { writerAddress: row.writer } : {}),
     createdAt: row.created_at,
     // Recomputed from the stored tags rather than persisted: `ms` is a pure
     // function of them, and a malformed tag would already have thrown at
@@ -469,6 +482,9 @@ export async function observedAuthors(
         true,
       )
       .each((row) => {
+        // A post at a writer address is no sign of presence (CORD-03 §1
+        // "Departures"): one who left still holds a key to post there.
+        if (atWriterAddress(row)) return;
         const ms = safeMs(row.created_at, row.tags);
         if (ms > (seen.get(row.pubkey) ?? 0)) seen.set(row.pubkey, ms);
       });
@@ -717,6 +733,7 @@ export async function channelUnreadSummary(
         // these rows, so they must not badge — but they must still be
         // stampable, or the badge they left behind could never clear.
         if (opts.bannedAuthors?.has(row.pubkey)) return;
+        if (atWriterAddress(row)) return;
         if (
           !mention &&
           opts.selfPubkey &&
@@ -795,6 +812,7 @@ export async function channelRumorsSince(
         if (opts.selfPubkey && row.pubkey === opts.selfPubkey) return;
         if (isExpired(row.tags, opts.nowSecs)) return;
         if (opts.bannedAuthors?.has(row.pubkey)) return;
+        if (atWriterAddress(row)) return;
         found.push(row);
       });
   } catch (error) {
@@ -990,8 +1008,10 @@ export function parkPendingWraps(wraps: NostrEvent[]): Promise<boolean> {
     created_at: wrap.created_at,
     content: wrap.content,
     tags: wrap.tags,
-    // `sig` deliberately dropped: signed by a throwaway ephemeral key that
-    // nothing checks (CORD-01), so there is nothing here to preserve.
+    // An ordinary stream wrap's `sig` proves nothing (CORD-01), but a
+    // restricted Channel's writer address is gated by it (CORD-03 §1), and a
+    // parked wrap can't tell which it will turn out to be. Kept when present.
+    ...(typeof wrap.sig === "string" && wrap.sig ? { sig: wrap.sig } : {}),
   }));
   return db.concordPendingWraps
     .bulkPut(rows)
@@ -1037,9 +1057,9 @@ export async function peekPendingWraps(
       .where("pubkey")
       .anyOf(streamPks)
       .toArray();
-    // `sig` is empty by construction — see `parkPendingWraps`. `openWrap` never
-    // reads it.
-    return rows.map((row) => ({ ...row, sig: "" }) as NostrEvent);
+    // `sig` is kept only when the wrap carried one — see `parkPendingWraps`.
+    // `openWrap` reads it only at a write-restricted address.
+    return rows.map((row) => ({ ...row, sig: row.sig ?? "" }) as NostrEvent);
   } catch {
     return [];
   }

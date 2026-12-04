@@ -129,8 +129,11 @@ function openOne(wrap: NostrRumor, channel: Channel): OpenedChat | null {
     ? undefined
     : channel.writers?.find((w) => w.pk === wrap.pubkey);
   if (writer) {
+    // Only a success is remembered. The wrap's signature is the write gate
+    // here and it isn't part of the wrap id, so a copy one relay mangled must
+    // not shut out the genuine one; nor must a read key not caught up yet.
     const opened = openWriterWrap(wrap, channel, writer.epoch);
-    decodeMemo.set(memoKey, opened);
+    if (opened) decodeMemo.set(memoKey, opened);
     return opened;
   }
   if (!stream) {
@@ -200,7 +203,12 @@ function openWriterWrap(
       if (read.retiredAt !== undefined && ev.createdAt > read.retiredAt) {
         return null;
       }
-      return { ...ev, channelIdHex: channel.idHex, epoch: read.epoch };
+      return {
+        ...ev,
+        channelIdHex: channel.idHex,
+        epoch: read.epoch,
+        writerAddress: wrap.pubkey,
+      };
     } catch {
       return null;
     }

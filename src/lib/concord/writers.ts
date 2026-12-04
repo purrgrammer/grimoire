@@ -255,6 +255,8 @@ export interface JudgedWrite {
   kind: number;
   ms: number;
   tags: string[][];
+  /** The writer address it was opened at, when known (see `OpenedEvent`). */
+  writerAddress?: string;
 }
 
 function effectiveEnd(window: WriterWindowView, j: WriterJudgment): number {
@@ -282,10 +284,17 @@ export function judgeWrite(
   const { author, kind, ms, tags } = write;
   const writerEpoch = writerEpochOf(tags);
   const windows = j.ledger.windows;
+  // "A post that came to a writer address the ledger it holds no longer
+  // names stands nowhere": the epoch must still name the address it came to.
   const addressed =
     writerEpoch === undefined
       ? undefined
-      : windows.find((w) => w.epoch === writerEpoch);
+      : windows.find(
+          (w) =>
+            w.epoch === writerEpoch &&
+            (write.writerAddress === undefined ||
+              w.writer === write.writerAddress.toLowerCase()),
+        );
 
   if (!kindMoves(kind)) {
     // Reactions and voice stay at the read address outside a Locked window;

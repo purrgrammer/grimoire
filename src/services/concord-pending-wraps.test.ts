@@ -46,16 +46,16 @@ beforeEach(async () => {
 });
 
 describe("parkPendingWraps", () => {
-  it("keeps the ciphertext but drops the signature", async () => {
+  it("keeps the ciphertext and the signature", async () => {
     await parkPendingWraps([wrap()]);
 
     const rows = await db.concordPendingWraps.toArray();
     expect(rows).toHaveLength(1);
     expect(rows[0].content).toBe("ciphertext");
-    // A wrap is signed by a throwaway ephemeral key that nothing ever checks —
-    // authorship is the seal sealed inside it (CORD-01) — so storing the
-    // signature would preserve a proof of nothing.
-    expect("sig" in rows[0]).toBe(false);
+    // An ordinary stream wrap's signature proves nothing (CORD-01), but a
+    // restricted Channel's writer address is gated by it (CORD-03 §1), and a
+    // parked wrap can't tell which it will be.
+    expect(rows[0].sig).toBe("ff".repeat(64));
   });
 
   it("is idempotent for the same wrap arriving twice", async () => {

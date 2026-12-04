@@ -290,6 +290,25 @@ describe("restricted Channel read (CORD-03 §1)", () => {
     expect(opened).toEqual([]);
   });
 
+  it("still opens the genuine wrap after a copy with a bad signature", async () => {
+    // Review of #483: the signature isn't part of the wrap id, so a failure
+    // remembered by id would shut the genuine copy out for the session.
+    const r = restricted();
+    const alice = actor();
+    const w = await wrap(r, alice, Date.now() - MIN, {
+      writer: true,
+      tags: [
+        ["wepoch", "1"],
+        ["wcert", cert(r, alice.pk)],
+      ],
+    });
+    const mangled: NostrEvent = { ...w, sig: "" };
+    expect(await openChatBatch([mangled], r.channel)).toEqual([]);
+    const opened = await openChatBatch([w], r.channel);
+    expect(opened).toHaveLength(1);
+    expect(opened[0].writerAddress).toBe(r.writer.pk);
+  });
+
   it("judges the same from a fold read back from storage", async () => {
     const r = restricted();
     // Dexie stores the fold by structured clone; the library state beside it

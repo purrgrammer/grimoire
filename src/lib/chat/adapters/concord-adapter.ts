@@ -48,6 +48,7 @@ import {
   type ReactionEntry,
 } from "@/lib/concord/chat";
 import { filterEpochCutoff } from "@/lib/concord/chat";
+import type { OpenedEvent } from "@/lib/concord/stream";
 import { KIND_COMMENT, KIND_ONCHAIN_ZAP, KIND_ZAP } from "@/lib/concord/kinds";
 import { ONCHAIN_ZAP_PREFIX, type OnchainZapClaim } from "@/lib/onchain-zap";
 import { zapRumorTags, type ZapEntry } from "@/lib/concord/zaps";
@@ -942,7 +943,43 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       identifier.channelId,
       pointer.id,
     );
-    return hit ? (toEvent(hit) as NostrEvent) : null;
+    if (!hit) return null;
+    // A restricted Channel's post previews only where it stands (CORD-03 §1:
+    // a held post is never "previewed").
+    if (
+      hit.tags.some((t) => t[0] === "wepoch") &&
+      !(await this.stands(identifier, hit))
+    ) {
+      return null;
+    }
+    return toEvent(hit) as NostrEvent;
+  }
+
+  /** Whether the Writers ledger stands behind a stored rumor (CORD-03 §1). */
+  private async stands(
+    identifier: ConcordIdentifier,
+    rumor: OpenedEvent,
+  ): Promise<boolean> {
+    try {
+      const { community, folded } = await this.resolve(identifier);
+      const judge = chatModerationOf(
+        folded,
+        community.id,
+        identifier.channelId,
+        undefined,
+        undefined,
+        writerContextOf(community),
+      ).judgeWrite;
+      if (!judge) return false;
+      const verdict = judge({
+        ...rumor,
+        channelIdHex: identifier.channelId,
+        epoch: 0n,
+      });
+      return verdict === "stands" || verdict === "roster";
+    } catch {
+      return false;
+    }
   }
 
   cleanup(conversationId: string): void {

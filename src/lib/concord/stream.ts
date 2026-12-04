@@ -227,6 +227,12 @@ export interface OpenedEvent {
   sealKind?: number;
   /** WIRE ONLY. The verified seal event itself — needed to re-wrap plaintext seals. */
   seal?: NostrEvent;
+  /**
+   * The restricted Channel writer address it was opened at (CORD-03 §1), on a
+   * rumor committing `wepoch`. Kept in the store: a post stands only at an
+   * address its ledger names, and the epoch alone doesn't say which.
+   */
+  writerAddress?: string;
 }
 
 /** An {@link OpenedEvent} straight off a wrap, whose envelope is always present. */
