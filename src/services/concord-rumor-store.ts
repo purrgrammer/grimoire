@@ -431,18 +431,22 @@ export async function channelAuthors(
 }
 
 /**
- * Every author this community has been SEEN publishing a message under, mapped
- * to the newest ms they were seen at.
+ * Every author this community has been SEEN publishing under, mapped to the
+ * newest ms they were seen at.
  *
  * The other half of the Complete Memberlist (CORD-02 §5): an author seen
  * publishing is observably present, whatever the Guestbook does or does not say
  * — which is what lets grimoire publish no Join at all and still appear on
  * every member's roster after one message.
  *
- * Messages and comments ONLY, matching armada's `MembersView`. Its own comment
- * says "anyone seen publishing anywhere", but the code it documents reads these
- * two kinds; a reaction or a delete is a weaker signal and admitting them here
- * would put a departed member back on the roster for reacting once.
+ * Every Chat Plane kind counts, not messages and comments alone. §5 is explicit
+ * — "every valid event a client decrypts names its real author" — and a
+ * reaction is sealed under the same channel key a message is, so it proves
+ * presence just as well. A departed member who reacts once IS back: observation
+ * only counts forward of their latest Leave, Kick or Ban (`completeMemberlist`),
+ * and a reaction newer than the departure is activity newer than it. Armada's
+ * `MembersView` reads the two row kinds only, which its own comment ("anyone
+ * seen publishing anywhere") disagrees with; the spec is followed here.
  */
 export async function observedAuthors(
   communityId: string,
@@ -450,12 +454,20 @@ export async function observedAuthors(
   const seen = new Map<string, number>();
   if (!communityId) return seen;
   try {
+    // Every Chat Plane rumor, whatever its kind: "every valid event a client
+    // decrypts names its real author, and an author seen publishing is
+    // observably present" (CORD-02 §5) — a reaction, a delete, an edit, a zap
+    // or a vote is as much a sighting as a message. A chat rumor is stored
+    // with its `channel` binding and a plane rumor never is, so the channel
+    // index IS the Chat Plane, walked once; nothing is read and discarded.
     await db.concordRumors
-      .where("[communityId+kind]")
-      .anyOf([
-        [communityId, KIND_MESSAGE],
-        [communityId, KIND_COMMENT],
-      ])
+      .where("[communityId+channel]")
+      .between(
+        [communityId, Dexie.minKey],
+        [communityId, Dexie.maxKey],
+        true,
+        true,
+      )
       .each((row) => {
         const ms = safeMs(row.created_at, row.tags);
         if (ms > (seen.get(row.pubkey) ?? 0)) seen.set(row.pubkey, ms);

@@ -308,7 +308,10 @@ describe("guestbook coalesce (CORD-02 §5)", () => {
     ).toBe("join");
   });
 
-  it("no snapshot authority means NO snapshot is honored — never an owner fallback", async () => {
+  it("an empty authority set honors NO snapshot — the coalesce never guesses one", async () => {
+    // Who may seed an epoch is `snapshotAuthorities`' decision, made from the
+    // held roots and the roster. Handed nothing, the fold seeds nothing — not
+    // even from the owner.
     const owner = signer();
     const ghost = signer();
     const rumors = snapshotRumors(
@@ -409,7 +412,7 @@ describe("guestbook coalesce (CORD-02 §5)", () => {
   });
 });
 
-describe("snapshot authorities", () => {
+describe("snapshot authorities (CORD-02 §5)", () => {
   const community = (over: Partial<Community>): Community =>
     ({
       id: cid,
@@ -424,9 +427,27 @@ describe("snapshot authorities", () => {
       name: "test",
       ...over,
     }) as Community;
+  const nobodyRotates = { nowMs: 10_000, mayRotateBase: () => false };
+  /** A snapshot chunk as the store hands it back: no envelope left. */
+  const snapshotEntry = (author: string, ms: number): OpenedEvent => ({
+    rumorId: bytesToHex(random32()),
+    author,
+    kind: KIND_SNAPSHOT,
+    content: "[]",
+    tags: [["snap", "aa".repeat(32), "1", "1"]],
+    ms,
+    createdAt: Math.floor(ms / 1000),
+  });
 
   it("is empty at genesis — epoch 0 has no snapshot to authorize", () => {
-    expect(snapshotAuthorities(community({})).size).toBe(0);
+    const owner = "0".repeat(64);
+    // Even with an owner-signed snapshot in the sweep: genesis is never seeded.
+    const out = snapshotAuthorities(
+      community({}),
+      [snapshotEntry(owner, 5000)],
+      { nowMs: 10_000, mayRotateBase: (pk) => pk === owner },
+    );
+    expect(out.size).toBe(0);
   });
 
   it("collects every held epoch's recorded refounder, plus the current one", () => {
@@ -443,17 +464,127 @@ describe("snapshot authorities", () => {
           { epoch: 0n, key: root, refounder: "c".repeat(64) },
         ],
       }),
+      [],
+      nobodyRotates,
     );
     expect([...out].sort()).toEqual([past, now].sort());
   });
 
-  it("contributes nothing for an epoch whose refounder was never recorded", () => {
-    // Accepting NO snapshot is the safe miss; falling back to the owner would
-    // let an npub who never minted the epoch seed arbitrary members into it.
+  it("an adopted epoch keeps the Rotator it verified, however early a rival snapshot lands", () => {
+    // "A reader that adopted the rotation keeps the Rotator it verified." The
+    // owner's earlier snapshot would win the joiner's rule — but this reader
+    // is not a joiner for this epoch, and the recorded refounder is exact.
+    const owner = "0".repeat(64);
+    const refounder = "b".repeat(64);
     const out = snapshotAuthorities(
-      community({ rootEpoch: 1n, heldRoots: [{ epoch: 1n, key: root }] }),
+      community({
+        rootEpoch: 1n,
+        refounder,
+        heldRoots: [{ epoch: 1n, key: root, refounder }],
+      }),
+      [snapshotEntry(owner, 1000), snapshotEntry(refounder, 5000)],
+      { nowMs: 10_000, mayRotateBase: (pk) => pk === owner },
     );
-    expect(out.size).toBe(0);
+    expect([...out]).toEqual([refounder]);
+  });
+
+  describe("an epoch held as a joiner — no refounder recorded", () => {
+    const joiner = community({
+      rootEpoch: 1n,
+      heldRoots: [{ epoch: 1n, key: root }],
+    });
+    const owner = "0".repeat(64);
+    const banHolder = "b".repeat(64);
+    const member = "c".repeat(64);
+    const rotators = new Set([owner, banHolder]);
+    const fold = {
+      nowMs: 10_000,
+      mayRotateBase: (pk: string) => rotators.has(pk),
+    };
+
+    it("honors the EARLIEST snapshot from an npub the fold lets rotate the base", () => {
+      // The Refounder writes its snapshot as it mints the epoch, so the earliest
+      // eligible one is the minter's: a later snapshot from the owner does not
+      // displace it, and a mere member's — earlier still — is no candidate.
+      const out = snapshotAuthorities(
+        joiner,
+        [
+          snapshotEntry(member, 1000),
+          snapshotEntry(owner, 6000),
+          snapshotEntry(banHolder, 5000),
+        ],
+        fold,
+      );
+      expect([...out]).toEqual([banHolder]);
+    });
+
+    it("breaks a same-instant tie on the LOWER npub", () => {
+      const low = "1".repeat(64);
+      const high = "e".repeat(64);
+      const both = {
+        nowMs: 10_000,
+        mayRotateBase: (pk: string) => pk === low || pk === high,
+      };
+      // Arrival order must not matter.
+      for (const opened of [
+        [snapshotEntry(high, 5000), snapshotEntry(low, 5000)],
+        [snapshotEntry(low, 5000), snapshotEntry(high, 5000)],
+      ]) {
+        expect([...snapshotAuthorities(joiner, opened, both)]).toEqual([low]);
+      }
+    });
+
+    it("honors none when no eligible snapshot exists — never a bare owner fallback", () => {
+      // Accepting NO snapshot is the safe miss: §5 heals it by observation and
+      // by the member's own unsuppressable Join. The owner is a candidate only
+      // through a snapshot they actually published.
+      expect(snapshotAuthorities(joiner, [], fold).size).toBe(0);
+      expect(
+        snapshotAuthorities(joiner, [snapshotEntry(member, 1000)], fold).size,
+      ).toBe(0);
+    });
+
+    it("ignores a snapshot dated more than an hour ahead, as the coalesce would", () => {
+      // The same clock gate, else a forged future date would be the "earliest"
+      // never — but could still squat the authority slot ahead of the real one.
+      const out = snapshotAuthorities(
+        joiner,
+        [snapshotEntry(owner, 10_000 + 2 * 60 * 60 * 1000)],
+        fold,
+      );
+      expect(out.size).toBe(0);
+    });
+
+    it("a joiner's snapshot authority only SEEDS: a newer self-signed entry still wins", async () => {
+      // End to end through the coalesce, so the pick is wired the same way a
+      // recorded refounder is.
+      const rotator = signer();
+      const alice = signer();
+      const bob = signer();
+      const rumors = snapshotRumors(
+        rotator.pubkey,
+        [alice.pubkey, bob.pubkey],
+        bytesToHex(random32()),
+        5000,
+      );
+      const wraps: NostrEvent[] = [];
+      for (const r of rumors) wraps.push(await seal(r, rotator));
+      wraps.push(await seal(leaveRumor(bob.pubkey, 6000), bob));
+      const opened = open(wraps);
+
+      const authorities = snapshotAuthorities(joiner, opened, {
+        nowMs: 10_000,
+        mayRotateBase: (pk) => pk === rotator.pubkey,
+      });
+      const coalesced = coalesceGuestbook(opened, {
+        nowMs: 10_000,
+        canKick: denyAllKicks,
+        snapshotAuthorities: authorities,
+      });
+      expect(coalesced.get(alice.pubkey)?.state).toBe("join");
+      expect(coalesced.get(alice.pubkey)?.fromSnapshot).toBe(true);
+      expect(coalesced.get(bob.pubkey)?.state).toBe("leave");
+    });
   });
 });
 

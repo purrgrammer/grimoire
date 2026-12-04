@@ -26,7 +26,13 @@ import {
 } from "@/lib/concord/guestbook";
 import { sweepGuestbook } from "@/lib/concord/plane-sync";
 import { isEntitled } from "@/lib/concord/channel-access";
-import { badgeOf, canActOnMember, Permissions } from "@/lib/concord/roles";
+import {
+  badgeOf,
+  canActOnMember,
+  hasPermission,
+  Permissions,
+} from "@/lib/concord/roles";
+import type { OpenedEvent } from "@/lib/concord/stream";
 import type { Community } from "@/lib/concord/types";
 import { dissolvedAt } from "@/services/concord-dissolution";
 import { observedAuthors, queryPlane } from "@/services/concord-rumor-store";
@@ -49,27 +55,50 @@ function coalesceOptions(
   community: Community,
   folded: FoldedControl,
   dissolvedAtMs: number | undefined,
+  /** The swept guestbook — what a joiner's snapshot authority is read from. */
+  opened: readonly OpenedEvent[],
 ): CoalesceOptions {
+  const nowMs = Date.now();
+  // Who may rotate the base (CORD-06): the owner, or an unbanned holder of
+  // BAN. The rekey watch applies the same test to a Refounding; the snapshot is
+  // that Refounding's last step, so a joiner judges it by the same npubs.
+  const mayRotateBase = (pubkey: string) =>
+    !folded.banned.has(pubkey) &&
+    (pubkey === folded.ownerHex ||
+      hasPermission(folded.roster, pubkey, Permissions.BAN));
   return {
-    nowMs: Date.now(),
+    nowMs,
     canKick: (actor, target, citation, atMs) =>
       // Death wins every race (CORD-02 §9) — but as an ORDERING rule, since the
       // coalesce replays history: only a kick published AFTER the tombstone is
       // refused. A blanket refusal would un-kick everyone the community ever
       // kicked, the moment it died.
       !(dissolvedAtMs !== undefined && atMs > dissolvedAtMs) &&
-      // KICK bit + strict outrank against the folded roster…
-      canActOnMember(
+      // KICK bit + strict outrank against the folded roster — or BAN: lifting a
+      // Ban takes BAN and writes the departure as a Kick, so "a Kick from a BAN
+      // holder is honored as one from a KICK holder is" (CORD-04 §6; CORD-02
+      // §5). Each holds the bit and strictly outranks the target on its own…
+      (canActOnMember(
         folded.roster,
         actor,
         folded.ownerHex,
         target,
         Permissions.KICK,
-      ) &&
+      ) ||
+        canActOnMember(
+          folded.roster,
+          actor,
+          folded.ownerHex,
+          target,
+          Permissions.BAN,
+        )) &&
       // …and the CORD-04 §5 sync floor, so a kick from an admin whose demotion
       // we have not read yet parks instead of landing.
       citationSatisfied(folded, community.id, actor, citation),
-    snapshotAuthorities: snapshotAuthorities(community),
+    snapshotAuthorities: snapshotAuthorities(community, opened, {
+      nowMs,
+      mayRotateBase,
+    }),
     banned: folded.banned,
   };
 }
@@ -87,7 +116,7 @@ export async function readStoredRoster(
 
   const coalesced = coalesceGuestbook(
     opened,
-    coalesceOptions(community, folded, dissolvedAtMs),
+    coalesceOptions(community, folded, dissolvedAtMs, opened),
   );
 
   return {
@@ -131,7 +160,7 @@ export async function readGuestbookFeed(
 
   const feed = guestbookFeed(
     opened,
-    coalesceOptions(community, folded, dissolvedAtMs),
+    coalesceOptions(community, folded, dissolvedAtMs, opened),
   );
 
   const bans: GuestbookFeedEntry[] = [];
