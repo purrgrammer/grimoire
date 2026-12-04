@@ -13,6 +13,8 @@ import { describe, expect, it } from "vitest";
 import {
   banVerdictPostdatesMembership,
   decideCallSync,
+  announcesPresenceAt,
+  liveCallChannel,
 } from "@/lib/concord/call-sync";
 import { voiceKeysOf } from "@/lib/concord/channels";
 import { bytesToHex, channelGroupKey, random32 } from "@/lib/concord/derive";
@@ -200,5 +202,40 @@ describe("decideCallSync (§7)", () => {
         selfBanned: false,
       }),
     ).toEqual({ action: "leave", reason: "channel-gone" });
+  });
+});
+
+describe("the live view of a call's channel (CORD-03 §1 Locked)", () => {
+  const view = (over: Partial<Channel> = {}): Channel =>
+    ({
+      idHex: "aa".repeat(32),
+      current: { epoch: 0n, group: { pk: "bb".repeat(32) } },
+      ...over,
+    }) as Channel;
+
+  it("hands back the viewer's view at the same room, and nothing at another", () => {
+    const joined = view();
+    const locked = view({ readQuiet: { live: true, spans: [] } });
+    expect(liveCallChannel(joined, [locked])).toBe(locked);
+    expect(
+      liveCallChannel(joined, [
+        view({
+          current: {
+            epoch: 1n,
+            group: { pk: "cc".repeat(32) },
+          } as Channel["current"],
+        }),
+      ]),
+    ).toBeUndefined();
+  });
+
+  it("announces no presence while the live window is Locked", () => {
+    expect(announcesPresenceAt(view())).toBe(true);
+    expect(
+      announcesPresenceAt(view({ readQuiet: { live: false, spans: [] } })),
+    ).toBe(true);
+    expect(
+      announcesPresenceAt(view({ readQuiet: { live: true, spans: [] } })),
+    ).toBe(false);
   });
 });

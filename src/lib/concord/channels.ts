@@ -296,7 +296,9 @@ function writersStampOf(
  * (CORD-03 §1): presence at the read address counts as the ledger judges a
  * write there, so in a Locked window only the owner, a manager, or a member
  * with CONNECT inside the move's ten-minute grace shows, and nobody inside a
- * quiet span. Built on first use: most Channels never open a call.
+ * quiet span. Presence at a Locked window's writer address stands on its
+ * certificate (a whole `wcert`, or an `rcert` carrying CONNECT). Built on
+ * first use: most Channels never open a call.
  */
 function presenceJudgeOf(
   community: Community,
@@ -305,7 +307,7 @@ function presenceJudgeOf(
 ): Channel["presenceStands"] {
   if (!folded?.writers?.has(channelIdHex)) return undefined;
   let judge: ((ev: OpenedChat) => WriterVerdict) | undefined | null = null;
-  return (author, ms) => {
+  return (author, ms, at) => {
     if (judge === null) {
       judge = chatModerationOf(
         folded,
@@ -318,12 +320,14 @@ function presenceJudgeOf(
     }
     if (!judge) return true;
     const verdict = judge({
-      rumorId: `presence:${author}:${ms}`,
+      // Keyed by where it came too: the judge memoizes by rumor id.
+      rumorId: `presence:${at?.writerAddress ?? "read"}:${author}:${ms}`,
       author,
       kind: KIND_VOICE_PRESENCE,
       createdAt: Math.floor(ms / 1000),
       ms,
-      tags: [],
+      tags: at?.tags ?? [],
+      ...(at ? { writerAddress: at.writerAddress } : {}),
       content: "",
       channelIdHex,
       epoch: 0n,

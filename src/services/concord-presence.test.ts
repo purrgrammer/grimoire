@@ -74,6 +74,8 @@ async function presenceWrap(opts: {
   channelIdHex?: string;
   stream?: GroupKey;
   ms?: number;
+  /** Wrap at this writer address (signed by it, under the read key). */
+  writer?: { pk: string; sk: Uint8Array; epoch: number };
 }): Promise<NostrEvent> {
   const sk = opts.sk ?? memberSk;
   const stream = opts.stream ?? chatKey;
@@ -81,6 +83,7 @@ async function presenceWrap(opts: {
     ["channel", opts.channelIdHex ?? CHANNEL],
     ["epoch", "0"],
   ];
+  if (opts.writer) tags.push(["wepoch", String(opts.writer.epoch)]);
   if (opts.status === "joined") {
     tags.push(["identity", opts.identity ?? "PA-1"]);
     if (opts.broker) tags.push(["broker", opts.broker]);
@@ -95,7 +98,17 @@ async function presenceWrap(opts: {
   const seal = await sealRumor(rumor, KIND_SEAL_ENCRYPTED, stream, {
     signEvent: async (template) => finalizeEvent(template, sk),
   });
-  return wrapSeal(seal, stream, { ephemeral: true });
+  return wrapSeal(
+    seal,
+    opts.writer
+      ? ({
+          pk: opts.writer.pk,
+          sk: opts.writer.sk,
+          convKey: stream.convKey,
+        } as GroupKey)
+      : stream,
+    { ephemeral: true },
+  );
 }
 
 /**
@@ -394,5 +407,94 @@ describe("publishPresence", () => {
       hand: true,
     });
     stop();
+  });
+});
+
+describe("presence in a Locked window (CORD-03 §1)", () => {
+  const writerSk = generateSecretKey();
+  const writer = { pk: getPublicKey(writerSk), sk: writerSk, epoch: 1 };
+  const lockedView = (stands: Channel["presenceStands"]): Channel => ({
+    ...channel,
+    writers: [{ epoch: 1, pk: writer.pk, live: true }],
+    readQuiet: { live: true, spans: [] },
+    presenceStands: stands,
+  });
+
+  it("announces nothing at the read address while the live window is Locked", async () => {
+    await publishPresence({
+      relays: [relay.url],
+      channel: lockedView(() => true),
+      pubkey: MEMBER,
+      signer,
+      status: "joined",
+      identity: "PA-1",
+    });
+    await publishPresence({
+      relays: [relay.url],
+      channel: lockedView(() => true),
+      pubkey: MEMBER,
+      signer,
+      status: "left",
+    });
+    expect(relay.accepted()).toEqual([]);
+  });
+
+  it("listens at the writer address and counts what its judge stands", async () => {
+    let fold: VoicePresenceFold = { present: [], claims: new Map() };
+    const seen: Array<string | undefined> = [];
+    const stop = watchChannelVoice(
+      [relay.url],
+      lockedView((_author, _ms, at) => {
+        seen.push(at?.writerAddress);
+        return at?.writerAddress === writer.pk;
+      }),
+      {
+        onFold: (next) => {
+          fold = next;
+        },
+      },
+    );
+    await live();
+    expect(_liveAddressesForTests(relay.url)).toContain(writer.pk);
+    relay.push(await presenceWrap({ status: "joined", writer }));
+    await until(() => fold.present.length === 1);
+    expect(fold.present[0].author).toBe(MEMBER);
+    expect(seen).toContain(writer.pk);
+    stop();
+  });
+
+  it("drops writer-address presence its judge refuses, or with the wrong wepoch", async () => {
+    let fold: VoicePresenceFold = { present: [], claims: new Map() };
+    const stop = watchChannelVoice(
+      [relay.url],
+      lockedView((_a, _m, at) => at === undefined),
+      {
+        onFold: (next) => {
+          fold = next;
+        },
+      },
+    );
+    await live();
+    relay.push(await presenceWrap({ status: "joined", writer }));
+    relay.push(
+      await presenceWrap({ status: "joined", writer: { ...writer, epoch: 2 } }),
+    );
+    await new Promise((r) => setTimeout(r, 300));
+    expect(fold.present).toEqual([]);
+    stop();
+  });
+
+  it("re-subscribes when a newer view locks the channel", async () => {
+    const stopOpen = watchChannelVoice([relay.url], channel, {});
+    await live();
+    expect(_liveAddressesForTests(relay.url)).not.toContain(writer.pk);
+    const stopLocked = watchChannelVoice(
+      [relay.url],
+      lockedView(() => true),
+      {},
+    );
+    await until(() => _liveAddressesForTests(relay.url).includes(writer.pk));
+    stopLocked();
+    stopOpen();
   });
 });

@@ -283,7 +283,12 @@ export interface Channel {
    * CONNECT"). Absent where the Channel keeps no Writers ledger: every one
    * does.
    */
-  presenceStands?: (author: string, ms: number) => boolean;
+  presenceStands?: (
+    author: string,
+    ms: number,
+    /** Where it came, when a writer address: its rumor's tags and that address. */
+    at?: { tags: string[][]; writerAddress: string },
+  ) => boolean;
   /**
    * What of the Writers ledger the read address's judgment depends on, as a
    * string: it changes when the ledger moves, so a watch keyed on it picks up

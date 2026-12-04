@@ -50,7 +50,11 @@ import {
   readPublishing,
   setActiveRoom,
 } from "@/services/call-room";
-import { decideCallSync } from "@/lib/concord/call-sync";
+import {
+  announcesPresenceAt,
+  decideCallSync,
+  liveCallChannel,
+} from "@/lib/concord/call-sync";
 import { random32, voiceSenderKey } from "@/lib/concord/derive";
 import type { StreamSigner } from "@/lib/concord/stream";
 import type { Channel, Community } from "@/lib/concord/types";
@@ -105,6 +109,10 @@ function floatReaction(reaction: VoiceReactionEntry): void {
  * exactly what the migration below heals.
  */
 const EMPTY_ROOM_LISTEN_MS = 1_500;
+
+/** Why a call in a Locked channel is refused, or ended when it locks. */
+const LOCKED_CALL_ERROR =
+  "This channel is locked. Calls in locked channels aren't supported yet.";
 
 /** Bound on the goodbye. §4: a missed `left` heals by staleness anyway. */
 const LEAVE_ANNOUNCE_MS = 4_000;
@@ -209,6 +217,13 @@ export async function joinCall(opts: {
       error:
         "This browser cannot encrypt call media, and Concord calls are never sent unencrypted.",
     });
+    return;
+  }
+  if (!announcesPresenceAt(opts.channel)) {
+    // Presence is how a call is found and how keys are handed out (CORD-07
+    // §3–§5); in a Locked window it moves to the writer address, which
+    // grimoire doesn't write yet (CORD-03 §1, the #482 guard).
+    patch({ status: "failed", error: LOCKED_CALL_ERROR });
     return;
   }
   await hangUpAny();
@@ -719,7 +734,16 @@ export async function syncCall(input: {
     },
     ...input,
   });
-  if (decision.action === "stay") return;
+  if (decision.action === "stay") {
+    // Keep the call on the live view of its channel: the heartbeat, the
+    // presence judge and a broker migration all read `call.channel`, and the
+    // view captured at join goes stale when the Writers ledger moves.
+    const live = liveCallChannel(call.channel, input.channels);
+    if (!live) return;
+    call.channel = live;
+    if (!announcesPresenceAt(live)) await leaveCall(LOCKED_CALL_ERROR);
+    return;
+  }
 
   if (decision.action === "leave") {
     const why =
