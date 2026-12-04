@@ -1944,27 +1944,92 @@ describe("keyless conversions (CORD-03 §2 Convert → Private)", () => {
     expect(bytesToHex(after.privateChannels[0].key)).toBe(bytesToHex(convKey));
   });
 
-  it("refuses a conversion that commits to anything but a root it holds", async () => {
+  it("adopts at a later sealed head on authority alone, holding no key to check continuity against", async () => {
+    // Offline through the conversion at 1; the head is now sealed at 2, and
+    // the rotation there extends key 1, not the root (CORD-06 §2: "A member
+    // holding no key for the scope yet … adopts on authority and the blob's
+    // binding alone").
+    const later = 2n;
+    const laterKey = random32();
     relay = await startMockRelay({
       kind: "paged",
-      events: [await conversion({ prevKey: random32() })],
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, convId, later),
+          scopeIdHex: convIdHex,
+          newEpoch: later,
+          prevEpoch: later - 1n,
+          prevKey: convKey,
+          blobs: [
+            blobForMe(wrappedPlain(convId, later, laterKey), convIdHex, later),
+          ],
+        }),
+      ],
     });
     pool = new RelayPool();
+    const fold = sealedFold();
+    (
+      fold.channels.get(convIdHex)!.metadata as { sealedEpoch?: string }
+    ).sealedEpoch = later.toString();
     const result = await watchChannelRekeys(
       publicHolder(),
+      fold,
+      viewer,
+      JOINED_MS,
+      { pool },
+    );
+    expect(result.adopted).toBe(true);
+    const { community: after } = applyAdoption(
+      publicHolder(),
+      await readAdoption(me, idHex),
+    );
+    expect(after.privateChannels[0].epoch).toBe(later);
+    expect(bytesToHex(after.privateChannels[0].key)).toBe(bytesToHex(laterKey));
+  });
+
+  it("extends an earlier private era's key across a re-privatisation committing to the root", async () => {
+    // Held private at 1, made public, now private again at 2: the rotation
+    // commits to (1, root), the exception CORD-06 §2 names for "a holder of an
+    // earlier private era's key as well".
+    const oldKey = random32();
+    const nextKey = random32();
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, convId, 2n),
+          scopeIdHex: convIdHex,
+          newEpoch: 2n,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [blobForMe(wrappedPlain(convId, 2n, nextKey), convIdHex, 2n)],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    const holder = community({
+      privateChannels: [{ id: convId, key: oldKey, epoch: 1n, name: "#p" }],
+    });
+    const result = await watchChannelRekeys(
+      holder,
       sealedFold(),
       viewer,
       JOINED_MS,
       { pool },
     );
-    expect(result.adopted).toBe(false);
+    expect(result.adopted).toBe(true);
+    const { community: after } = applyAdoption(
+      holder,
+      await readAdoption(me, idHex),
+    );
+    expect(bytesToHex(after.privateChannels[0].key)).toBe(bytesToHex(nextKey));
   });
 
-  it("takes the exception from a MANAGE_CHANNELS holder, never on BAN alone", async () => {
+  it("adopts on channel-rotation authority only, never from a member without it", async () => {
     const otherSk = generateSecretKey();
     const other = getPublicKey(otherSk);
     const cases: Array<[bigint, boolean]> = [
-      [Permissions.BAN, false],
+      [Permissions.KICK, false],
       [Permissions.MANAGE_CHANNELS, true],
     ];
     for (const [bit, adopts] of cases) {

@@ -602,6 +602,34 @@ export function keylessConversions(
   return out;
 }
 
+/**
+ * CORD-06 §2's one continuity exception: "a Channel rotation from the owner
+ * or a `MANAGE_CHANNELS` holder, committing to `(prevepoch, root)` where
+ * `root` is the `community_root` it is addressed under, is a Public Channel
+ * made private (CORD-03 §2), and extends the chain for a holder of an earlier
+ * private era's key as well." The root is any one this reader holds: the
+ * stored rotation keeps no address, and only an authority it already trusts
+ * can write a blob at our locator.
+ */
+function extendsByConversion(
+  set: { prevEpoch: bigint; prevCommit: string; rotator: string },
+  chainEpoch: bigint,
+  roots: ReadonlyArray<{ key: Uint8Array }>,
+  folded: FoldedControl,
+): boolean {
+  if (set.prevEpoch !== chainEpoch) return false;
+  if (
+    set.rotator !== folded.ownerHex &&
+    !hasPermission(folded.roster, set.rotator, Permissions.MANAGE_CHANNELS)
+  ) {
+    return false;
+  }
+  return roots.some(
+    (root) =>
+      bytesToHex(epochKeyCommitment(chainEpoch, root.key)) === set.prevCommit,
+  );
+}
+
 export async function watchChannelRekeys(
   community: Community,
   folded: FoldedControl,
@@ -744,7 +772,12 @@ export async function watchChannelRekeys(
         addressedHere = true;
         // Only a rotation off the key we actually hold can hand us the next
         // one; a fork, or a gap we could not fetch, is not ours to adopt.
-        if (!checkContinuity(set, chainEpoch, chainKey).ok) continue;
+        if (
+          !checkContinuity(set, chainEpoch, chainKey).ok &&
+          !extendsByConversion(set, chainEpoch, roots, folded)
+        ) {
+          continue;
+        }
         try {
           const plainB64 = await nip44.decrypt(set.rotator, blob.wrapped);
           // Scope binds INSIDE the ciphertext: a blob minted for another
@@ -853,20 +886,15 @@ export async function watchChannelRekeys(
     }
   }
 
-  // Keyless conversions (CORD-03 §2): a rotation at `n` committing to
-  // `(n − 1, root)`, `root` a community_root this reader holds, "extends the
-  // Channel's chain for a reader holding … none". Taken only from the owner
-  // or a MANAGE_CHANNELS holder — a bit that can already make the Channel
-  // public — never on BAN alone.
+  // Keyless conversions (CORD-03 §2): "A member holding no key for the
+  // scope yet has nothing to check continuity against, and adopts on
+  // authority and the blob's binding alone" (CORD-06 §2). The rotation must
+  // still sit at the sealed head's epoch, one above its `prevepoch`, from a
+  // channel-rotation authority (owner, MANAGE_CHANNELS, BAN), cited.
   for (const target of keyless) {
     if (channels.some((c) => c.idHex === target.idHex)) continue;
     const cut = cuts.find((c) => c.idHex === target.idHex);
     if (cut && BigInt(cut.epoch) >= target.epoch) continue;
-    const rootCommits = new Set(
-      roots.map((root) =>
-        bytesToHex(epochKeyCommitment(target.epoch - 1n, root.key)),
-      ),
-    );
     let keyHere: Uint8Array | undefined;
     for (const set of sets) {
       if (
@@ -874,10 +902,10 @@ export async function watchChannelRekeys(
         set.newEpoch !== target.epoch ||
         !set.complete ||
         set.prevEpoch !== target.epoch - 1n ||
-        !rootCommits.has(set.prevCommit) ||
         folded.banned.has(set.rotator) ||
         !(
           set.rotator === folded.ownerHex ||
+          hasPermission(folded.roster, set.rotator, Permissions.BAN) ||
           hasPermission(folded.roster, set.rotator, Permissions.MANAGE_CHANNELS)
         ) ||
         !citationSatisfied(folded, community.id, set.rotator, set.authority)
