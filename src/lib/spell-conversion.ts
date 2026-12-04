@@ -414,8 +414,10 @@ export function reconstructCommand(
     parts.push(`-a ${quoteArg(filter.authors.join(","))}`);
   }
 
-  // Limit
-  if (filter.limit !== undefined) {
+  // Limit. A COUNT has no -l: NIP-45 returns the total, never a subset, so
+  // a `limit` tag on a COUNT spell never applied. The count parser rejects
+  // unknown flags, so emitting it would make the spell uncastable.
+  if (filter.limit !== undefined && cmdType === "REQ") {
     parts.push(`-l ${filter.limit}`);
   }
 
@@ -480,8 +482,8 @@ export function reconstructCommand(
     parts.push(...relays);
   }
 
-  // Close on EOSE
-  if (closeOnEose) {
+  // Close on EOSE. A COUNT is one-shot already and has no such flag.
+  if (closeOnEose && cmdType === "REQ") {
     parts.push("--close-on-eose");
   }
 

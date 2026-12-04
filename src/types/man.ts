@@ -330,7 +330,7 @@ export const manPages: Record<string, ManPageEntry> = {
           "Filter by author pubkey. Supports comma-separated values.",
       },
       {
-        flag: "-e <note|nevent|naddr|hex>",
+        flag: "-e <note|nevent|naddr|hex|kind:pubkey:d-tag>",
         description:
           "Filter by event ID or coordinate. Supports comma-separated values.",
       },
