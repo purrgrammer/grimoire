@@ -38,8 +38,8 @@ to `bb70958`.
 | Status | Rules |
 | --- | --- |
 | implemented | 353 |
-| partial | 75 |
-| missing | 69 |
+| partial | 76 |
+| missing | 68 |
 | divergent | 21 |
 | n/a | 60 |
 
@@ -49,7 +49,7 @@ Per section:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
 | 02 Communities | 121 | 89 | 13 | 6 | 3 | 10 | Community List fragment split on overflow |
-| 03 Channels | 66 | 17 | 13 | 26 | 6 | 4 | restricted and Locked Channels (writer ledger, certificates, sealed history); conversion key fetch; Categories; access plane |
+| 03 Channels | 66 | 17 | 14 | 25 | 6 | 4 | restricted and Locked Channels (writer ledger, certificates, sealed history); conversion key fetch; Categories; access plane |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 42 | 13 | 9 | 1 | 13 | role mentions, call moderation, live-epoch Nicknames; pins vs deletes |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
@@ -534,7 +534,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §1 Ledger | Windows: writer/`open` hold from `at` to next; `stop` moves nothing, voids one member's cert from `at` (`from` optional) | rule | missing | — | — |
 | §1 Judging | Entry within 10 min of edition `created_at`; `by` = signer; judge whole chain; longest-history root, lower rumor id tiebreak; refuse >1h future; keep held head | rule | missing | `control.ts:845-895` | Channel fold has no ledger branch. |
 | §1 Minting / Moving / Restricting / Stops / Fresh epochs / Serving / Backstops / Residuals | Minter dating rules, MANAGE_CHANNELS, read-memberlist-then-publish, `["mint", part, parts]`, stop lines, fresh-epoch triggers, serve-only-from-minter/manager, rank-staggered backstops, rate limits | MUST/SHOULD | n/a | — | Writer-only; the reader-side consequences (what stands, take-backs, departures) are the rows below — all missing. |
-| §1 What moves | Reactions, deletions, voice presence/directives stay at the read address; everything else (typing incl.) moves to the writer address | rule | missing | `send.ts:189-191`, `channels.ts:249,278` | Everything is sent and read at the read address regardless of ledger state. |
+| §1 What moves | Reactions, deletions, voice presence/directives stay at the read address; everything else (typing incl.) moves to the writer address | rule | partial | `roles-v2.ts` (`writesMoveAway`); `concord-adapter.ts` (`prepareSend`); `concord-outbox.ts`; `writer-routing.test.ts` | v2: while the ledger's newest moving entry is a writer entry, grimoire refuses every write that moves (all of them while Locked) before signing, and shows "Posting in restricted channels isn't supported yet" in place of the composer. It still neither reads nor writes writer addresses. Voice presence isn't gated. |
 | §1 Locked | Locked when `@everyone` also lacks ADD_REACTIONS and CONNECT; `"locked": true` on writer entry; `rcert` scoped certificates cover reaction/presence/deletion, never a post | rule | missing | — | No `rcert`, no `locked`, no ADD_REACTIONS/CONNECT bits. |
 | §1 Sealed history | Kind 3321 seal pages (`{ids, range, next}` ≤300 ids), ledger `seal {page, read, until, run, count}`; below `until` a reader pages by id | rule | missing | `kinds.ts` (no 3321), `concord-channel-sync.ts:67-105` | History is always paged by date. |
 | §1 Quiet spans | Don't subscribe to read address while live window is Locked; anything dated inside a quiet span "dropped unopened, unkept and unflagged" except owner/MANAGE_CHANNELS | rule | missing | `concord-channel-sync.ts:67-74` | Always subscribes to every read stream. |

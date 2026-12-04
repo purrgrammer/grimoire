@@ -7,7 +7,7 @@
  * community keep accepting messages.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 import { nip19 } from "nostr-tools";
 
@@ -73,9 +73,14 @@ const { default: db } = await import("@/services/db");
 const { _resetDissolutionForTests } =
   await import("@/services/concord-dissolution");
 const { resetSendLimits } = await import("@/lib/concord/send-rate-limit");
-const { foldControlState, openControlEditions, prepareControlFold } =
-  await import("@/lib/concord/control");
-const { actor, coordinate, EVERYONE_DEFAULTS, v2Community } =
+const {
+  _resetControlMemosForTests,
+  foldControlState,
+  openControlEditions,
+  prepareControlFold,
+} = await import("@/lib/concord/control");
+const { _resetRolesV2ForTests } = await import("@/lib/concord/roles-v2");
+const { actor, coordinate, EVERYONE_DEFAULTS, v2Community, writersLedger } =
   await import("@/test/concord-roles-v2");
 const { sha256 } = await import("@noble/hashes/sha2.js");
 const { writeOpened } = await import("@/services/concord-rumor-store");
@@ -1171,6 +1176,96 @@ describe("channel permissions on sending (CORD-04 §8)", () => {
     const a = adapterWith(await v2Folded());
     await expect(a.sendMessage(conversation, "hello")).rejects.toThrow(
       /can't post in this channel/i,
+    );
+    expect(published).not.toHaveBeenCalled();
+  });
+});
+
+describe("restricted channels on sending (CORD-03 §1)", () => {
+  // Each case folds the same Community id; a tracking fold keeps the head it
+  // settled on (CORD-04 §1), so start every case without one.
+  const reset = () => {
+    _resetRolesV2ForTests();
+    _resetControlMemosForTests();
+  };
+  beforeEach(reset);
+  afterEach(reset);
+
+  /** A Roles v2 fold whose Writers ledger routes this channel's posts. */
+  async function restricted(locked = false): Promise<FoldedControl> {
+    const c = v2Community({ cid: communityId });
+    const events = openControlEditions([
+      c.edition({
+        vsk: "13",
+        eid: c.everyone,
+        content: { permissions: EVERYONE_DEFAULTS.toString() },
+        by: c.owner,
+      }).event,
+      c.edition({
+        vsk: "2",
+        eid: channelId,
+        content: { name: "general", private: false },
+        by: c.owner,
+      }).event,
+      ...writersLedger(c, channelId, { locked }),
+    ]);
+    await prepareControlFold(events, c.cid);
+    return foldControlState(
+      events,
+      c.cid,
+      c.owner.pk,
+      undefined,
+      undefined,
+      true,
+      { root, rootEpoch: 0n },
+    );
+  }
+
+  function adapterWith(f: FoldedControl) {
+    const a = new ConcordAdapter();
+    (a as unknown as { resolve: () => Promise<unknown> }).resolve =
+      async () => ({ community: community(), channel: channel(), folded: f });
+    return a;
+  }
+
+  /** Someone else's stored message to react to. */
+  async function target(): Promise<string> {
+    const createdAt = Math.floor(Date.now() / 1000) - 60;
+    const rumorId = "ab".repeat(32);
+    await writeChatRumors(idHex, [
+      {
+        rumorId,
+        author: "ff".repeat(32),
+        kind: KIND_MESSAGE,
+        content: "hi",
+        tags: [],
+        ms: createdAt * 1000,
+        createdAt,
+        channel: channelIdHex,
+      },
+    ]);
+    return rumorId;
+  }
+
+  it("refuses a post to the read address, before anything is signed", async () => {
+    const a = adapterWith(await restricted());
+    await expect(a.sendMessage(conversation, "hello")).rejects.toThrow(
+      /restricted channels isn't supported/i,
+    );
+    expect(published).not.toHaveBeenCalled();
+  });
+
+  it("still sends a reaction, which stays at the read address", async () => {
+    const a = adapterWith(await restricted());
+    await a.sendReaction(conversation, await target(), "+");
+    expect(published).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a reaction too while the window is Locked", async () => {
+    const a = adapterWith(await restricted(true));
+    const id = await target();
+    await expect(a.sendReaction(conversation, id, "+")).rejects.toThrow(
+      /restricted channels isn't supported/i,
     );
     expect(published).not.toHaveBeenCalled();
   });

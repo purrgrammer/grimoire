@@ -7,7 +7,7 @@
  * message's budget against a closed door.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 
 import { bytesToHex, channelGroupKey, random32 } from "@/lib/concord/derive";
@@ -89,14 +89,26 @@ function folded(): FoldedControl {
   };
 }
 
+/** A case's own fold, when the default one won't do. */
+const override = vi.hoisted(() => ({ folded: undefined as unknown }));
+
 vi.mock("@/services/concord-channel-resolve", () => ({
   resolveChannel: async () => ({
     community: community(),
     channel: channel(),
-    folded: folded(),
+    folded: (override.folded as FoldedControl | undefined) ?? folded(),
   }),
 }));
 
+const {
+  _resetControlMemosForTests,
+  foldControlState,
+  openControlEditions,
+  prepareControlFold,
+} = await import("@/lib/concord/control");
+const { _resetRolesV2ForTests } = await import("@/lib/concord/roles-v2");
+const { EVERYONE_DEFAULTS, v2Community, writersLedger } =
+  await import("@/test/concord-roles-v2");
 const { drainOutbox, dueOutbox, enqueueOutbox, outboxForChannel, retryOutbox } =
   await import("./concord-outbox");
 const { ConcordAdapter } = await import("@/lib/chat/adapters/concord-adapter");
@@ -314,6 +326,52 @@ describe("draining the outbox", () => {
     await retryOutbox(row.id);
     await drainOutbox(NOW);
     expect(published).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a restricted channel (CORD-03 §1)", () => {
+  afterEach(() => {
+    override.folded = undefined;
+    _resetRolesV2ForTests();
+    _resetControlMemosForTests();
+  });
+
+  it("keeps a queued post instead of sending it to the read address", async () => {
+    const c = v2Community({ cid: communityId });
+    const events = openControlEditions([
+      c.edition({
+        vsk: "13",
+        eid: c.everyone,
+        content: { permissions: EVERYONE_DEFAULTS.toString() },
+        by: c.owner,
+      }).event,
+      c.edition({
+        vsk: "2",
+        eid: channelId,
+        content: { name: "general", private: false },
+        by: c.owner,
+      }).event,
+      ...writersLedger(c, channelId),
+    ]);
+    await prepareControlFold(events, c.cid);
+    override.folded = foldControlState(
+      events,
+      c.cid,
+      c.owner.pk,
+      undefined,
+      undefined,
+      true,
+      { root, rootEpoch: 0n },
+    );
+    const row = await queue();
+    await drainOutbox(NOW);
+
+    expect(published).not.toHaveBeenCalled();
+    const after = await db.concordOutbox.get(row.id);
+    expect(after?.status).toBe("failed");
+    expect(after?.lastError).toMatch(/restricted channels/i);
+    // Retried later, never dropped for good: the channel may reopen.
+    expect(after?.nextAttemptAt).not.toBe(OUTBOX_NEVER);
   });
 });
 

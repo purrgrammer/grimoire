@@ -1136,6 +1136,7 @@ export function ChatViewer({
    * and only by listing `supported_kinds` that omit kind 9.
    */
   const acceptsMessages = conversation?.metadata?.acceptsMessages;
+  const composerNotice = conversation?.metadata?.composerNotice;
 
   // NIP-29 access flags. Each restricts NON-members, so nothing changes for a
   // member — and `viewerIsMember` is undefined off NIP-29, which is not "no".
@@ -2667,6 +2668,10 @@ export function ChatViewer({
             <div className="border-t px-2 py-1 text-center text-sm text-muted-foreground">
               This space carries live audio and video, not messages.
             </div>
+          ) : composerNotice ? (
+            <div className="truncate border-t px-2 py-1 text-center text-sm text-muted-foreground">
+              {composerNotice}
+            </div>
           ) : cannotWrite ? (
             // A `restricted` group takes messages from members only: the relay
             // would refuse every send, so say why and offer the way in instead.
@@ -2759,7 +2764,10 @@ export function ChatViewer({
               />
             ))}
             composer={
-              canSign && acceptsMessages !== false && !cannotWrite ? (
+              canSign &&
+              acceptsMessages !== false &&
+              !composerNotice &&
+              !cannotWrite ? (
                 <ChatComposer
                   adapter={adapter}
                   conversation={conversation}

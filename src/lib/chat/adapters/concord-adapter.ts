@@ -88,6 +88,9 @@ import { Permissions } from "@/lib/concord/roles";
 import {
   channelPermissionsOf,
   nicknamesOf,
+  RESTRICTED_POSTING_NOTICE,
+  writerRouting,
+  writesMoveAway,
   timeoutRunsAt,
   timeoutsOf,
   type MemberTimeout,
@@ -314,6 +317,10 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         // channel in the store, in a filter and in a bug report, so it is worth
         // being able to copy.
         channelId: channel.idHex,
+        // CORD-03 §1: posts here go to a writer address grimoire can't write.
+        ...(writerRouting(folded, channel.idHex)
+          ? { composerNotice: RESTRICTED_POSTING_NOTICE }
+          : {}),
         // CORD-04 §10, as of this open: shown only inside this community's
         // own views (`NicknameProvider` in ChatViewer), never elsewhere.
         ...(nicknames.size > 0
@@ -1066,6 +1073,12 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       throw new Error("You have been banned from this community.");
     }
     const kind = opts.replyTo ? KIND_COMMENT : (opts.kind ?? KIND_MESSAGE);
+    // CORD-03 §1: a restricted Channel takes posts at its writer address,
+    // which grimoire can't write yet. The read address would show them to
+    // nobody, so refuse before anything is signed.
+    if (writesMoveAway(folded, channel.idHex, kind)) {
+      throw new Error(RESTRICTED_POSTING_NOTICE);
+    }
     // CORD-04 §8: an honest client doesn't offer what its user lacks in this
     // Channel. Readers collapse such a post and ignore such a reaction, so
     // sending one would only publish something nobody shows. An unresolved

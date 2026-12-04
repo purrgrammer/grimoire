@@ -195,3 +195,48 @@ export const EVERYONE_DEFAULTS =
   (1n << 20n) |
   (1n << 21n) |
   (1n << 29n);
+
+/**
+ * CORD-03 §1: a Writers ledger (vsk 18) for `channel`, minted by the owner,
+ * dated now (the fold refuses an entry an hour ahead). `locked` marks the
+ * writer window Locked; `reopened` appends an `open` entry after it.
+ */
+export function writersLedger(
+  c: V2Community,
+  channel: Uint8Array,
+  opts: { locked?: boolean; reopened?: boolean } = {},
+): OpenedEvent[] {
+  const createdAt = Math.floor(Date.now() / 1000) - 120;
+  const writer = {
+    at: createdAt * 1000,
+    epoch: 1,
+    writer: actor().pk,
+    root: 0,
+    by: c.owner.pk,
+    certifier: actor().pk,
+    ...(opts.locked ? { locked: true } : {}),
+  };
+  const first = c.edition({
+    vsk: "18",
+    eid: coordinate(c.cid, "concord/writers", channel),
+    content: { channel: bytesToHex(channel), ledger: [writer] },
+    by: c.owner,
+    createdAt,
+  });
+  if (!opts.reopened) return [first.event];
+  return [
+    first.event,
+    c.edition({
+      vsk: "18",
+      eid: coordinate(c.cid, "concord/writers", channel),
+      version: 2n,
+      prev: first.hash,
+      content: {
+        channel: bytesToHex(channel),
+        ledger: [writer, { at: (createdAt + 60) * 1000, open: true }],
+      },
+      by: c.owner,
+      createdAt: createdAt + 60,
+    }).event,
+  ];
+}
