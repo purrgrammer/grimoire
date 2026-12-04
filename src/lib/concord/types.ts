@@ -261,6 +261,20 @@ export interface Channel {
    */
   writers?: Array<{ epoch: number; pk: string; live: boolean }>;
   /**
+   * A Locked Channel's read address (CORD-03 §1 "Quiet spans"): the spans
+   * (unix ms, `to` exclusive) it holds nothing a reader needs, so it is never
+   * paged by date inside one, and `live` while the live window is Locked, so
+   * it isn't subscribed. Absent when no span applies.
+   */
+  readQuiet?: { live: boolean; spans: Array<{ from: number; to?: number }> };
+  /**
+   * Whether voice presence by `author` at `ms` at the read address counts
+   * (CORD-03 §1: "nobody shows in [a Locked window's] calls without
+   * CONNECT"). Absent where the Channel keeps no Writers ledger: every one
+   * does.
+   */
+  presenceStands?: (author: string, ms: number) => boolean;
+  /**
    * Call coordinates for the CURRENT epoch (CORD-07 §1), derived LAZILY: only a
    * join needs them, while a fold rebuilds every channel of every community. The
    * sidebar's presence counts read the channel's *stream* address, not the room,

@@ -16,6 +16,7 @@ import { openChatBatch, type OpenedChat } from "@/lib/concord/chat";
 import { KIND_WRAP } from "@/lib/concord/kinds";
 import { planeRequest } from "@/lib/concord/plane-request";
 import { streamAuthsSettled } from "@/lib/concord/stream-auth";
+import { readUntilBelowQuiet } from "@/lib/concord/writers";
 import type { Channel, Community } from "@/lib/concord/types";
 import { writeChatRumors } from "@/services/concord-rumor-store";
 import type { RelayPool } from "applesauce-relay";
@@ -67,21 +68,31 @@ export async function syncChannel(
   // Every address the channel's history was written at: one per held read
   // epoch, plus each writer address its Writers ledger names (CORD-03 §1,
   // §3). A reader holds no key to a writer address, so it never AUTHs as one.
+  // A Locked Channel's read address is never paged by date inside a quiet
+  // span (CORD-03 §1): its reads resume below the span instead.
+  const readUntil = channel.readQuiet
+    ? readUntilBelowQuiet(opts.until, channel.readQuiet.spans)
+    : opts.until;
   const addresses = [
     ...channel.streams.map((stream) => ({
       pk: stream.group.pk,
       auth: true,
+      until: readUntil,
     })),
-    ...(channel.writers ?? []).map((w) => ({ pk: w.pk, auth: false })),
+    ...(channel.writers ?? []).map((w) => ({
+      pk: w.pk,
+      auth: false,
+      until: opts.until,
+    })),
   ];
 
   const reads = community.relays.flatMap((url) =>
-    addresses.map(async ({ pk, auth }) => {
+    addresses.map(async ({ pk, auth, until }) => {
       const filter = {
         kinds: [KIND_WRAP],
         authors: [pk],
         limit,
-        ...(opts.until !== undefined ? { until: opts.until } : {}),
+        ...(until !== undefined ? { until } : {}),
       };
       let result = await planeRequest(url, filter, { pool: opts.pool });
       // Same discipline as the control sweep: a plane REQ racing the NIP-42

@@ -251,6 +251,8 @@ export function writersChain(
   channel: Uint8Array,
   entries: Array<Record<string, unknown> & { at: number }>,
   by: Actor = c.owner,
+  /** Top-level fields beside `channel` and `ledger` (a `seal`), per edition. */
+  top: (index: number) => Record<string, unknown> = () => ({}),
 ): OpenedEvent[] {
   const eid = coordinate(c.cid, "concord/writers", channel);
   const out: OpenedEvent[] = [];
@@ -264,6 +266,7 @@ export function writersChain(
       content: {
         channel: bytesToHex(channel),
         ledger: entries.slice(0, i + 1),
+        ...top(i),
       },
       by,
       createdAt: Math.floor(entries[i].at / 1000),

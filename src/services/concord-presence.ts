@@ -198,6 +198,15 @@ function ingest(
   const entry = parsePresence(opened);
   if (!entry) return;
   if (entry.ms > Date.now() + MAX_SKEW_MS) return;
+  // A Locked window's presence is judged like any other write before it is
+  // counted (CORD-03 §1): at the read address only the owner, a manager, or
+  // a CONNECT holder inside the move's grace shows.
+  if (
+    channel.presenceStands &&
+    !channel.presenceStands(entry.author, entry.ms)
+  ) {
+    return;
+  }
 
   const prev = state.latest.get(entry.author);
   if (!prev || newerPresence(entry, prev)) {

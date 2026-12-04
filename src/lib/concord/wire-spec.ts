@@ -133,7 +133,9 @@ export function buildWireSpec(inputs: WireInputs): WireSpec {
       if (!relay) continue;
       let set = chatPksByRelay.get(relay);
       if (!set) chatPksByRelay.set(relay, (set = new Set()));
-      set.add(channel.current.group.pk);
+      // A reader "neither subscribes to the read address while the live
+      // window is Locked" (CORD-03 §1 "Quiet spans").
+      if (!channel.readQuiet?.live) set.add(channel.current.group.pk);
       for (const writer of channel.writers ?? []) {
         if (writer.live) set.add(writer.pk);
       }

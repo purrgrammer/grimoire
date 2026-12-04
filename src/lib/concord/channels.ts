@@ -19,7 +19,14 @@ import {
   voiceMediaKey,
   type GroupKey,
 } from "@/lib/concord/derive";
+import {
+  chatModerationOf,
+  writerContextOf,
+  type OpenedChat,
+} from "@/lib/concord/chat";
 import type { FoldedControl } from "@/lib/concord/control";
+import { KIND_VOICE_PRESENCE } from "@/lib/concord/kinds";
+import { quietSpans, type WriterVerdict } from "@/lib/concord/writers";
 import { activeGitRepositories } from "@/lib/concord/git";
 import {
   NAME_MAX_BYTES,
@@ -227,6 +234,60 @@ function writerAddressesOf(
   }));
 }
 
+/** A Locked Channel's read-address quiet spans (CORD-03 §1), if any. */
+function readQuietOf(
+  folded: FoldedControl | undefined,
+  channelIdHex: string,
+): Channel["readQuiet"] {
+  const view = folded?.writers?.get(channelIdHex);
+  if (!view) return undefined;
+  const live = view.active?.locked === true;
+  const spans = quietSpans(view);
+  if (!live && spans.length === 0) return undefined;
+  return { live, spans };
+}
+
+/**
+ * The voice presence judge for a Channel that keeps a Writers ledger
+ * (CORD-03 §1): presence at the read address counts as the ledger judges a
+ * write there, so in a Locked window only the owner, a manager, or a member
+ * with CONNECT inside the move's ten-minute grace shows, and nobody inside a
+ * quiet span. Built on first use: most Channels never open a call.
+ */
+function presenceJudgeOf(
+  community: Community,
+  folded: FoldedControl | undefined,
+  channelIdHex: string,
+): Channel["presenceStands"] {
+  if (!folded?.writers?.has(channelIdHex)) return undefined;
+  let judge: ((ev: OpenedChat) => WriterVerdict) | undefined | null = null;
+  return (author, ms) => {
+    if (judge === null) {
+      judge = chatModerationOf(
+        folded,
+        community.id,
+        channelIdHex,
+        undefined,
+        undefined,
+        writerContextOf(community),
+      ).judgeWrite;
+    }
+    if (!judge) return true;
+    const verdict = judge({
+      rumorId: `presence:${author}:${ms}`,
+      author,
+      kind: KIND_VOICE_PRESENCE,
+      createdAt: Math.floor(ms / 1000),
+      ms,
+      tags: [],
+      content: "",
+      channelIdHex,
+      epoch: 0n,
+    });
+    return verdict === "stands" || verdict === "roster";
+  };
+}
+
 /**
  * Assemble the channels the member can actually read, from the Control fold plus
  * the keys they hold:
@@ -283,6 +344,12 @@ export function channelsView(
       : [];
 
     const writers = writerAddressesOf(folded, def.channelIdHex);
+    const readQuiet = readQuietOf(folded, def.channelIdHex);
+    const presenceStands = presenceJudgeOf(community, folded, def.channelIdHex);
+    const lockedFields = {
+      ...(readQuiet ? { readQuiet } : {}),
+      ...(presenceStands ? { presenceStands } : {}),
+    };
 
     if (!def.isPrivate) {
       out.push({
@@ -297,6 +364,7 @@ export function channelsView(
         streams: [...rootStreams, ...channelStreams],
         current: rootStreams[0],
         ...(writers ? { writers } : {}),
+        ...lockedFields,
         voice: voiceKeysOf(
           community.heldRoots[0].key,
           id,
@@ -328,6 +396,7 @@ export function channelsView(
       streams: channelStreams,
       current: channelStreams[0],
       ...(writers ? { writers } : {}),
+      ...lockedFields,
       voice: voiceKeysOf(held.key, id, held.epoch),
     });
   }

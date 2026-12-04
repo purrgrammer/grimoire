@@ -554,3 +554,201 @@ describe("held posts, departures and take-backs (CORD-03 §1)", () => {
     ).toBeNull();
   });
 });
+
+// ── Locked Channels (B3) ─────────────────────────────────────────────────────
+
+/** A public Channel Locked 30 minutes ago at writer epoch 1. */
+function locked(
+  relays: string[] = [],
+  top: (i: number) => Record<string, unknown> = () => ({}),
+  extra: Array<Record<string, unknown> & { at: number }> = [],
+) {
+  const c = v2Community();
+  const ch = random32();
+  const writer = writerGroupKey(random32(), ch, 1);
+  const certifier = actor();
+  const at = (Math.floor(Date.now() / 1000) - 30 * 60) * 1000;
+  const events = [
+    ...base(c, ch),
+    ...writersChain(
+      c,
+      ch,
+      [
+        {
+          at,
+          epoch: 1,
+          writer: writer.pk,
+          root: 0,
+          by: c.owner.pk,
+          certifier: certifier.pk,
+          locked: true,
+        },
+        ...extra,
+      ],
+      c.owner,
+      top,
+    ),
+  ];
+  const community = communityOf(c, relays);
+  const folded = foldControlState(
+    openControlEditions(events),
+    c.cid,
+    c.owner.pk,
+    undefined,
+    undefined,
+    true,
+    community,
+  );
+  const channel = channelsView(community, folded).find(
+    (x) => x.idHex === bytesToHex(ch),
+  )!;
+  return { c, community, channel, ch, writer, certifier, at, folded };
+}
+
+describe("Locked Channel read (CORD-03 §1)", () => {
+  it("folds the live window Locked and its read address quiet from ten minutes in", () => {
+    const r = locked();
+    expect(writerRouting(r.folded, r.channel.idHex)).toEqual({ locked: true });
+    expect(r.channel.readQuiet).toEqual({
+      live: true,
+      spans: [{ from: r.at + 10 * MIN }],
+    });
+  });
+
+  it("subscribes the writer address, never the Locked read address", () => {
+    const r = locked(["wss://relay.example"]);
+    const spec = buildWireSpec({
+      channels: [
+        {
+          relays: r.community.relays,
+          channel: r.channel,
+          communityIdHex: r.c.cidHex,
+        },
+      ],
+      control: [],
+    });
+    const subs = JSON.stringify(spec.subs);
+    expect(subs).toContain(r.writer.pk);
+    expect(subs).not.toContain(r.channel.current.group.pk);
+    // What it pages by date still opens there.
+    expect(spec.channelByPk.get(r.channel.current.group.pk)).toBe(r.channel);
+  });
+
+  it("drops a read-address post inside the quiet span for every reader, but the owner's", async () => {
+    const r = locked();
+    const member = actor();
+    const quiet = Date.now() - 5 * MIN;
+    const opened = await openChatBatch(
+      [
+        await wrap(r, member, quiet, { content: "backdated into the lock" }),
+        await wrap(r, r.c.owner, quiet + 1, { content: "owner's notice" }),
+      ],
+      r.channel,
+    );
+    expect(opened).toHaveLength(2);
+    const t = foldTimeline(
+      opened.map((ev) => ({ ...ev, channelIdHex: r.channel.idHex, epoch: 0n })),
+      {
+        ...chatModerationOf(
+          r.folded,
+          r.c.cid,
+          r.channel.idHex,
+          undefined,
+          undefined,
+          { ...writerContextOf(r.community), self: r.c.owner.pk },
+        ),
+      },
+    );
+    // Not even flagged for the owner, who manages it: "unflagged".
+    expect(t.messages.map((m) => m.content)).toEqual(["owner's notice"]);
+    expect(t.collapsed.size).toBe(0);
+  });
+
+  it("counts voice presence at the Locked read address only as the ledger judges it", () => {
+    const r = locked();
+    const stands = r.channel.presenceStands!;
+    expect(stands).toBeDefined();
+    // Inside the move's ten minutes: the owner stands; a member only with
+    // CONNECT (the test Roster's @everyone holds it).
+    expect(stands(r.c.owner.pk, r.at + 5 * MIN)).toBe(true);
+    // Past them, the read address is quiet: no presence counts, the owner's
+    // included ("except a post").
+    expect(stands(actor().pk, Date.now())).toBe(false);
+    expect(stands(r.c.owner.pk, Date.now())).toBe(false);
+  });
+
+  it("projects a well-formed seal from the head, and none that breaks its bounds", () => {
+    const sealAt = (Math.floor(Date.now() / 1000) - 5 * 60) * 1000;
+    const run = (Math.floor(Date.now() / 1000) - 30 * 60) * 1000;
+    const withSeal = (until: number) =>
+      locked(
+        [],
+        (i) =>
+          i === 1
+            ? { seal: { page: null, read: 0, until, run, count: 0 } }
+            : {},
+        [{ at: sealAt, sealed: 0 }],
+      );
+    const r = withSeal(run + 10 * MIN);
+    expect(r.folded.writers?.get(r.channel.idHex)?.seal).toEqual({
+      page: null,
+      read: 0,
+      until: run + 10 * MIN,
+      run,
+      count: 0,
+    });
+    const bad = withSeal(run + 10 * MIN + 1);
+    expect(bad.folded.writers?.get(bad.channel.idHex)?.seal).toBeUndefined();
+    // The malformed seal breaks nothing else.
+    expect(bad.channel.readQuiet?.live).toBe(true);
+  });
+});
+
+/** A wrap re-dated to `ms`, as a client publishing then would date it. */
+function redated(ev: NostrEvent, ms: number, sk: Uint8Array): NostrEvent {
+  return finalizeEvent(
+    {
+      kind: ev.kind,
+      content: ev.content,
+      tags: ev.tags,
+      created_at: Math.floor(ms / 1000),
+    },
+    sk,
+  );
+}
+
+describe("Locked Channel sync over a relay (CORD-03 §1)", () => {
+  let relay: MockRelay | undefined;
+  let pool: RelayPool | undefined;
+
+  afterAll(async () => {
+    pool?.close?.();
+    await relay?.close();
+  });
+
+  it("pages the read address by date only below its quiet span", async () => {
+    const r = locked();
+    const member = actor();
+    const sk = r.channel.streams[0].group.sk!;
+    const before = redated(
+      await wrap(r, member, r.at - 5 * MIN, { content: "before the lock" }),
+      r.at - 5 * MIN,
+      sk,
+    );
+    const inside = redated(
+      await wrap(r, member, Date.now() - 5 * MIN, {
+        content: "inside the quiet span",
+      }),
+      Date.now() - 5 * MIN,
+      sk,
+    );
+    relay = await startMockRelay({ kind: "paged", events: [before, inside] });
+    pool = new RelayPool();
+    const result = await syncChannel(
+      { ...r.community, relays: [relay.url] },
+      r.channel,
+      { pool },
+    );
+    expect(result.fresh.map((ev) => ev.content)).toEqual(["before the lock"]);
+  });
+});
