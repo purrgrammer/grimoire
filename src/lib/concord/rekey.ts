@@ -21,7 +21,9 @@
  *   - a base rotation's member blob is 104, appending `new_control_pk[32]`;
  *   - a staff recipient's is 136, appending `new_control_root[32]`;
  *   - a 72-byte BASE blob is the legacy pre-split form — honored when reading
- *     old rotations, never minted anew (CORD-06 §3).
+ *     old rotations, never minted anew (CORD-06 §3);
+ *   - a BASE blob WIDER than 136 is a form this revision predates: read by its
+ *     frozen prefix, so a new form never forks an older client off.
  *
  * Any other width is malformed and the blob is dropped. Signer nip44 interfaces
  * carry STRINGS, so armada transports the raw bytes as base64 inside the NIP-44
@@ -119,21 +121,28 @@ export interface WrappedBaseKey {
 
 /**
  * Parse + verify a decrypted BASE blob (CORD-06 §1). Accepts the three fixed
- * widths — 72 (legacy pre-split), 104 (member), 136 (staff) — and drops any
- * other as malformed.
+ * widths — 72 (legacy pre-split), 104 (member), 136 (staff) — and anything
+ * WIDER than 136, which is a form this revision predates: the root is read from
+ * the frozen 72-byte prefix, `control_pk` from bytes 72..104, `control_root`
+ * from 104..136 only when it derives to that `control_pk`, and whatever the
+ * extra bytes govern stays frozen until the client updates — so a new form
+ * never forks an older client off the Community. Any other width (below 72, or
+ * between the forms) is malformed and the blob is dropped.
  *
- * A 136-byte blob's `new_control_root` must derive to exactly its
+ * An exactly-136-byte blob's `new_control_root` must derive to exactly its
  * `new_control_pk` (CORD-02 §5): a mismatched pair is refused WHOLE rather than
- * adopting a plane split from its own readers.
+ * adopting a plane split from its own readers. Past 136 the spec words it the
+ * other way round — the root is read "only when it derives" — so a tail this
+ * client cannot vouch for is OMITTED, and the blob reads as a member's.
  */
 export function decodeWrappedBaseKey(
   plain: Uint8Array,
   communityId: Uint8Array,
   expectedEpoch: bigint,
 ): WrappedBaseKey {
-  if (plain.length !== 72 && plain.length !== 104 && plain.length !== 136) {
+  if (plain.length !== 72 && plain.length !== 104 && plain.length < 136) {
     throw new Error(
-      `wrapped base key must be 72, 104 or 136 bytes, got ${plain.length}`,
+      `wrapped base key must be 72, 104 or at least 136 bytes, got ${plain.length}`,
     );
   }
   const { scopeIdHex, epoch } = readScopeAndEpoch(plain);
@@ -144,13 +153,14 @@ export function decodeWrappedBaseKey(
   const controlPk = bytesToHex(plain.slice(72, 104));
   if (plain.length === 104) return { newRoot, controlPk };
   const controlRoot = plain.slice(104, 136);
-  if (
-    controlSignerGroupKey(controlRoot, communityId, expectedEpoch).pk !==
-    controlPk
-  ) {
+  const derives =
+    controlSignerGroupKey(controlRoot, communityId, expectedEpoch).pk ===
+    controlPk;
+  if (derives) return { newRoot, controlPk, controlRoot };
+  if (plain.length === 136) {
     throw new Error("wrapped control_root does not derive to its control_pk");
   }
-  return { newRoot, controlPk, controlRoot };
+  return { newRoot, controlPk };
 }
 
 /** base64 → bytes, for carrying the blob through string-only nip44 signers. */
@@ -185,6 +195,13 @@ export interface ParsedRekey {
   ms: number;
   /** The CORD-04 §5 citation the rotator acts under (absent when the owner acts). */
   authority?: AuthorityCitation;
+  /**
+   * A Severing Refounding's mark (CORD-06 §3): `["sever", "1"]` on a BASE
+   * rotation. Always false on a Channel scope, where the tag means nothing.
+   * Grimoire mints no invite links, so nothing here acts on it — it is read so
+   * a malformed mark refuses the chunk and the set still reports the verdict.
+   */
+  sever: boolean;
 }
 
 /** Parse an opened rekey stream event into its rotation fields. */
@@ -221,6 +238,21 @@ export function parseRekey(opened: OpenedEvent): ParsedRekey {
   if (chunkIndex < 1 || chunkCount < 1 || chunkIndex > chunkCount) {
     throw new Error("bad chunk tag");
   }
+  // CORD-06 §2: `newepoch` MUST be `prevepoch + 1`; a reader drops any other.
+  // Without this a rumor could claim a leap the continuity check never sees —
+  // removal is judged without continuity, so a leap would otherwise be read
+  // as a cut at an epoch nobody rotated to.
+  if (BigInt(newEpoch) !== BigInt(prevEpoch) + 1n) {
+    throw new Error("newepoch is not prevepoch + 1");
+  }
+  // CORD-06 §3: the only value is "1", and a chunk carrying any other value, or
+  // the tag twice, is malformed and refused. On a Channel scope it means
+  // nothing, so the shape is still checked but the mark is not kept.
+  const severs = opened.tags.filter((t) => t[0] === "sever");
+  if (severs.length > 1 || (severs.length === 1 && severs[0][1] !== "1")) {
+    throw new Error("bad sever tag");
+  }
+  const sever = severs.length === 1 && scope.toLowerCase() === ZERO32_HEX;
   let blobs: RekeyBlob[];
   try {
     const parsed = JSON.parse(opened.content) as RekeyBlob[];
@@ -244,6 +276,7 @@ export function parseRekey(opened: OpenedEvent): ParsedRekey {
     blobs,
     ms: opened.ms,
     authority: citationFromTags(opened.tags),
+    sever,
   };
 }
 
@@ -253,10 +286,16 @@ export interface RekeyRotationSet {
   newEpoch: bigint;
   prevEpoch: bigint;
   prevCommit: string;
+  /** The LARGEST `n` any chunk declares (CORD-06 §2). */
   chunkCount: number;
-  /** chunkIndex → chunk. */
+  /**
+   * chunkIndex → chunk. Two chunks claiming one index are unioned into one
+   * entry holding both blob lists (CORD-06 §2), so `findBlob` sees them all.
+   */
   chunks: Map<number, ParsedRekey>;
   complete: boolean;
+  /** A sever read from ANY chunk applies to the whole rotation (CORD-06 §3). */
+  sever: boolean;
   /**
    * The rotation's authority citation, taken from its first chunk. Every chunk
    * of one rotation carries identical authority fields (CORD-06 §2), so a
@@ -271,6 +310,13 @@ export interface RekeyRotationSet {
  * (rotator, scope, newepoch, prevcommit), so two rotators concurrently rekeying
  * the same epoch never merge into one set (CORD-06 §2). A rotation is COMPLETE
  * only when all `n` chunks are held — a missing chunk is never a removal.
+ *
+ * A rotator MAY extend a rotation with chunks numbered past the original `n`
+ * declaring the new total (CORD-06 §2): every chunk's blobs are unioned, two
+ * chunks claiming one index included, and the set is complete only at every
+ * index up to the largest `n` any chunk declares. Dropping the later total
+ * would read the extension as a stray and call the original set complete —
+ * a removal verdict on members the extension carried blobs for.
  */
 export function groupRotations(parsed: ParsedRekey[]): RekeyRotationSet[] {
   const byKey = new Map<string, RekeyRotationSet>();
@@ -290,13 +336,33 @@ export function groupRotations(parsed: ParsedRekey[]): RekeyRotationSet[] {
           chunks: new Map(),
           complete: false,
           authority: p.authority,
+          sever: p.sever,
         }),
       );
     }
-    if (p.chunkCount === set.chunkCount) set.chunks.set(p.chunkIndex, p);
+    set.chunkCount = Math.max(set.chunkCount, p.chunkCount);
+    set.sever ||= p.sever;
+    const held = set.chunks.get(p.chunkIndex);
+    set.chunks.set(
+      p.chunkIndex,
+      held
+        ? {
+            ...held,
+            blobs: [...held.blobs, ...p.blobs],
+            ms: Math.max(held.ms, p.ms),
+          }
+        : p,
+    );
   }
   for (const set of byKey.values()) {
-    set.complete = set.chunks.size >= set.chunkCount;
+    let complete = true;
+    for (let i = 1; i <= set.chunkCount; i++) {
+      if (!set.chunks.has(i)) {
+        complete = false;
+        break;
+      }
+    }
+    set.complete = complete;
   }
   return [...byKey.values()];
 }

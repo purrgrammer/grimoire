@@ -70,6 +70,8 @@ function rekeyEvent(over: {
   chunk?: [number, number];
   ms?: number;
   vac?: string[];
+  /** Further tags, appended verbatim (e.g. a `sever` mark). */
+  tags?: string[][];
 }): OpenedEvent {
   const chunk = over.chunk ?? [1, 1];
   return {
@@ -84,6 +86,7 @@ function rekeyEvent(over: {
       ["prevcommit", over.prevCommit],
       ["chunk", chunk[0].toString(), chunk[1].toString()],
       ...(over.vac ? [over.vac] : []),
+      ...(over.tags ?? []),
     ],
     ms: over.ms ?? 1000,
     createdAt: Math.floor((over.ms ?? 1000) / 1000),
@@ -187,10 +190,62 @@ describe("decodeWrappedBaseKey", () => {
     expect(() => decodeWrappedBaseKey(plain, communityId, 2n)).toThrow(/scope/);
   });
 
-  it("refuses any width outside 72/104/136", () => {
-    expect(() =>
-      decodeWrappedBaseKey(new Uint8Array(120), communityId, 2n),
-    ).toThrow();
+  it("refuses a width below the legacy form or between the forms", () => {
+    for (const width of [0, 71, 73, 103, 105, 120, 135]) {
+      expect(() =>
+        decodeWrappedBaseKey(new Uint8Array(width), communityId, 2n),
+      ).toThrow(/bytes/);
+    }
+  });
+
+  it("reads a blob wider than 136 by its frozen prefix — a form this revision predates", () => {
+    // CORD-06 §1: the root from the 72-byte prefix, control_pk from 72..104,
+    // control_root from 104..136, and whatever the extra bytes govern stays
+    // frozen until the client updates — a new form never forks an older
+    // client off the Community.
+    const controlPk = controlSignerGroupKey(controlRoot, communityId, 2n).pk;
+    const plain = new Uint8Array(168);
+    plain.set(
+      encodeWrappedBaseKey(
+        2n,
+        newRoot,
+        Uint8Array.from(Buffer.from(controlPk, "hex")),
+        controlRoot,
+      ),
+      0,
+    );
+    plain.set(random32(), 136);
+    const out = decodeWrappedBaseKey(plain, communityId, 2n);
+    expect(bytesToHex(out.newRoot)).toBe(bytesToHex(newRoot));
+    expect(out.controlPk).toBe(controlPk);
+    expect(bytesToHex(out.controlRoot!)).toBe(bytesToHex(controlRoot));
+  });
+
+  it("OMITS a wider blob's control_root when it does not derive, rather than refusing", () => {
+    // Only the exactly-136 staff form refuses a mismatched pair; past it the
+    // spec says control_root is read "only when it derives to that
+    // control_pk", so an undecodable tail reads as a member blob.
+    const controlPk = controlSignerGroupKey(controlRoot, communityId, 2n).pk;
+    const plain = new Uint8Array(168);
+    plain.set(
+      encodeWrappedBaseKey(
+        2n,
+        newRoot,
+        Uint8Array.from(Buffer.from(controlPk, "hex")),
+        random32(),
+      ),
+      0,
+    );
+    const out = decodeWrappedBaseKey(plain, communityId, 2n);
+    expect(bytesToHex(out.newRoot)).toBe(bytesToHex(newRoot));
+    expect(out.controlPk).toBe(controlPk);
+    expect(out.controlRoot).toBeUndefined();
+  });
+
+  it("still checks scope and epoch inside a wider blob", () => {
+    const plain = new Uint8Array(168);
+    plain.set(encodeWrappedKey(ZERO32, 3n, newRoot), 0);
+    expect(() => decodeWrappedBaseKey(plain, communityId, 2n)).toThrow(/epoch/);
   });
 });
 
@@ -230,6 +285,55 @@ describe("parseRekey", () => {
     expect(() => parseRekey(rekeyEvent({ ...base, chunk: [4, 3] }))).toThrow(
       /chunk/,
     );
+  });
+
+  it("refuses a newepoch that is not prevepoch + 1 (CORD-06 §2)", () => {
+    expect(() =>
+      parseRekey(rekeyEvent({ ...base, newEpoch: 3n, prevEpoch: 1n })),
+    ).toThrow(/epoch/);
+    expect(() =>
+      parseRekey(rekeyEvent({ ...base, newEpoch: 1n, prevEpoch: 1n })),
+    ).toThrow(/epoch/);
+    expect(parseRekey(rekeyEvent(base)).sever).toBe(false);
+  });
+
+  it("reads a sever mark on a base rotation (CORD-06 §3)", () => {
+    const parsed = parseRekey(rekeyEvent({ ...base, tags: [["sever", "1"]] }));
+    expect(parsed.sever).toBe(true);
+  });
+
+  it('refuses a sever with any value but "1", or carried twice', () => {
+    expect(() =>
+      parseRekey(rekeyEvent({ ...base, tags: [["sever", "0"]] })),
+    ).toThrow(/sever/);
+    expect(() =>
+      parseRekey(rekeyEvent({ ...base, tags: [["sever", "true"]] })),
+    ).toThrow(/sever/);
+    expect(() =>
+      parseRekey(rekeyEvent({ ...base, tags: [["sever"]] })),
+    ).toThrow(/sever/);
+    expect(() =>
+      parseRekey(
+        rekeyEvent({
+          ...base,
+          tags: [
+            ["sever", "1"],
+            ["sever", "1"],
+          ],
+        }),
+      ),
+    ).toThrow(/sever/);
+  });
+
+  it("reads a sever on a Channel scope as meaning nothing", () => {
+    const parsed = parseRekey(
+      rekeyEvent({
+        ...base,
+        scopeIdHex: "ab".repeat(32),
+        tags: [["sever", "1"]],
+      }),
+    );
+    expect(parsed.sever).toBe(false);
   });
 
   it("drops malformed blobs rather than the whole rotation", () => {
@@ -306,32 +410,77 @@ describe("groupRotations", () => {
     expect(sets.every((s) => !s.complete)).toBe(true);
   });
 
-  it("ignores a chunk claiming a different total for the same rotation", () => {
+  it("lets a rotator EXTEND a rotation with chunks past the original n", () => {
+    // CORD-06 §2: chunks numbered past the original `n` declare the new total,
+    // and the set is complete only at every index up to the LARGEST `n` any
+    // chunk declares — so [1,2] + [2,2] is no longer complete once a [3,3]
+    // shows up, and [1,2] + [3,3] never is.
+    const chunk = (c: [number, number]) =>
+      parse(
+        rekeyEvent({
+          rotator,
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: 2n,
+          prevEpoch: 1n,
+          prevCommit: commit,
+          chunk: c,
+        }),
+      );
+    const partial = groupRotations([chunk([1, 2]), chunk([3, 3])]);
+    expect(partial).toHaveLength(1);
+    expect(partial[0].chunkCount).toBe(3);
+    expect(partial[0].complete).toBe(false);
+
+    const extended = groupRotations([
+      chunk([1, 2]),
+      chunk([2, 2]),
+      chunk([3, 3]),
+    ]);
+    expect(extended[0].chunkCount).toBe(3);
+    expect(extended[0].complete).toBe(true);
+  });
+
+  it("unions the blobs of two chunks claiming one index", () => {
+    const at = (blobs: Array<{ locator: string; wrapped: string }>) =>
+      parse(
+        rekeyEvent({
+          rotator,
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: 2n,
+          prevEpoch: 1n,
+          prevCommit: commit,
+          chunk: [1, 1],
+          blobs,
+        }),
+      );
     const sets = groupRotations([
-      parse(
-        rekeyEvent({
-          rotator,
-          scopeIdHex: ROOT_SCOPE_HEX,
-          newEpoch: 2n,
-          prevEpoch: 1n,
-          prevCommit: commit,
-          chunk: [1, 3],
-        }),
-      ),
-      parse(
-        rekeyEvent({
-          rotator,
-          scopeIdHex: ROOT_SCOPE_HEX,
-          newEpoch: 2n,
-          prevEpoch: 1n,
-          prevCommit: commit,
-          chunk: [2, 2],
-        }),
-      ),
+      at([{ locator: "aa".repeat(32), wrapped: "first" }]),
+      at([{ locator: "bb".repeat(32), wrapped: "second" }]),
     ]);
     expect(sets).toHaveLength(1);
-    expect(sets[0].chunkCount).toBe(3);
-    expect(sets[0].chunks.size).toBe(1);
+    expect(sets[0].complete).toBe(true);
+    expect(findBlob(sets[0], "aa".repeat(32))?.wrapped).toBe("first");
+    expect(findBlob(sets[0], "bb".repeat(32))?.wrapped).toBe("second");
+  });
+
+  it("applies a sever read from ANY chunk to the whole rotation", () => {
+    // CORD-06 §3: an unmarked chunk can't launder the mark away.
+    const chunk = (c: [number, number], tags?: string[][]) =>
+      parse(
+        rekeyEvent({
+          rotator,
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: 2n,
+          prevEpoch: 1n,
+          prevCommit: commit,
+          chunk: c,
+          tags,
+        }),
+      );
+    expect(groupRotations([chunk([1, 2]), chunk([2, 2])])[0].sever).toBe(false);
+    expect(
+      groupRotations([chunk([1, 2]), chunk([2, 2], [["sever", "1"]])])[0].sever,
+    ).toBe(true);
   });
 });
 
