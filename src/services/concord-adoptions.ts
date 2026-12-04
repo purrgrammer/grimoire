@@ -252,6 +252,36 @@ export function applyAdoption(
         ],
       });
     }
+    // A key the walk found for a Channel this list never held: a keyless
+    // conversion (CORD-03 §2) adopted at the sealed edition's epoch.
+    const held = new Set(out.privateChannels.map((c) => bytesToHex(c.id)));
+    for (const [idHex, adopted] of byId) {
+      if (held.has(idHex) || !/^[0-9a-f]{64}$/.test(idHex)) continue;
+      const key = key32(adopted.key);
+      let epoch: bigint;
+      try {
+        epoch = BigInt(adopted.epoch);
+      } catch {
+        continue;
+      }
+      if (!key || epoch < 1n) continue;
+      const cut = cuts.get(idHex);
+      if (cut !== undefined && cut >= epoch) continue;
+      spent = false;
+      channels.push({
+        id: hexToBytes(idHex),
+        key,
+        epoch,
+        // The fold names it once its seal opens under this key.
+        name: "",
+        priors: (adopted.priors ?? []).flatMap((p) => {
+          const pk = key32(p.key);
+          return pk
+            ? [{ key: pk, epoch: BigInt(p.epoch), retiredAt: p.retiredAt }]
+            : [];
+        }),
+      });
+    }
     out = { ...out, privateChannels: channels };
   }
 

@@ -49,6 +49,7 @@ import {
   _configureRekeyPagingForTests,
   _resetRekeyCursorsForTests,
   watchBaseRekey,
+  keylessConversions,
   watchChannelRekeys,
 } from "@/services/concord-rekey-watch";
 import { _resetDissolutionForTests } from "@/services/concord-dissolution";
@@ -1857,5 +1858,205 @@ describe("a Refounding under Roles v2 authority (CORD-04 §2)", () => {
         })
       ).adopted,
     ).toBe(true);
+  });
+});
+
+describe("keyless conversions (CORD-03 §2 Convert → Private)", () => {
+  // The community's own root here: the conversion commits to (n − 1, root).
+  const convId = random32();
+  const convIdHex = bytesToHex(convId);
+  const convEpoch = 1n;
+  const convKey = random32();
+  const sealedFold = (over: Partial<FoldedControl> = {}) =>
+    folded({
+      rolesV2: true,
+      channels: new Map([
+        [
+          convIdHex,
+          {
+            channelIdHex: convIdHex,
+            name: "",
+            isPrivate: true,
+            deleted: false,
+            metadata: { sealedEpoch: convEpoch.toString() } as never,
+          },
+        ],
+      ]),
+      ...over,
+    } as Partial<FoldedControl>);
+  const publicHolder = () => community({ privateChannels: [] });
+
+  async function conversion(
+    opts: { prevKey?: Uint8Array; rotatorSk?: Uint8Array; vac?: string[] } = {},
+  ) {
+    const signSk = opts.rotatorSk ?? rotatorSk;
+    return rotationWrap({
+      address: channelRekeyGroupKey(root, convId, convEpoch),
+      scopeIdHex: convIdHex,
+      newEpoch: convEpoch,
+      prevEpoch: convEpoch - 1n,
+      prevKey: opts.prevKey ?? root,
+      blobs: [
+        blobForMe(
+          wrappedPlain(convId, convEpoch, convKey),
+          convIdHex,
+          convEpoch,
+          signSk,
+        ),
+      ],
+      rotatorSk: signSk,
+      ...(opts.vac ? { vac: opts.vac } : {}),
+    });
+  }
+
+  it("lists a sealed Channel it holds no key for at the sealed edition's epoch", () => {
+    expect(keylessConversions(publicHolder(), sealedFold())).toEqual([
+      { id: convId, idHex: convIdHex, epoch: convEpoch },
+    ]);
+    // A legacy Roster has no sealed form.
+    expect(
+      keylessConversions(publicHolder(), sealedFold({ rolesV2: undefined })),
+    ).toEqual([]);
+  });
+
+  it("fetches and adopts the key a conversion hands out, committing to the root", async () => {
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [await conversion()],
+    });
+    pool = new RelayPool();
+
+    const result = await watchChannelRekeys(
+      publicHolder(),
+      sealedFold(),
+      viewer,
+      JOINED_MS,
+      { pool },
+    );
+    expect(result.adopted).toBe(true);
+    const { community: after } = applyAdoption(
+      publicHolder(),
+      await readAdoption(me, idHex),
+    );
+    expect(after.privateChannels).toHaveLength(1);
+    expect(bytesToHex(after.privateChannels[0].id)).toBe(convIdHex);
+    expect(after.privateChannels[0].epoch).toBe(convEpoch);
+    expect(bytesToHex(after.privateChannels[0].key)).toBe(bytesToHex(convKey));
+  });
+
+  it("adopts at a later sealed head on authority alone, holding no key to check continuity against", async () => {
+    // Offline through the conversion at 1; the head is now sealed at 2, and
+    // the rotation there extends key 1, not the root (CORD-06 §2: "A member
+    // holding no key for the scope yet … adopts on authority and the blob's
+    // binding alone").
+    const later = 2n;
+    const laterKey = random32();
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, convId, later),
+          scopeIdHex: convIdHex,
+          newEpoch: later,
+          prevEpoch: later - 1n,
+          prevKey: convKey,
+          blobs: [
+            blobForMe(wrappedPlain(convId, later, laterKey), convIdHex, later),
+          ],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    const fold = sealedFold();
+    (
+      fold.channels.get(convIdHex)!.metadata as { sealedEpoch?: string }
+    ).sealedEpoch = later.toString();
+    const result = await watchChannelRekeys(
+      publicHolder(),
+      fold,
+      viewer,
+      JOINED_MS,
+      { pool },
+    );
+    expect(result.adopted).toBe(true);
+    const { community: after } = applyAdoption(
+      publicHolder(),
+      await readAdoption(me, idHex),
+    );
+    expect(after.privateChannels[0].epoch).toBe(later);
+    expect(bytesToHex(after.privateChannels[0].key)).toBe(bytesToHex(laterKey));
+  });
+
+  it("extends an earlier private era's key across a re-privatisation committing to the root", async () => {
+    // Held private at 1, made public, now private again at 2: the rotation
+    // commits to (1, root), the exception CORD-06 §2 names for "a holder of an
+    // earlier private era's key as well".
+    const oldKey = random32();
+    const nextKey = random32();
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, convId, 2n),
+          scopeIdHex: convIdHex,
+          newEpoch: 2n,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [blobForMe(wrappedPlain(convId, 2n, nextKey), convIdHex, 2n)],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    const holder = community({
+      privateChannels: [{ id: convId, key: oldKey, epoch: 1n, name: "#p" }],
+    });
+    const result = await watchChannelRekeys(
+      holder,
+      sealedFold(),
+      viewer,
+      JOINED_MS,
+      { pool },
+    );
+    expect(result.adopted).toBe(true);
+    const { community: after } = applyAdoption(
+      holder,
+      await readAdoption(me, idHex),
+    );
+    expect(bytesToHex(after.privateChannels[0].key)).toBe(bytesToHex(nextKey));
+  });
+
+  it("adopts on channel-rotation authority only, never from a member without it", async () => {
+    const otherSk = generateSecretKey();
+    const other = getPublicKey(otherSk);
+    const cases: Array<[bigint, boolean]> = [
+      [Permissions.KICK, false],
+      [Permissions.MANAGE_CHANNELS, true],
+    ];
+    for (const [bit, adopts] of cases) {
+      await db.concordAdoptions.clear();
+      await db.concordRumors.clear();
+      await _resetRekeyCursorsForTests();
+      const { fold, vac } = foldWithGrant(other, bit, 1);
+      relay = await startMockRelay({
+        kind: "paged",
+        events: [await conversion({ rotatorSk: otherSk, vac })],
+      });
+      pool = new RelayPool();
+      const result = await watchChannelRekeys(
+        publicHolder(),
+        sealedFold({
+          roster: fold.roster,
+          heads: fold.heads,
+          ownerHex: fold.ownerHex,
+        }),
+        viewer,
+        JOINED_MS,
+        { pool },
+      );
+      expect(result.adopted).toBe(adopts);
+      pool.close();
+      await relay.close();
+      relay = undefined;
+    }
   });
 });

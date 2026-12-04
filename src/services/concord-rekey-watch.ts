@@ -33,6 +33,8 @@ import {
   baseRekeyGroupKey,
   bytesToHex,
   channelRekeyGroupKey,
+  epochKeyCommitment,
+  hexToBytes,
   type GroupKey,
 } from "@/lib/concord/derive";
 import type { FoldedControl } from "@/lib/concord/control";
@@ -568,6 +570,66 @@ export async function watchBaseRekey(
  * and errs safe, so a member whose gap can no longer be fetched still learns
  * the room moved on without them rather than sitting forever on a dead key.
  */
+/**
+ * Private Channels this reader holds as keyless conversions (CORD-03 §2): "A
+ * reader holding the Channel as public that folds a sealed edition for it
+ * takes it as private and keyless, and its rekey walk looks for the Channel's
+ * key at the sealed edition's own epoch." Only a Roles v2 fold has the sealed
+ * form, and a Channel whose key this reader holds is walked as usual.
+ */
+export function keylessConversions(
+  community: Community,
+  folded: FoldedControl,
+): Array<{ id: Uint8Array; idHex: string; epoch: bigint }> {
+  if (!folded.rolesV2) return [];
+  const held = new Set(community.privateChannels.map((c) => bytesToHex(c.id)));
+  const out: Array<{ id: Uint8Array; idHex: string; epoch: bigint }> = [];
+  for (const def of folded.channels.values()) {
+    if (!def.isPrivate || def.deleted) continue;
+    const idHex = def.channelIdHex.toLowerCase();
+    if (held.has(idHex) || !/^[0-9a-f]{64}$/.test(idHex)) continue;
+    const raw = (def.metadata as { sealedEpoch?: unknown }).sealedEpoch;
+    let epoch: bigint;
+    try {
+      epoch = BigInt(raw as string | number | bigint);
+    } catch {
+      continue;
+    }
+    // A conversion mints at 1 or above (CORD-03 §2); 0 is the root's.
+    if (epoch < 1n) continue;
+    out.push({ id: hexToBytes(idHex), idHex, epoch });
+  }
+  return out;
+}
+
+/**
+ * CORD-06 §2's one continuity exception: "a Channel rotation from the owner
+ * or a `MANAGE_CHANNELS` holder, committing to `(prevepoch, root)` where
+ * `root` is the `community_root` it is addressed under, is a Public Channel
+ * made private (CORD-03 §2), and extends the chain for a holder of an earlier
+ * private era's key as well." The root is any one this reader holds: the
+ * stored rotation keeps no address, and only an authority it already trusts
+ * can write a blob at our locator.
+ */
+function extendsByConversion(
+  set: { prevEpoch: bigint; prevCommit: string; rotator: string },
+  chainEpoch: bigint,
+  roots: ReadonlyArray<{ key: Uint8Array }>,
+  folded: FoldedControl,
+): boolean {
+  if (set.prevEpoch !== chainEpoch) return false;
+  if (
+    set.rotator !== folded.ownerHex &&
+    !hasPermission(folded.roster, set.rotator, Permissions.MANAGE_CHANNELS)
+  ) {
+    return false;
+  }
+  return roots.some(
+    (root) =>
+      bytesToHex(epochKeyCommitment(chainEpoch, root.key)) === set.prevCommit,
+  );
+}
+
 export async function watchChannelRekeys(
   community: Community,
   folded: FoldedControl,
@@ -576,7 +638,11 @@ export async function watchChannelRekeys(
   opts: { pool?: RelayPool } = {},
 ): Promise<RekeyWatchResult> {
   const nip44 = viewer.signer.nip44;
-  if (!nip44 || community.privateChannels.length === 0) {
+  const keyless = keylessConversions(community, folded);
+  if (
+    !nip44 ||
+    (community.privateChannels.length === 0 && keyless.length === 0)
+  ) {
     return { adopted: false, excluded: false, stranded: false };
   }
   // Death wins every race (CORD-02 §9), channel rotations included.
@@ -598,9 +664,20 @@ export async function watchChannelRekeys(
       }
     }
   }
+  // A keyless conversion's key sits at the sealed edition's own epoch.
+  for (const target of keyless) {
+    for (const root of roots) {
+      const address = channelRekeyGroupKey(root.key, target.id, target.epoch);
+      addresses.set(address.pk, { key: address, newEpoch: target.epoch });
+    }
+  }
 
-  const watchKey = community.privateChannels
-    .map((ch) => `${bytesToHex(ch.id)}:${ch.epoch + 1n}`)
+  const watchKey = [
+    ...community.privateChannels.map(
+      (ch) => `${bytesToHex(ch.id)}:${ch.epoch + 1n}`,
+    ),
+    ...keyless.map((t) => `${t.idHex}:${t.epoch}`),
+  ]
     .sort()
     .join(",");
   const scope = `chan:${community.idHex}:${watchKey}`;
@@ -612,15 +689,15 @@ export async function watchChannelRekeys(
   // once, `since` advances past it, and the walk it was meant to complete then
   // sees a chain truncated at the first link on every later poll and every
   // restart — which is precisely the stranded member the window exists for.
-  const sets = await storedRotations(
-    community.idHex,
-    community.privateChannels.flatMap((ch) =>
+  const sets = await storedRotations(community.idHex, [
+    ...community.privateChannels.flatMap((ch) =>
       Array.from({ length: CHANNEL_REKEY_LOOKAHEAD }, (_, i) => ({
         scopeIdHex: bytesToHex(ch.id),
         newEpoch: ch.epoch + BigInt(i + 1),
       })),
     ),
-  );
+    ...keyless.map((t) => ({ scopeIdHex: t.idHex, newEpoch: t.epoch })),
+  ]);
 
   const prior = await readAdoption(viewer.pubkey, community.idHex);
   const channels = [...(prior?.channels ?? [])];
@@ -695,7 +772,12 @@ export async function watchChannelRekeys(
         addressedHere = true;
         // Only a rotation off the key we actually hold can hand us the next
         // one; a fork, or a gap we could not fetch, is not ours to adopt.
-        if (!checkContinuity(set, chainEpoch, chainKey).ok) continue;
+        if (
+          !checkContinuity(set, chainEpoch, chainKey).ok &&
+          !extendsByConversion(set, chainEpoch, roots, folded)
+        ) {
+          continue;
+        }
         try {
           const plainB64 = await nip44.decrypt(set.rotator, blob.wrapped);
           // Scope binds INSIDE the ciphertext: a blob minted for another
@@ -802,6 +884,60 @@ export async function watchChannelRekeys(
       changed = true;
       excluded = true;
     }
+  }
+
+  // Keyless conversions (CORD-03 §2): "A member holding no key for the
+  // scope yet has nothing to check continuity against, and adopts on
+  // authority and the blob's binding alone" (CORD-06 §2). The rotation must
+  // still sit at the sealed head's epoch, one above its `prevepoch`, from a
+  // channel-rotation authority (owner, MANAGE_CHANNELS, BAN), cited.
+  for (const target of keyless) {
+    if (channels.some((c) => c.idHex === target.idHex)) continue;
+    const cut = cuts.find((c) => c.idHex === target.idHex);
+    if (cut && BigInt(cut.epoch) >= target.epoch) continue;
+    let keyHere: Uint8Array | undefined;
+    for (const set of sets) {
+      if (
+        set.scopeIdHex !== target.idHex ||
+        set.newEpoch !== target.epoch ||
+        !set.complete ||
+        set.prevEpoch !== target.epoch - 1n ||
+        folded.banned.has(set.rotator) ||
+        !(
+          set.rotator === folded.ownerHex ||
+          hasPermission(folded.roster, set.rotator, Permissions.BAN) ||
+          hasPermission(folded.roster, set.rotator, Permissions.MANAGE_CHANNELS)
+        ) ||
+        !citationSatisfied(folded, community.id, set.rotator, set.authority)
+      ) {
+        continue;
+      }
+      const blob = findBlob(
+        set,
+        myLocator(set.rotator, viewer.pubkey, target.idHex, target.epoch),
+      );
+      if (!blob) continue;
+      try {
+        const plainB64 = await nip44.decrypt(set.rotator, blob.wrapped);
+        const newKey = decodeWrappedKey(
+          base64ToBytes(plainB64),
+          target.id,
+          target.epoch,
+        );
+        keyHere = keyHere ? lowerKeyWins(keyHere, newKey) : newKey;
+      } catch {
+        // Undecryptable at our locator.
+      }
+    }
+    if (!keyHere) continue;
+    channels.push({
+      idHex: target.idHex,
+      epoch: target.epoch.toString(),
+      key: bytesToHex(keyHere),
+      priors: [],
+    });
+    changed = true;
+    adoptedAny = true;
   }
 
   if (!changed) return { adopted: false, excluded: false, stranded: false };
