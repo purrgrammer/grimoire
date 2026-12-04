@@ -15,6 +15,7 @@ import {
   decideCallSync,
   announcesPresenceAt,
   liveCallChannel,
+  nextCallView,
 } from "@/lib/concord/call-sync";
 import { voiceKeysOf } from "@/lib/concord/channels";
 import { bytesToHex, channelGroupKey, random32 } from "@/lib/concord/derive";
@@ -237,5 +238,36 @@ describe("the live view of a call's channel (CORD-03 §1 Locked)", () => {
     expect(
       announcesPresenceAt(view({ readQuiet: { live: true, spans: [] } })),
     ).toBe(false);
+  });
+});
+
+describe("a running call's next view (review: a lock reaches a call with no window open)", () => {
+  const view = (over: Partial<Channel> = {}): Channel =>
+    ({
+      idHex: "aa".repeat(32),
+      current: { epoch: 0n, group: { pk: "bb".repeat(32) } },
+      ...over,
+    }) as Channel;
+
+  it("takes the stored fold's view of the same room, and stops announcing once it locks", () => {
+    const joined = view();
+    const locked = view({ readQuiet: { live: true, spans: [] } });
+    expect(nextCallView(joined, locked)).toEqual({
+      channel: locked,
+      announces: false,
+    });
+    expect(nextCallView(joined, undefined)).toEqual({
+      channel: joined,
+      announces: true,
+    });
+    // Another room is a rejoin, decided elsewhere: keep the held view.
+    const rotated = view({
+      readQuiet: { live: true, spans: [] },
+      current: {
+        epoch: 1n,
+        group: { pk: "cc".repeat(32) },
+      } as Channel["current"],
+    });
+    expect(nextCallView(joined, rotated).channel).toBe(joined);
   });
 });

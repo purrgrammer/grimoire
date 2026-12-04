@@ -95,6 +95,10 @@ export function decideCallSync(input: {
   return { action: "stay" };
 }
 
+/** Why a call in a Locked channel is refused, or ended when it locks. */
+export const LOCKED_CALL_ERROR =
+  "This channel is locked. Calls in locked channels aren't supported yet.";
+
 /**
  * Whether a client may announce its own call presence at `channel`'s read
  * address. In a Locked window "everything moves" to the writer address
@@ -121,4 +125,19 @@ export function liveCallChannel(
       ch.idHex === joined.idHex &&
       ch.current.group.pk === joined.current.group.pk,
   );
+}
+
+/**
+ * What a running call should go on with, given the channel as the store now
+ * folds it: that view when it is the same room, else the one it holds; and
+ * whether it may still announce there. Judged by the call service itself on
+ * every heartbeat and before a migration, so a lock reaches a call whose
+ * community window isn't open.
+ */
+export function nextCallView(
+  joined: Channel,
+  resolved: Channel | undefined,
+): { channel: Channel; announces: boolean } {
+  const channel = (resolved && liveCallChannel(joined, [resolved])) ?? joined;
+  return { channel, announces: announcesPresenceAt(channel) };
 }
