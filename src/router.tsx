@@ -5,7 +5,9 @@ import { createBrowserRouter } from "react-router";
 import { AppShell } from "./components/layouts/AppShell";
 import DashboardPage from "./components/pages/DashboardPage";
 import SpellbookPage from "./components/pages/SpellbookPage";
-import Nip19PreviewRouter from "./components/pages/Nip19PreviewRouter";
+// Lazy: the preview pages pull ProfileViewer, EventDetailViewer and the
+// kind-renderer registry; see Nip19PreviewRoute.
+import Nip19PreviewRoute from "./components/pages/Nip19PreviewRoute";
 import RunCommandPage from "./components/pages/RunCommandPage";
 import RouteErrorPage from "./components/pages/RouteErrorPage";
 
@@ -49,7 +51,7 @@ export const router = createBrowserRouter([
     errorElement,
     element: (
       <AppShell hideBottomBar>
-        <Nip19PreviewRouter />
+        <Nip19PreviewRoute />
       </AppShell>
     ),
     // Only match single-segment paths that look like NIP-19 identifiers
