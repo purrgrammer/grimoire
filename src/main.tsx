@@ -47,8 +47,9 @@ createRoot(document.getElementById("root")!).render(
             }}
           />
           <Root />
-          {/* Vercel's beacon is served by the website; the app has none. */}
-          {!isNativeApp() && <Analytics />}
+          {/* Only a Vercel deployment serves the beacon; elsewhere its path is
+              the SPA fallback, and HTML loaded as a script throws. */}
+          {__VERCEL_BUILD__ && !isNativeApp() && <Analytics />}
         </TooltipProvider>
       </EventStoreProvider>
     </ThemeProvider>

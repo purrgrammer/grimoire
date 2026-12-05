@@ -7,3 +7,6 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+/** True only in a build Vercel runs (`VERCEL=1`); see `vite.config.ts`. */
+declare const __VERCEL_BUILD__: boolean;
