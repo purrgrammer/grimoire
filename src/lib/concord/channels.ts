@@ -14,6 +14,8 @@
 import {
   bytesToHex,
   channelGroupKey,
+  controlGroupKey,
+  guestbookGroupKey,
   hex32,
   voiceGroupKey,
   voiceMediaKey,
@@ -35,6 +37,7 @@ import {
   type Channel,
   type ChannelMetadata,
   type Community,
+  type PrivateChannelKey,
   type VoiceKeys,
 } from "@/lib/concord/types";
 
@@ -68,6 +71,10 @@ export function communityKeyStamp(community: Community): string {
         `${bytesToHex(c.id)}:${c.epoch}` +
         (c.priors?.length
           ? `<${c.priors.map((p) => String(p.epoch)).join(".")}`
+          : "") +
+        // Read-only history (CORD-03 §5) re-points the open window too.
+        (c.history?.length
+          ? `~${c.history.map((h) => String(h.epoch)).join(".")}`
           : ""),
     )
     .sort()
@@ -363,6 +370,80 @@ function presenceJudgeOf(
 }
 
 /**
+ * A held Channel's read-only history epochs (CORD-03 §5) as streams: the
+ * address and conversation key, NO secret, so nothing can sign or AUTH as
+ * them. Last, so `current` is never one. An epoch held by a key wins.
+ */
+function historyStreamsOf(held: PrivateChannelKey): Channel["streams"] {
+  const keyed = new Set([
+    held.epoch,
+    ...(held.priors ?? []).map((p) => p.epoch),
+  ]);
+  return (held.history ?? [])
+    .filter((h) => h.epoch < held.epoch && !keyed.has(h.epoch))
+    .map((h) => ({
+      epoch: h.epoch,
+      group: { pk: h.address, convKey: h.convKey },
+      readOnly: true as const,
+      ...(h.retiredAt !== undefined ? { retiredAt: h.retiredAt } : {}),
+    }));
+}
+
+/**
+ * Drop every read-only history stream whose address another plane already
+ * uses: any Channel's keyed streams or writer addresses, the Control Plane,
+ * the Guestbook, or a second history entry elsewhere. A history address is
+ * the deliverer's word alone, and the wire routes and decodes by address, so
+ * one aimed at a live plane would claim that plane's wraps (a writer
+ * address's posts would stop opening, another Channel's would land here).
+ */
+function withoutCollidingHistory(
+  community: Community,
+  channels: Channel[],
+): Channel[] {
+  if (!channels.some((c) => c.streams.some((s) => s.readOnly))) {
+    return channels;
+  }
+  const reserved = new Set<string>();
+  for (const c of channels) {
+    for (const s of c.streams) if (!s.readOnly) reserved.add(s.group.pk);
+    for (const w of c.writers ?? []) reserved.add(w.pk);
+  }
+  for (const r of community.heldRoots) {
+    try {
+      reserved.add(guestbookGroupKey(r.key, community.id, r.epoch).pk);
+      reserved.add(
+        r.controlPk ?? controlGroupKey(r.key, community.id, r.epoch).pk,
+      );
+    } catch {
+      // A root that derives nothing reserves nothing.
+    }
+  }
+  const owners = new Map<string, Set<string>>();
+  for (const c of channels) {
+    for (const s of c.streams) {
+      if (!s.readOnly) continue;
+      const at = owners.get(s.group.pk) ?? new Set<string>();
+      at.add(c.idHex);
+      owners.set(s.group.pk, at);
+    }
+  }
+  return channels.map((c) => {
+    if (!c.streams.some((s) => s.readOnly)) return c;
+    const seen = new Set<string>();
+    const streams = c.streams.filter((s) => {
+      if (!s.readOnly) return true;
+      const pk = s.group.pk;
+      if (reserved.has(pk) || (owners.get(pk)?.size ?? 0) > 1) return false;
+      if (seen.has(pk)) return false;
+      seen.add(pk);
+      return true;
+    });
+    return streams.length === c.streams.length ? c : { ...c, streams };
+  });
+}
+
+/**
  * Assemble the channels the member can actually read, from the Control fold plus
  * the keys they hold:
  *
@@ -403,17 +484,20 @@ export function channelsView(
       ...(r.retiredAt !== undefined ? { retiredAt: r.retiredAt } : {}),
     }));
     const held = privateKeysById.get(def.channelIdHex);
-    const channelStreams = held
+    // The held key's own stream: the write coordinate, never a history one.
+    const heldCurrent = held && {
+      epoch: held.epoch,
+      group: channelGroupKey(held.key, id, held.epoch),
+    };
+    const channelStreams: Channel["streams"] = heldCurrent
       ? [
-          {
-            epoch: held.epoch,
-            group: channelGroupKey(held.key, id, held.epoch),
-          },
+          heldCurrent,
           ...(held.priors ?? []).map((p) => ({
             epoch: p.epoch,
             group: channelGroupKey(p.key, id, p.epoch),
             ...(p.retiredAt !== undefined ? { retiredAt: p.retiredAt } : {}),
           })),
+          ...historyStreamsOf(held),
         ]
       : [];
 
@@ -472,7 +556,7 @@ export function channelsView(
       // public branch above; the pre-conversion history is never lost, only
       // absent from the private view.
       streams: channelStreams,
-      current: channelStreams[0],
+      current: heldCurrent!,
       ...(writers ? { writers } : {}),
       ...lockedFields,
       voice: voiceKeysOf(held.key, id, held.epoch),
@@ -501,11 +585,11 @@ export function channelsView(
       isPrivate: true,
       // No folded metadata yet, so nothing to read an attachment out of.
       repositories: [],
-      streams: [stream, ...priorStreams],
+      streams: [stream, ...priorStreams, ...historyStreamsOf(held)],
       current: stream,
       voice: voiceKeysOf(held.key, held.id, held.epoch),
     });
   }
 
-  return out.sort(compareChannelOrder);
+  return withoutCollidingHistory(community, out).sort(compareChannelOrder);
 }

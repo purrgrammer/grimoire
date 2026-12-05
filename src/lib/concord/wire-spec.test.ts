@@ -68,6 +68,50 @@ function authorsAt(
   return (sub?.filters ?? []).map((f) => f.authors ?? []);
 }
 
+describe("buildWireSpec — read-only history (CORD-03 §5)", () => {
+  it("never lets a history address take a plane another Channel keys, in any Community (review)", () => {
+    // Community Y's #d, read with a key.
+    const d = channel("d", "7");
+    // Community X's #c, holding a history entry aimed at #d's plane.
+    const c = channel("c", "8");
+    c.streams.push({ epoch: 1n, group: streamView("7"), readOnly: true });
+    for (const order of [
+      [d, c],
+      [c, d],
+    ]) {
+      const spec = buildWireSpec(
+        inputs({
+          channels: order.map((ch) => ({
+            relays: [RELAY],
+            channel: ch,
+            communityIdHex: ch === d ? pk("y") : pk("x"),
+          })),
+        }),
+      );
+      expect(spec.channelByPk.get(pk("7"))).toBe(d);
+    }
+  });
+
+  it("routes a history address no other plane claims, and drops one two Channels claim", () => {
+    const a = channel("a", "1");
+    const b = channel("b", "2");
+    a.streams.push({ epoch: 1n, group: streamView("5"), readOnly: true });
+    a.streams.push({ epoch: 1n, group: streamView("6"), readOnly: true });
+    b.streams.push({ epoch: 1n, group: streamView("6"), readOnly: true });
+    const spec = buildWireSpec(
+      inputs({
+        channels: [a, b].map((ch) => ({
+          relays: [RELAY],
+          channel: ch,
+          communityIdHex: COMMUNITY,
+        })),
+      }),
+    );
+    expect(spec.channelByPk.get(pk("5"))).toBe(a);
+    expect(spec.channelByPk.has(pk("6"))).toBe(false);
+  });
+});
+
 describe("buildWireSpec — chat", () => {
   it("subscribes to the CURRENT epoch only, but can decode every held one", () => {
     // Armada's reason, and the one thing here that is a security property

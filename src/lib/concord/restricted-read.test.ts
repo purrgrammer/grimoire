@@ -206,7 +206,7 @@ async function wrap(
   ms: number,
   opts: { writer?: boolean; tags?: string[][]; content?: string } = {},
 ): Promise<NostrEvent> {
-  const read = r.channel.streams[0].group;
+  const read = r.channel.streams[0].group as GroupKey;
   const rumor = buildRumor({
     kind: KIND_MESSAGE,
     content: opts.content ?? "hello",

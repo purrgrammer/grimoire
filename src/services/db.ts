@@ -292,6 +292,21 @@ export interface ConcordAdoptionRow {
   }>;
   /** Channels a rotation cut us out of: the epoch that excluded us. */
   cuts: Array<{ idHex: string; epoch: string }>;
+  /**
+   * Read-only history (CORD-03 §5): an earlier epoch's Chat Plane address
+   * and conversation key, hex, per Channel. Never a secret, so nothing here
+   * can sign. The list never carries these, so a row holding any is never
+   * spent.
+   */
+  history?: Array<{
+    idHex: string;
+    epoch: string;
+    address: string;
+    convKey: string;
+    /** Who delivered it: one candidate per deliverer per epoch. */
+    deliverer?: string;
+    retiredAt?: number;
+  }>;
   /** The root epoch a rotation excluded us at, if one did. */
   excludedAtEpoch?: string;
   updatedAt: number;
