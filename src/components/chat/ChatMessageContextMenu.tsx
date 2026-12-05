@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react";
+import { useComposerGate } from "@/components/chat/composer-gate-context";
 import { NostrEvent } from "@/types/nostr";
 import type { Conversation, Message } from "@/types/chat";
 import type { ChatProtocolAdapter } from "@/lib/chat/adapters/base-adapter";
@@ -91,6 +92,12 @@ export function ChatMessageContextMenu({
 }: ChatMessageContextMenuProps) {
   const addWindow = useAddWindow();
   const { copy, copied } = useCopy();
+  // The open room's live gate, when it reports one; else what it resolved with.
+  const gate = useComposerGate();
+  const zapWithheld = gate
+    ? !!gate.notice || !!gate.withholdPrivateZaps
+    : !!conversation?.metadata?.composerNotice ||
+      !!conversation?.metadata?.withholdPrivateZaps;
   const [jsonDialogOpen, setJsonDialogOpen] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
 
@@ -291,9 +298,7 @@ export function ChatMessageContextMenu({
               {/* Where the composer is withheld, or in any restricted
                   Concord channel, the zap's sealed announcement is judged
                   only after the payment settled, so no zap is offered. */}
-              {conversation?.metadata?.composerNotice ||
-              conversation?.metadata
-                ?.withholdPrivateZaps ? null : canZapPrivately ? (
+              {zapWithheld ? null : canZapPrivately ? (
                 <ContextMenuItem onClick={openPrivateZapWindow}>
                   <Zap className="size-4 mr-2" />
                   Zap
