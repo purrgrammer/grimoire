@@ -19,9 +19,24 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
  */
 const ORIGIN_KEYED = { "Origin-Agent-Cluster": "?1" };
 
+/*
+ * Vercel serves Web Analytics' beacon at `/_vercel/insights/script.js` on its
+ * own deployments only. Everywhere else the bundle runs — the nsite, `vite
+ * preview`, any static host with an SPA fallback — that path answers with
+ * index.html, and a page that mounts `<Analytics />` there loads HTML as a
+ * script: `SyntaxError: Unexpected token '<'` (or a 404) on every page load.
+ * Vercel sets `VERCEL=1` while it builds, and no other build of ours runs
+ * there. `scripts/check-analytics-beacon.mjs` (postbuild) holds the bundle to
+ * it.
+ */
+const VERCEL_BUILD = process.env.VERCEL === "1";
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  define: {
+    __VERCEL_BUILD__: JSON.stringify(VERCEL_BUILD),
+  },
   resolve: {
     // Force a single React copy; a nested React 18 fails at runtime only.
     dedupe: ["react", "react-dom"],
