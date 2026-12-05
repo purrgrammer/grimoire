@@ -30,6 +30,9 @@
  * not `navigator.onLine`.
  */
 
+import { writerContextOf } from "@/lib/concord/chat";
+import { readWriterDepartures } from "@/services/concord-members";
+import { routeWriterWrite } from "@/services/concord-writer-send";
 import { messageExpirationOf } from "@/lib/concord/disappearing";
 import { KIND_COMMENT, KIND_MESSAGE } from "@/lib/concord/kinds";
 import {
@@ -287,18 +290,38 @@ async function attemptRow(
     ring();
     return "next";
   }
-  // CORD-03 §1: queued before the Channel was restricted, it would now land
-  // at a read address nobody reads. Kept and retried later, never dropped:
-  // the Channel may reopen.
+  // CORD-03 §1: where the ledger moves this write, it goes to the writer
+  // address, on the same route and judged the same way as a fresh send.
+  // Without a key and certificate that stand it now, the row is kept and
+  // retried later, never dropped: the key may arrive, or the Channel reopen.
+  // Judged at the time this attempt will sign.
+  const attemptMs = Date.now();
+  let route: Awaited<ReturnType<typeof routeWriterWrite>> | undefined;
   if (writesMoveAway(folded, channel.idHex, row.kind)) {
-    await markOutboxFailed(
-      row.id,
-      RESTRICTED_POSTING_NOTICE,
-      undefined,
-      nowSecs,
-    );
-    ring();
-    return "next";
+    try {
+      route = await routeWriterWrite({
+        community,
+        channel,
+        folded,
+        self: account.pubkey,
+        kind: row.replyToId ? KIND_COMMENT : row.kind,
+        ms: attemptMs,
+        context: {
+          ...writerContextOf(community),
+          departures: await readWriterDepartures(community, folded),
+          self: account.pubkey,
+        },
+      });
+    } catch (error) {
+      await markOutboxFailed(
+        row.id,
+        error instanceof Error ? error.message : RESTRICTED_POSTING_NOTICE,
+        undefined,
+        nowSecs,
+      );
+      ring();
+      return "next";
+    }
   }
   // CORD-02 §9: the seal is one-way, and a queued message is new content.
   const dead = await dissolvedAt(community.idHex).catch(() => undefined);
@@ -360,6 +383,8 @@ async function attemptRow(
         // The timer as folded AT ATTEMPT TIME, not at compose time: the tag as
         // signed governs, and this rumor is being signed now.
         timerSecs: messageExpirationOf(folded.metadata),
+        ms: attemptMs,
+        ...(route ? { route } : {}),
       },
       account.signer,
     );
@@ -393,6 +418,7 @@ async function attemptRow(
       ms: built.ms,
       wrapId: built.wrap.id,
       channel: channel.idHex,
+      ...(built.writerAddress ? { writerAddress: built.writerAddress } : {}),
     },
   ]);
   // Accepted, so the row goes — even if the store write failed. A relay took

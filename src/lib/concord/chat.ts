@@ -86,6 +86,7 @@ import {
   reviewableHeld,
   type LedgerSeal,
   type WriterDepartureSpan,
+  type WriterJudgment,
   type WriterVerdict,
   type WritersView,
 } from "@/lib/concord/writers";
@@ -703,6 +704,49 @@ function writerJudge(
   context: WriterContext | undefined,
 ): Pick<ChatModeration, "judgeWrite" | "reviewsHeld" | "self" | "heldScope"> {
   const verdicts = new Map<string, WriterVerdict>();
+  const judgment = writerJudgmentOf(
+    folded,
+    communityIdHex,
+    channelIdHex,
+    ledger,
+    nowSecs,
+    context,
+  );
+  const { isMember, manages } = judgment;
+  const self = context?.self;
+  return {
+    judgeWrite: (ev) => {
+      let verdict = verdicts.get(ev.rumorId);
+      if (verdict === undefined) {
+        verdict = judgeWrite(ev, judgment);
+        verdicts.set(ev.rumorId, verdict);
+      }
+      return verdict;
+    },
+    heldScope: { communityIdHex, channelIdHex },
+    ...(self
+      ? {
+          self,
+          reviewsHeld:
+            self === folded.ownerHex || (isMember(self) && manages(self)),
+        }
+      : {}),
+  };
+}
+
+/**
+ * The facts the Writers ledger judges one Channel's writes by (CORD-03 §1),
+ * as this reader holds them. The send path judges its own write with the
+ * very same facts before signing it, so what it sends stands for itself.
+ */
+export function writerJudgmentOf(
+  folded: FoldedControl,
+  communityIdHex: string,
+  channelIdHex: string,
+  ledger: WritersView,
+  nowSecs: number,
+  context: WriterContext | undefined,
+): WriterJudgment {
   const departures = (member: string) => context?.departures?.get(member) ?? [];
   // "A member who left or was removed is no writer or manager"; the owner is
   // always a member. Absence from the Guestbook is no departure.
@@ -721,7 +765,7 @@ function writerJudge(
     const p = channelPermissionsOf(folded, channelIdHex, author);
     return p === undefined || permsContain(p, Permissions.VIEW_CHANNEL | bit);
   };
-  const judgment = {
+  return {
     communityIdHex,
     channelIdHex,
     owner: folded.ownerHex,
@@ -736,25 +780,6 @@ function writerJudge(
     departures,
     ...(ledger.seal && context?.sealed
       ? { sealed: context.sealed(channelIdHex, ledger.seal) }
-      : {}),
-  };
-  const self = context?.self;
-  return {
-    judgeWrite: (ev) => {
-      let verdict = verdicts.get(ev.rumorId);
-      if (verdict === undefined) {
-        verdict = judgeWrite(ev, judgment);
-        verdicts.set(ev.rumorId, verdict);
-      }
-      return verdict;
-    },
-    heldScope: { communityIdHex, channelIdHex },
-    ...(self
-      ? {
-          self,
-          reviewsHeld:
-            self === folded.ownerHex || (isMember(self) && manages(self)),
-        }
       : {}),
   };
 }

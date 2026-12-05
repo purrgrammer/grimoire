@@ -10,12 +10,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 import { nip19 } from "nostr-tools";
+import type { NostrEvent } from "nostr-tools";
 
-import { bytesToHex, channelGroupKey, random32 } from "@/lib/concord/derive";
+import {
+  bytesToHex,
+  channelGroupKey,
+  hexToBytes,
+  random32,
+  writerGroupKey,
+} from "@/lib/concord/derive";
 import type { FoldedControl } from "@/lib/concord/control";
 import { CHAT_HOLD_SKEW_SECS } from "@/lib/concord/clock";
 import { KIND_MESSAGE } from "@/lib/concord/kinds";
-import { channelScope, emitWireScopes } from "@/lib/concord/wire-bus";
+import {
+  channelScope,
+  emitWireScopes,
+  foldScope,
+} from "@/lib/concord/wire-bus";
 import type { Channel, Community } from "@/lib/concord/types";
 import type { Conversation, Message } from "@/types/chat";
 import { voiceKeysOf } from "@/lib/concord/channels";
@@ -80,11 +91,24 @@ const {
   prepareControlFold,
 } = await import("@/lib/concord/control");
 const { _resetRolesV2ForTests } = await import("@/lib/concord/roles-v2");
-const { actor, coordinate, EVERYONE_DEFAULTS, v2Community, writersLedger } =
-  await import("@/test/concord-roles-v2");
+const {
+  actor,
+  coordinate,
+  EVERYONE_DEFAULTS,
+  v2Community,
+  writersChain,
+  writersLedger,
+} = await import("@/test/concord-roles-v2");
 const { sha256 } = await import("@noble/hashes/sha2.js");
 const { writeOpened } = await import("@/services/concord-rumor-store");
-const { buildRumor } = await import("@/lib/concord/stream");
+const { buildRumor, openWrap } = await import("@/lib/concord/stream");
+const {
+  ADD_REACTIONS_BIT,
+  scopedCertificateId,
+  verifyWriterCertificate,
+  writerCertificateId,
+} = await import("@/lib/concord/writers");
+const { schnorr } = await import("@noble/curves/secp256k1.js");
 
 function community(): Community {
   return {
@@ -1247,10 +1271,10 @@ describe("restricted channels on sending (CORD-03 §1)", () => {
     return rumorId;
   }
 
-  it("refuses a post to the read address, before anything is signed", async () => {
+  it("refuses a post without a writer key, before anything is signed", async () => {
     const a = adapterWith(await restricted());
     await expect(a.sendMessage(conversation, "hello")).rejects.toThrow(
-      /restricted channels isn't supported/i,
+      /waiting for your posting key/i,
     );
     expect(published).not.toHaveBeenCalled();
   });
@@ -1261,13 +1285,265 @@ describe("restricted channels on sending (CORD-03 §1)", () => {
     expect(published).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses a reaction too while the window is Locked", async () => {
+  it("refuses a reaction too while the window is Locked and no key is held", async () => {
     const a = adapterWith(await restricted(true));
     const id = await target();
     await expect(a.sendReaction(conversation, id, "+")).rejects.toThrow(
-      /restricted channels isn't supported/i,
+      /waiting for your posting key/i,
     );
     expect(published).not.toHaveBeenCalled();
+  });
+});
+
+describe("writing at a writer address (CORD-03 §1)", () => {
+  const reset = async () => {
+    _resetRolesV2ForTests();
+    _resetControlMemosForTests();
+    await db.concordWriterKeys.clear();
+  };
+  beforeEach(reset);
+  afterEach(reset);
+
+  const writerSecret = new Uint8Array(32).fill(0x31);
+  const writer = writerGroupKey(writerSecret, channelId, 1).pk;
+  const certifierSk = new Uint8Array(32).fill(0x32);
+  const certifier = bytesToHex(schnorr.getPublicKey(certifierSk));
+  const at = (Math.floor(Date.now() / 1000) - 120) * 1000;
+
+  async function ledgerFold(
+    entries: Array<Record<string, unknown> & { at: number }>,
+  ): Promise<FoldedControl> {
+    const c = v2Community({ cid: communityId });
+    const events = openControlEditions([
+      c.edition({
+        vsk: "13",
+        eid: c.everyone,
+        content: { permissions: EVERYONE_DEFAULTS.toString() },
+        by: c.owner,
+      }).event,
+      c.edition({
+        vsk: "2",
+        eid: channelId,
+        content: { name: "general", private: false },
+        by: c.owner,
+      }).event,
+      ...writersChain(
+        c,
+        channelId,
+        entries.map((e) => ("epoch" in e ? { ...e, by: c.owner.pk } : e)),
+      ),
+    ]);
+    await prepareControlFold(events, c.cid);
+    return foldControlState(
+      events,
+      c.cid,
+      c.owner.pk,
+      undefined,
+      undefined,
+      true,
+      { root, rootEpoch: 0n },
+    );
+  }
+  const writerEntry = (locked = false) => ({
+    at,
+    epoch: 1,
+    writer,
+    root: 0,
+    certifier,
+    ...(locked ? { locked: true } : {}),
+  });
+
+  function sign(id: string): string {
+    return bytesToHex(schnorr.sign(hexToBytes(id), certifierSk));
+  }
+  async function holdKey(cert: "whole" | "other" | "scoped" | "none") {
+    const base = {
+      pubkey,
+      idHex,
+      channelIdHex,
+      kind: "writer",
+      epoch: 1,
+      keyPubkey: writer,
+      secret: bytesToHex(writerSecret),
+      deliverer: "aa".repeat(32),
+      updatedAt: Date.now(),
+    };
+    await db.concordWriterKeys.put({
+      ...base,
+      ...(cert === "whole"
+        ? {
+            certificate: sign(
+              writerCertificateId(idHex, channelIdHex, 1, pubkey, certifier),
+            ),
+          }
+        : cert === "other"
+          ? {
+              certificate: sign(
+                writerCertificateId(
+                  idHex,
+                  channelIdHex,
+                  1,
+                  "ee".repeat(32),
+                  certifier,
+                ),
+              ),
+            }
+          : cert === "scoped"
+            ? {
+                scoped: {
+                  signature: sign(
+                    scopedCertificateId(
+                      idHex,
+                      channelIdHex,
+                      1,
+                      pubkey,
+                      certifier,
+                      ADD_REACTIONS_BIT,
+                    ),
+                  ),
+                  rights: ADD_REACTIONS_BIT.toString(),
+                },
+              }
+            : {}),
+    });
+  }
+  function adapterWith(f: FoldedControl) {
+    const a = new ConcordAdapter();
+    (a as unknown as { resolve: () => Promise<unknown> }).resolve =
+      async () => ({ community: community(), channel: channel(), folded: f });
+    return a;
+  }
+  function openPublished(index = 0) {
+    const wrap = (published.mock.calls[index] as unknown[])[1] as NostrEvent;
+    const opened = openWrap(wrap, {
+      pk: wrap.pubkey,
+      convKey: channel().current.group.convKey,
+      restricted: true,
+    });
+    return { wrap, opened };
+  }
+
+  it("posts at the writer address, signed by the writer key, carrying wepoch and its certificate", async () => {
+    await holdKey("whole");
+    const a = adapterWith(await ledgerFold([writerEntry()]));
+    await a.sendMessage(conversation, "hello writers");
+    expect(published).toHaveBeenCalledTimes(1);
+    const { wrap, opened } = openPublished();
+    expect(wrap.pubkey).toBe(writer);
+    expect(opened.author).toBe(pubkey);
+    expect(opened.tags).toContainEqual(["wepoch", "1"]);
+    const wcert = opened.tags.find((t) => t[0] === "wcert");
+    expect(
+      verifyWriterCertificate(
+        wcert?.[1],
+        idHex,
+        channelIdHex,
+        1,
+        pubkey,
+        certifier,
+      ),
+    ).toBe(true);
+    // Stored as the wire would store it: at its writer address.
+    const row = await db.concordRumors.get(opened.rumorId);
+    expect(row?.writer).toBe(writer);
+  });
+
+  it("refuses, before signing, a post whose certificate names someone else", async () => {
+    await holdKey("other");
+    const a = adapterWith(await ledgerFold([writerEntry()]));
+    await expect(a.sendMessage(conversation, "x")).rejects.toThrow(
+      /without a certificate/i,
+    );
+    expect(published).not.toHaveBeenCalled();
+  });
+
+  it("refuses, before signing, a post its own reader would hold (a stop names its author)", async () => {
+    await holdKey("whole");
+    const a = adapterWith(
+      await ledgerFold([writerEntry(), { at: at + 1000, stop: pubkey }]),
+    );
+    await expect(a.sendMessage(conversation, "x")).rejects.toThrow(
+      /wouldn't show this/i,
+    );
+    expect(published).not.toHaveBeenCalled();
+  });
+
+  it("Locked: a reaction moves on a scoped certificate; a post is refused", async () => {
+    await holdKey("scoped");
+    const a = adapterWith(await ledgerFold([writerEntry(true)]));
+    const createdAt = Math.floor(Date.now() / 1000) - 60;
+    const target = "cd".repeat(32);
+    await writeChatRumors(idHex, [
+      {
+        rumorId: target,
+        author: "ff".repeat(32),
+        kind: KIND_MESSAGE,
+        content: "hi",
+        tags: [],
+        ms: createdAt * 1000,
+        createdAt,
+        channel: channelIdHex,
+      },
+    ]);
+    await a.sendReaction(conversation, target, "+");
+    const { wrap, opened } = openPublished();
+    expect(wrap.pubkey).toBe(writer);
+    expect(opened.tags.find((t) => t[0] === "rcert")?.[2]).toBe(
+      ADD_REACTIONS_BIT.toString(),
+    );
+    await expect(a.sendMessage(conversation, "x")).rejects.toThrow(
+      /react in this channel, but not post/i,
+    );
+    expect(published).toHaveBeenCalledTimes(1);
+  });
+
+  it("lifts the composer's notice, live, once a key arrives while the channel is open", async () => {
+    const a = adapterWith(await ledgerFold([writerEntry()]));
+    const resolved = await a.resolveConversation({
+      type: "concord",
+      communityId: idHex,
+      channelId: channelIdHex,
+    });
+    expect(resolved.metadata?.composerNotice).toMatch(
+      /waiting for your posting key/i,
+    );
+    expect(resolved.metadata?.withholdPrivateZaps).toBe(true);
+    const seen: Array<string | undefined> = [];
+    const sub = a
+      .composerGate$({
+        type: "concord",
+        communityId: idHex,
+        channelId: channelIdHex,
+      })!
+      .subscribe((gate) => seen.push(gate.notice));
+    await holdKey("whole");
+    emitWireScopes([foldScope(idHex)]);
+    await vi.waitFor(() => expect(seen).toEqual([undefined]), {
+      timeout: 3000,
+    });
+    sub.unsubscribe();
+  });
+
+  it("a reaction outside a Locked window still goes to the read address", async () => {
+    await holdKey("whole");
+    const a = adapterWith(await ledgerFold([writerEntry()]));
+    const createdAt = Math.floor(Date.now() / 1000) - 60;
+    const target = "ce".repeat(32);
+    await writeChatRumors(idHex, [
+      {
+        rumorId: target,
+        author: "ff".repeat(32),
+        kind: KIND_MESSAGE,
+        content: "hi",
+        tags: [],
+        ms: createdAt * 1000,
+        createdAt,
+        channel: channelIdHex,
+      },
+    ]);
+    await a.sendReaction(conversation, target, "+");
+    const wrap = (published.mock.calls[0] as unknown[])[1] as NostrEvent;
+    expect(wrap.pubkey).toBe(channel().current.group.pk);
   });
 });
 

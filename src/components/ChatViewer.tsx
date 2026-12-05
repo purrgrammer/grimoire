@@ -1138,7 +1138,16 @@ export function ChatViewer({
    * and only by listing `supported_kinds` that omit kind 9.
    */
   const acceptsMessages = conversation?.metadata?.acceptsMessages;
-  const composerNotice = conversation?.metadata?.composerNotice;
+  // The gate as resolved, then as it moves while the room is open (a key
+  // that arrives, a channel that restricts or reopens), where the adapter
+  // reports it.
+  const liveGate = use$(
+    () => adapter.composerGate$?.(identifier) ?? of(undefined),
+    [adapter, identifier],
+  );
+  const composerNotice = liveGate
+    ? liveGate.notice
+    : conversation?.metadata?.composerNotice;
 
   // NIP-29 access flags. Each restricts NON-members, so nothing changes for a
   // member — and `viewerIsMember` is undefined off NIP-29, which is not "no".

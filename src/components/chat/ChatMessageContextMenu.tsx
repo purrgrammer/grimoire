@@ -288,11 +288,12 @@ export function ChatMessageContextMenu({
               {/* A protocol that seals its messages announces zaps itself —
                   see `adapter.sendZap`. Everything else gets the public NIP-57
                   window. */}
-              {/* Where the composer is withheld (a restricted Concord
-                  channel) the zap's sealed announcement would be refused
-                  after the payment settled, so no zap is offered. */}
-              {conversation?.metadata
-                ?.composerNotice ? null : canZapPrivately ? (
+              {/* Where the composer is withheld, or in any restricted
+                  Concord channel, the zap's sealed announcement is judged
+                  only after the payment settled, so no zap is offered. */}
+              {conversation?.metadata?.composerNotice ||
+              conversation?.metadata
+                ?.withholdPrivateZaps ? null : canZapPrivately ? (
                 <ContextMenuItem onClick={openPrivateZapWindow}>
                   <Zap className="size-4 mr-2" />
                   Zap
