@@ -303,6 +303,8 @@ export interface ConcordAdoptionRow {
     epoch: string;
     address: string;
     convKey: string;
+    /** Who delivered it: one candidate per deliverer per epoch. */
+    deliverer?: string;
     retiredAt?: number;
   }>;
   /** The root epoch a rotation excluded us at, if one did. */

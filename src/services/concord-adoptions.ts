@@ -323,11 +323,15 @@ export function applyAdoption(
     held: Community["privateChannels"][number],
   ): Community["privateChannels"][number] {
     const idHex = bytesToHex(held.id);
-    const reads = new Set([
+    // An epoch read by a key needs no history; several read-only planes may
+    // stand for one epoch (one per deliverer), never the same address twice.
+    const keyed = new Set([
       held.epoch,
       ...(held.priors ?? []).map((p) => p.epoch),
-      ...(held.history ?? []).map((h) => h.epoch),
     ]);
+    const addresses = new Set(
+      (held.history ?? []).map((h) => `${h.epoch}:${h.address}`),
+    );
     const added: NonNullable<typeof held.history> = [];
     for (const h of row!.history ?? []) {
       if (h.idHex.toLowerCase() !== idHex) continue;
@@ -341,13 +345,14 @@ export function applyAdoption(
       if (
         epoch < 1n ||
         epoch >= held.epoch ||
-        reads.has(epoch) ||
+        keyed.has(epoch) ||
+        addresses.has(`${epoch}:${h.address}`) ||
         !convKey ||
         !/^[0-9a-f]{64}$/.test(h.address)
       ) {
         continue;
       }
-      reads.add(epoch);
+      addresses.add(`${epoch}:${h.address}`);
       added.push({
         epoch,
         address: h.address,

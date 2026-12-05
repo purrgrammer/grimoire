@@ -111,6 +111,7 @@ export function useConcordRekeyWatch(
       // epoch it reached is the one judged against. An adoption changes the
       // `Community`, so it reloads like a rotation. Never log what it threw.
       let owed = false;
+      let unsettled = false;
       try {
         if (!cancelled && folded.rolesV2) {
           const departures = await readDepartures(community, folded);
@@ -123,7 +124,9 @@ export function useConcordRekeyWatch(
             );
             // A read key owed doesn't poll sooner: nothing says anyone
             // will deliver it (grimoire itself delivers nothing), and each
-            // look re-reads the whole plane.
+            // look re-reads the whole plane. A fold that can't resolve this
+            // reader's permissions yet does: it settles in moments.
+            unsettled = !!read.unsettled;
             if (read.adopted && !cancelled) onAdopted();
           }
         }
@@ -150,7 +153,10 @@ export function useConcordRekeyWatch(
         if (!cancelled) console.debug("[concord] writer key watch failed");
       }
       if (!cancelled) {
-        timer = setTimeout(() => void round(), owed ? POLL_OWED_MS : POLL_MS);
+        timer = setTimeout(
+          () => void round(),
+          owed || unsettled ? POLL_OWED_MS : POLL_MS,
+        );
       }
     };
     void round();

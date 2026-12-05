@@ -235,6 +235,7 @@ describe("read-only history (CORD-03 §5)", () => {
       expect(Object.keys(h).sort()).toEqual([
         "address",
         "convKey",
+        "deliverer",
         "epoch",
         "idHex",
         "retiredAt",
@@ -379,6 +380,96 @@ describe("read-only history (CORD-03 §5)", () => {
     expect((await readAdoption(me, idHex))?.history).toHaveLength(1);
     await pruneAdoptions(me, new Set());
     expect(await readAdoption(me, idHex)).toBeUndefined();
+  });
+
+  it("routes no history address another plane uses: a writer address, another Channel's (review)", () => {
+    const other = random32();
+    const otherKey = random32();
+    const otherPlane = channelGroupKey(otherKey, other, 1n);
+    const writerPk = getPublicKey(generateSecretKey());
+    const c = community({
+      privateChannels: [
+        {
+          id: channelId,
+          key: keys[HELD],
+          epoch: BigInt(HELD),
+          name: "vault",
+          history: [
+            // Collides with another Channel's plane.
+            { epoch: 1n, address: otherPlane.pk, convKey: random32() },
+            // Collides with this Channel's own writer address.
+            { epoch: 2n, address: writerPk, convKey: random32() },
+          ],
+        },
+        { id: other, key: otherKey, epoch: 1n, name: "other" },
+      ],
+    });
+    const f = folded();
+    (f as { writers?: unknown }).writers = new Map([
+      [
+        channelHex,
+        {
+          windows: [
+            {
+              epoch: 1,
+              writer: writerPk,
+              from: 0,
+              root: 0,
+              stops: new Map(),
+            },
+          ],
+          openWindows: [],
+          active: {
+            epoch: 1,
+            writer: writerPk,
+            root: 0,
+            locked: false,
+            by: owner,
+          },
+        },
+      ],
+    ]);
+    const view = channelsView(c, f);
+    const vault = view.find((ch) => ch.idHex === channelHex)!;
+    expect(vault.streams.filter((s) => s.readOnly)).toEqual([]);
+    // The other Channel keeps its own plane.
+    const o = view.find((ch) => ch.idHex === bytesToHex(other))!;
+    expect(o.current.group.pk).toBe(otherPlane.pk);
+  });
+
+  it("keeps one candidate per deliverer for an epoch, so a first junk entry hides nothing (review)", async () => {
+    const junk = getPublicKey(generateSecretKey());
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        // An entitled member's junk, dated to arrive first.
+        await historyWrap({ epoch: 1, address: junk }),
+        await historyWrap({ epoch: 1, fromSk: ownerSk }),
+        await historyWrap({ epoch: 2 }),
+      ],
+    });
+    pool = new RelayPool();
+    expect((await watch()).adopted).toBe(true);
+    const row = await readAdoption(me, idHex);
+    const at1 = row!.history!.filter((h) => h.epoch === "1");
+    expect(at1.map((h) => h.address).sort()).toEqual(
+      [junk, plane(1).pk].sort(),
+    );
+    const c = applyAdoption(community(), row).community;
+    const pks = channelsView(c, folded())[0]
+      .streams.filter((s) => s.readOnly)
+      .map((s) => s.group.pk);
+    expect(pks).toContain(plane(1).pk);
+  });
+
+  it("says unsettled while the fold can't resolve this reader's permissions (app capture)", async () => {
+    relay = await startMockRelay({ kind: "paged", events: [] });
+    pool = new RelayPool();
+    const r = await watch(
+      community(),
+      (() => undefined) as unknown as typeof permissions,
+    );
+    expect(r).toEqual({ adopted: false, owed: false, unsettled: true });
   });
 
   it("is dropped with a Channel a rotation cut this reader from", () => {

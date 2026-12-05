@@ -202,6 +202,30 @@ export function owedReadChannels(
   return out;
 }
 
+/**
+ * Whether the fold can't yet say what this reader may do at some live
+ * Private Channel: its permissions there resolve to nothing.
+ */
+function readUnsettled(
+  folded: FoldedControl,
+  self: string,
+  overrides: Partial<Pick<ReadAdoptionAuthority, "permissions">> = {},
+): boolean {
+  if (!folded.rolesV2 && !overrides.permissions) return false;
+  if (self === folded.ownerHex) return false;
+  for (const def of folded.channels.values()) {
+    if (!def.isPrivate || def.deleted) continue;
+    const id = def.channelIdHex.toLowerCase();
+    const p = overrides.permissions
+      ? overrides.permissions(self)
+      : channelPermissionsOf(folded, id, self, {
+          creatorUnknown: "lower-bound",
+        });
+    if (p === undefined) return true;
+  }
+  return false;
+}
+
 // ── Custody ─────────────────────────────────────────────────────────────────
 
 /**
@@ -307,7 +331,7 @@ export async function watchReadDeliveries(
     pool?: RelayPool;
     overrides?: Partial<Pick<ReadAdoptionAuthority, "permissions">>;
   } = {},
-): Promise<{ adopted: boolean; owed: boolean }> {
+): Promise<{ adopted: boolean; owed: boolean; unsettled?: true }> {
   const nip44 = viewer.signer.nip44;
   const self = viewer.pubkey.toLowerCase();
   if (!nip44 || listCommunity.relays.length === 0) {
@@ -324,7 +348,14 @@ export async function watchReadDeliveries(
     row?.cuts,
     opts.overrides,
   );
-  if (owed.length === 0) return { adopted: false, owed: false };
+  if (owed.length === 0) {
+    // A fold that can't resolve this reader's permissions somewhere (one
+    // rehydrated without its Roles v2 state, say) owes nothing yet, but may
+    // in a moment: the caller looks again soon rather than at its slow poll.
+    return readUnsettled(folded, self, opts.overrides)
+      ? { adopted: false, owed: false, unsettled: true }
+      : { adopted: false, owed: false };
+  }
 
   let adopted = false;
   for (const target of owed) {
@@ -342,13 +373,15 @@ export async function watchReadDeliveries(
     // Several deliveries may answer at once: the newest admissible key wins;
     // per history epoch, the first that stands.
     let best: AdoptedReadKey | undefined;
-    const history = new Map<number, AdoptedHistory>();
+    const history: AdoptedHistory[] = [];
+    /** Per history epoch, the deliverers already kept from this pass. */
+    const taken = new Map<number, Set<string>>();
     const ctx = {
       self,
       nip44,
       target,
       budget: { decrypts: MAX_DECRYPTS_PER_CHANNEL },
-      taken: history,
+      taken,
     };
     registerStreamKeys([{ pk: plane.pk, sk: plane.sk }], community.relays);
     const onPage = async (page: NostrEvent[]) => {
@@ -357,8 +390,16 @@ export async function watchReadDeliveries(
         if (kept?.kind === "read" && (!best || kept.key.epoch > best.epoch)) {
           best = kept.key;
         }
-        if (kept?.kind === "history" && !history.has(kept.history.epoch)) {
-          history.set(kept.history.epoch, kept.history);
+        if (kept?.kind === "history") {
+          const by = taken.get(kept.history.epoch) ?? new Set<string>();
+          if (
+            !by.has(kept.history.deliverer) &&
+            by.size < MAX_HISTORY_CANDIDATES
+          ) {
+            by.add(kept.history.deliverer);
+            taken.set(kept.history.epoch, by);
+            history.push(kept.history);
+          }
         }
       }
     };
@@ -383,8 +424,8 @@ export async function watchReadDeliveries(
       adopted = true;
     }
     if (
-      history.size > 0 &&
-      (await storeHistory(viewer.pubkey, community, [...history.values()]))
+      history.length > 0 &&
+      (await storeHistory(viewer.pubkey, community, history))
     ) {
       adopted = true;
     }
@@ -431,15 +472,23 @@ export async function storeHistory(
             (c) => bytesToHex(c.id) === h.channelIdHex,
           );
           if (!held || BigInt(h.epoch) >= held.epoch) continue;
-          const reads = new Set<string>([
+          // An epoch read by a key needs no history.
+          const keyed = new Set<string>([
             String(held.epoch),
             ...(held.priors ?? []).map((p) => String(p.epoch)),
-            ...(held.history ?? []).map((x) => String(x.epoch)),
-            ...kept
-              .filter((x) => x.idHex === h.channelIdHex)
-              .map((x) => x.epoch),
           ]);
-          if (reads.has(String(h.epoch))) continue;
+          if (keyed.has(String(h.epoch))) continue;
+          const here = kept.filter(
+            (x) => x.idHex === h.channelIdHex && x.epoch === String(h.epoch),
+          );
+          if (
+            here.length >= MAX_HISTORY_CANDIDATES ||
+            here.some(
+              (x) => x.address === h.address || x.deliverer === h.deliverer,
+            )
+          ) {
+            continue;
+          }
           const later = (held.priors ?? [])
             .filter((p) => p.epoch > BigInt(h.epoch))
             .map((p) => p.retiredAt)
@@ -449,6 +498,7 @@ export async function storeHistory(
             epoch: String(h.epoch),
             address: h.address,
             convKey: bytesToHex(h.convKey),
+            deliverer: h.deliverer,
             retiredAt: Math.min(nowSecs, ...later),
           });
           changed = true;
@@ -481,6 +531,15 @@ export async function storeHistory(
  * it didn't open waits for the next pass.
  */
 const MAX_DECRYPTS_PER_CHANNEL = 8;
+
+/**
+ * Read-only planes kept per history epoch, one per deliverer. A history
+ * entry is its deliverer's word alone (nothing commits to an earlier
+ * epoch's address), so the first to arrive doesn't get to be the only one:
+ * an entitled member's junk, or a curated copy, sits beside an honest one
+ * instead of shutting it out.
+ */
+const MAX_HISTORY_CANDIDATES = 4;
 
 /** Wraps already opened and judged this session, by reader standing. */
 const judgedWraps = new Set<string>();
@@ -522,7 +581,7 @@ async function receiveDelivery(
     nip44: { decrypt(pubkey: string, ciphertext: string): Promise<string> };
     target: OwedPlane;
     budget: { decrypts: number };
-    taken: ReadonlyMap<number, AdoptedHistory>;
+    taken: ReadonlyMap<number, ReadonlySet<string>>;
   },
 ): Promise<Received | undefined> {
   try {
@@ -542,7 +601,8 @@ async function receiveDelivery(
       past &&
       (!historyEpochAdmissible(past.epoch, authority) ||
         !ctx.target.missingHistory.includes(past.epoch) ||
-        ctx.taken.has(past.epoch))
+        ctx.taken.get(past.epoch)?.has(past.deliverer) ||
+        (ctx.taken.get(past.epoch)?.size ?? 0) >= MAX_HISTORY_CANDIDATES)
     ) {
       return undefined;
     }
