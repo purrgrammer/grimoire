@@ -87,7 +87,10 @@ export async function syncChannel(
   const addresses = [
     ...(readByDate ? channel.streams : []).map((stream) => ({
       pk: stream.group.pk,
-      auth: true,
+      // A read-only history plane has no secret to answer AUTH with: "A
+      // relay that serves a plane only to a connection authenticated as its
+      // key can't serve read-only history" (CORD-03 §5).
+      auth: !stream.readOnly,
       until: readUntil,
       since: sealSince,
     })),

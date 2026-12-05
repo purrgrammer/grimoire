@@ -16,7 +16,7 @@
  * can rotate while identity stays fixed (CORD-02 §1–2).
  */
 
-import type { GroupKey } from "@/lib/concord/derive";
+import type { GroupKey, StreamKeyView } from "@/lib/concord/derive";
 import type { GitRepositoryAttachment } from "@/lib/concord/git";
 
 /** Protocol recommendation for a community's relay set (CORD-02 §6). */
@@ -139,6 +139,19 @@ export interface PrivateChannelKey {
    * cutoffs were recorded (those decode uncapped).
    */
   priors?: Array<{ key: Uint8Array; epoch: bigint; retiredAt?: number }>;
+  /**
+   * Earlier epochs held READ-ONLY (CORD-03 §5 Read Message History): each
+   * one's Chat Plane address and conversation key, delivered on the access
+   * plane, NEVER its secret. They find and open the Channel's history and
+   * can't sign a wrap into any past plane. `retiredAt` is a read cutoff, as
+   * on `priors`.
+   */
+  history?: Array<{
+    epoch: bigint;
+    address: string;
+    convKey: Uint8Array;
+    retiredAt?: number;
+  }>;
 }
 
 /** A held root-key epoch (the current one plus retained priors for history). */
@@ -249,7 +262,19 @@ export interface Channel {
    * retired epoch carries its rotation's publish time as `retiredAt` — the
    * decode path refuses anything sealed under it with a later `created_at`.
    */
-  streams: Array<{ epoch: bigint; group: GroupKey; retiredAt?: number }>;
+  streams: Array<{
+    epoch: bigint;
+    /**
+     * The plane as this reader holds it. A read-only history epoch
+     * (CORD-03 §5 Read Message History) carries its address and
+     * conversation key and NO secret: it can be found and opened, never
+     * signed into or authenticated as.
+     */
+    group: StreamKeyView;
+    retiredAt?: number;
+    /** A read-only history epoch: no secret, never AUTHed as. */
+    readOnly?: true;
+  }>;
   /** The current write coordinate. */
   current: { epoch: bigint; group: GroupKey };
   /**

@@ -33,14 +33,14 @@ where the gaps are.
 578 rules. Counted from the tables below. The tables are the audit at
 `bb70958`, re-scored for every PR since: #465–#471 (checked against the code
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
-of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, and read-key deliveries. Line numbers in untouched rows still refer
+of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries. Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 375 |
-| partial | 77 |
-| missing | 48 |
+| implemented | 377 |
+| partial | 76 |
+| missing | 47 |
 | divergent | 20 |
 | n/a | 58 |
 
@@ -50,7 +50,7 @@ Per section:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
 | 02 Communities | 121 | 91 | 12 | 6 | 3 | 9 | Community List fragment split on overflow |
-| 03 Channels | 66 | 32 | 16 | 10 | 5 | 3 | pre-conversion history in a converted Channel; Categories; access-plane history |
+| 03 Channels | 66 | 34 | 15 | 9 | 5 | 3 | pre-conversion history in a converted Channel; Categories |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 47 | 12 | 5 | 1 | 13 | role mentions, call moderation |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
@@ -437,6 +437,52 @@ Readings settled here, the library at `c2eb843` compared:
 18. Legacy Communities read no read-key deliveries: their fold resolves no
     Channel permissions and seals nothing, so no epoch is advertised.
 
+### Read-only history from the access plane (CORD-03 §5)
+
+"A member delivered a Channel's key while holding READ_MESSAGE_HISTORY
+there also receives every earlier epoch its deliverer holds, but
+read-only": one epoch per kind 3303 `["delivery", "history"]`, scope the
+Channel's history scope `sha256("concord/history-scope" ‖ channel_id)`,
+blob `history_scope ‖ epoch_be ‖ address ‖ conv_key`, 104 bytes
+(`parseHistoryDelivery`, `decodeHistoryBlob`). Read on the same plane pass
+as read keys: for a Channel this reader holds, every earlier epoch (at most
+1024 below) it reads by neither key nor history is looked for.
+
+**Checks** (`judgeHistoryDelivery`): the Channel is private by the fold;
+the reader is entitled with READ_MESSAGE_HISTORY ("Without the bit, history
+starts where access did"); the deliverer holds the Channel by the fold, as
+for keys, checked before the decrypt; the reader holds the Channel's key
+and the epoch is below it. The address must lift to a curve point; a
+72-byte key or another scope is refused by width and by the in-ciphertext
+scope, so "a history blob can't be spliced in as a current key".
+
+**What it can't do.** A history entry is an address and a conversation key:
+it is stored as such (`ConcordAdoptionRow.history`, hex), layered onto the
+held Channel (`PrivateChannelKey.history`), and becomes a stream whose
+`group` has no `sk` and is marked `readOnly`. `Channel.streams` now takes
+that read view (`StreamKeyView`); `current`, the only coordinate anything
+signs at, is always the held key's. A history plane is registered
+address-only and never AUTHed as: "A relay that serves a plane only to a
+connection authenticated as its key can't serve read-only history." The
+walk's writes and a read key's keep history rows, a row holding any is
+never spent, a cut Channel takes its history with it, and a leave drops
+it.
+
+Readings settled here, the library at `c2eb843` compared:
+
+19. History epochs start at 1. A history blob at epoch 0 (a converted
+    Channel's root era) is refused: that plane derives from a held root.
+20. The deliverer check for history is the key's (the owner, or VIEW_CHANNEL
+    there, or MANAGE_CHANNELS); the spec says "a deliverer its fold entitles
+    to the Channel". Library: the same.
+21. A history epoch keeps a read cutoff: this reader's clock, or the cutoff
+    of a later epoch it holds by key, whichever is earlier (an earlier epoch
+    retired first). The library sets none.
+22. A history entry can't be checked against anything. A wrong one names a
+    plane that opens nothing, or only what its deliverer wrote there itself
+    (a seal still names its real author). The first entry per epoch that
+    stands is kept; an epoch read by a key always wins.
+
 ### Slices
 
 1. **Dependency, this plan, the Roles v2 fold** (CORD-04 §1–§3). A Community
@@ -797,9 +843,9 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §4 | Deleting a Category unfiles Channels, ACL stays; new public Channel inside syncs | rule | missing | — | No Category entity or ACL sync. |
 | §5 | Key goes to exactly members whose resolved permissions hold VIEW_CHANNEL | rule | partial | `access-plane.ts` (`readerEntitled`); `concord-read-keys.ts`; `channel-access.ts:62-72` | Roles v2: a delivered read key is taken only by a reader holding VIEW_CHANNEL (and READ_MESSAGE_HISTORY) at the Channel by its own fold, a sealed Channel read as a lower bound (`channelPermissionsOf` `creatorUnknown`). Legacy Communities: entitlement is still a Role scoped to the Channel. Grimoire delivers no key (writer duty). |
 | §5 Delivery | Path 1: Direct Invite bundle carries newly entitled keys | rule | partial | `concord-invites.ts:135-180`; `invite.ts:375-410` | Bundle keys adopted on epoch monotonicity alone; sender's entitlement / channel possession / ban status unchecked. |
-| §5 Delivery | Path 2: access plane `group_key("concord/channel-access", root, channel_id, root_epoch)`, kind 3303 `["delivery","access"]`, one blob per recipient | rule | partial | `derive.ts` (`accessGroupKey`); `access-plane.ts`; `concord-writer-keys.ts`; `concord-read-keys.ts` | The plane is derived (spec vector A.6 pinned) and read for writer, certifier and read-key (Channel-scope) deliveries, located by `recipient-pseudonym` under the deliverer's key. `history` deliveries are not read yet; grimoire delivers nothing. |
+| §5 Delivery | Path 2: access plane `group_key("concord/channel-access", root, channel_id, root_epoch)`, kind 3303 `["delivery","access"]`, one blob per recipient | rule | implemented | `derive.ts` (`accessGroupKey`); `access-plane.ts`; `concord-writer-keys.ts`; `concord-read-keys.ts` | The plane is derived (spec vector A.6 pinned) and read for every delivery form: writer, certifier, read key (Channel scope) and read-only history, each located by `recipient-pseudonym` under the deliverer's key. Grimoire delivers nothing (writer duty). |
 | §5 Delivery | Adopt only if own fold says entitled, deliverer "holds the key's Channel and hasn't banned", epoch ≤1024 past held; "a delivery is never a rotation" | rule | implemented | `access-plane.ts` (`judgeReadDelivery`, `readDelivererCanServe`, `readEpochAdmissible`, `parseReadDelivery`); `concord-read-keys.ts`; `concord-rekey-watch.ts:570-585`; `access-plane-read.test.ts`, `concord-read-keys.test.ts` | A read key is taken only by a reader its fold entitles (VIEW_CHANNEL with READ_MESSAGE_HISTORY), from the owner or an unbanned present member holding VIEW_CHANNEL there or MANAGE_CHANNELS (checked before the decrypt), at an epoch above the held one, ≤1024 past it, ≤1 past what the walk reached (held or sealed edition's epoch), not below the sealed edition's, above any cut. A delivery is never read as a rotation: one carrying `prevepoch`, `prevcommit`, `chunk` or `sever` is refused outright, and nothing it omits removes anyone. Readings 13–18 above. |
-| §5 Read Message History | Read-only blobs `["delivery","history"]`, history scope, 104-byte form, only from an entitled deliverer; without the bit history starts at access | rule | missing | `derive.ts:179-187` (a secret-less `GroupKey` view exists but nothing feeds it) | — |
+| §5 Read Message History | Read-only blobs `["delivery","history"]`, history scope, 104-byte form, only from an entitled deliverer; without the bit history starts at access | rule | implemented | `access-plane.ts` (`parseHistoryDelivery`, `decodeHistoryBlob`, `judgeHistoryDelivery`); `concord-read-keys.ts` (`storeHistory`); `concord-adoptions.ts` (`applyAdoption`); `channels.ts` (`historyStreamsOf`); `access-plane-history.test.ts`, `concord-history-keys.test.ts` | Reader side: an earlier epoch's address and conversation key, from a deliverer the fold lets hold the Channel, for a reader holding READ_MESSAGE_HISTORY and the Channel's key, below its epoch; kept and read as a stream with no secret, never AUTHed as, never a write coordinate. A reader without the bit looks for none (and takes no delivered key, row above). Readings 19–22. |
 | §5 Revocation | Loser of VIEW_CHANNEL cut by rekey; MUST NOT publish a change you can't key; outranking backstop rotates | MUST | implemented | `concord-rekey-watch.ts:654-672`; `concord-adoptions.ts:220-229`; tests `concord-adoptions.test.ts:302,311`, `rekey-watch.test.ts:547` | Reader-side cut; exclusion only honoured from a rotator who strictly outranks the member (CORD-06). Writer duties n/a. |
 
 ## CORD-04 Roles, §1–§5

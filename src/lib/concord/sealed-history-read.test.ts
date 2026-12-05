@@ -134,9 +134,9 @@ async function chat(
   author: Actor,
   ms: number,
   content: string,
-  signer: GroupKey = channel.streams[0].group,
+  signer: GroupKey = channel.streams[0].group as GroupKey,
 ): Promise<NostrEvent> {
-  const read = channel.streams[0].group;
+  const read = channel.streams[0].group as GroupKey;
   const rumor = buildRumor({
     kind: KIND_MESSAGE,
     content,
@@ -162,7 +162,7 @@ async function page(
   },
   opts: { kind?: number; channelIdHex?: string; signer?: GroupKey } = {},
 ): Promise<NostrEvent> {
-  const read = channel.streams[0].group;
+  const read = channel.streams[0].group as GroupKey;
   const rumor = buildRumor({
     kind: opts.kind ?? KIND_SEAL_PAGE,
     content: JSON.stringify({ ...body, ids: body.ids.join("") }),
@@ -596,7 +596,7 @@ describe("sealed history paging, second review", () => {
     const recent = await chat(keys, actor(), run - 5 * MIN, "recent");
     // A reaction, dated below `recent`: a seal lists what stands, reactions
     // included, but it is no timeline row.
-    const read = keys.streams[0].group;
+    const read = keys.streams[0].group as GroupKey;
     const reactor = actor();
     const reaction = redated(
       wrapSeal(

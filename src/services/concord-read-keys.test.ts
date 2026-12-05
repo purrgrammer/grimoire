@@ -217,7 +217,8 @@ describe("watchReadDeliveries", () => {
       events: [await deliveryWrap({})],
     });
     pool = new RelayPool();
-    expect(await watch()).toEqual({ adopted: true, owed: false });
+    // Epoch 1's history is still owed: this reader holds READ_MESSAGE_HISTORY.
+    expect(await watch()).toEqual({ adopted: true, owed: true });
 
     const row = await readAdoption(me, idHex);
     expect(row?.channels).toEqual([
@@ -236,9 +237,17 @@ describe("watchReadDeliveries", () => {
       channelGroupKey(readKey, channelId, BigInt(EPOCH)).pk,
     );
 
-    // Held now: the next pass asks no relay.
+    // Held now: a reader without READ_MESSAGE_HISTORY looks for nothing
+    // more ("history starts where access did"), so asks no relay.
     const reqs = relay.reqCount();
-    expect(await watch(c)).toEqual({ adopted: false, owed: false });
+    expect(
+      await watchReadDeliveries(c, folded(), viewer, new Map(), {
+        pool,
+        overrides: {
+          permissions: (m) => (m === me ? VIEW : permissions(m)),
+        },
+      }),
+    ).toEqual({ adopted: false, owed: false });
     expect(relay.reqCount()).toBe(reqs);
   });
 

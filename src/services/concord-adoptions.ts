@@ -70,6 +70,9 @@ export async function writeAdoption(
         roots: patch.roots ?? prior?.roots ?? [],
         channels: patch.channels ?? prior?.channels ?? [],
         cuts: patch.cuts ?? prior?.cuts ?? [],
+        ...((patch.history ?? prior?.history)?.length
+          ? { history: patch.history ?? prior?.history }
+          : {}),
         ...((patch.excludedAtEpoch ?? prior?.excludedAtEpoch)
           ? { excludedAtEpoch: patch.excludedAtEpoch ?? prior?.excludedAtEpoch }
           : {}),
@@ -309,6 +312,54 @@ export function applyAdoption(
     out = { ...out, privateChannels: channels };
   }
 
+  // ── Read-only history (CORD-03 §5) ──
+  // Layered onto a Channel this account holds, for epochs below its current
+  // one that it reads by no key: address and conversation key only. A
+  // Channel it no longer holds (cut, or never held) takes none.
+  if (row.history?.length) {
+    out = { ...out, privateChannels: out.privateChannels.map(layerHistory) };
+  }
+  function layerHistory(
+    held: Community["privateChannels"][number],
+  ): Community["privateChannels"][number] {
+    const idHex = bytesToHex(held.id);
+    const reads = new Set([
+      held.epoch,
+      ...(held.priors ?? []).map((p) => p.epoch),
+      ...(held.history ?? []).map((h) => h.epoch),
+    ]);
+    const added: NonNullable<typeof held.history> = [];
+    for (const h of row!.history ?? []) {
+      if (h.idHex.toLowerCase() !== idHex) continue;
+      let epoch: bigint;
+      try {
+        epoch = BigInt(h.epoch);
+      } catch {
+        continue;
+      }
+      const convKey = key32(h.convKey);
+      if (
+        epoch < 1n ||
+        epoch >= held.epoch ||
+        reads.has(epoch) ||
+        !convKey ||
+        !/^[0-9a-f]{64}$/.test(h.address)
+      ) {
+        continue;
+      }
+      reads.add(epoch);
+      added.push({
+        epoch,
+        address: h.address,
+        convKey,
+        ...(h.retiredAt !== undefined ? { retiredAt: h.retiredAt } : {}),
+      });
+    }
+    return added.length > 0
+      ? { ...held, history: [...(held.history ?? []), ...added] }
+      : held;
+  }
+
   // ── What can never be "spent" ──
   //
   // `spent` means the LIST HAS CAUGHT UP, so the cached copy can go. Two kinds
@@ -325,6 +376,8 @@ export function applyAdoption(
   //     roots and no channels — so it was written and deleted on alternate
   //     passes, forever, and could never be read by anything.
   if (row.cuts.length > 0 || row.excludedAtEpoch !== undefined) spent = false;
+  // Read-only history never reaches the list either.
+  if (row.history?.length) spent = false;
 
   return { community: out, spent };
 }

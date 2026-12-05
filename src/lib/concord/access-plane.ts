@@ -227,7 +227,7 @@ export function parseWriterDelivery(
 /** The blob at `recipient`'s locator, if the delivery holds one. */
 export function blobFor(
   delivery: Pick<
-    WriterDelivery | ReadKeyDelivery,
+    WriterDelivery | ReadKeyDelivery | HistoryDelivery,
     "deliverer" | "channelIdHex" | "kind" | "epoch" | "blobs"
   >,
   recipient: string,
@@ -728,4 +728,168 @@ export function judgeReadDelivery(
     deliverer: delivery.deliverer,
     deliveredAt: delivery.createdAt,
   };
+}
+
+// ── Read-only history (CORD-03 §5 Read Message History) ────────────────────
+
+/** "60 of the 104-byte history form" are sent; a reader accepts 120 still. */
+const HISTORY_BLOB_BYTES = 104;
+
+/**
+ * A history delivery, as its wire says; no verdict yet. One earlier epoch
+ * per event, scope the Channel's history scope, blob `history_scope ‖
+ * epoch_be ‖ address ‖ conv_key`: the epoch's Chat Plane address and
+ * conversation key, never its secret.
+ */
+export interface HistoryDelivery {
+  deliverer: string;
+  channelIdHex: string;
+  kind: "history";
+  epoch: number;
+  blobs: RekeyBlob[];
+  ms: number;
+}
+
+/**
+ * Read one opened access-plane event as a history delivery for this
+ * Channel. Anything else answers `undefined`: a rotation-shaped 3303, a
+ * plaintext seal, form `access`, another scope, a `writer` tag, epoch 0 (a
+ * Private Channel's epochs start at 1), a repeated singleton, >120 blobs.
+ */
+export function parseHistoryDelivery(
+  opened: Pick<
+    OpenedEvent,
+    "author" | "kind" | "tags" | "content" | "ms" | "sealKind"
+  >,
+  channelIdHex: string,
+): HistoryDelivery | undefined {
+  if (!HEX32.test(channelIdHex)) return undefined;
+  if (opened.kind !== KIND_REKEY) return undefined;
+  if (opened.sealKind !== KIND_SEAL_ENCRYPTED) return undefined;
+  if (typeof opened.author !== "string" || !HEX32.test(opened.author)) {
+    return undefined;
+  }
+  if (!Array.isArray(opened.tags)) return undefined;
+  const singleton = new Map<string, string>();
+  for (const tag of opened.tags) {
+    if (!Array.isArray(tag) || tag.some((v) => typeof v !== "string")) {
+      continue;
+    }
+    const [name, value] = tag;
+    if (["prevepoch", "prevcommit", "chunk", "sever"].includes(name)) {
+      return undefined;
+    }
+    if (["scope", "newepoch", "delivery", "writer"].includes(name)) {
+      if (tag.length !== 2 || singleton.has(name)) return undefined;
+      singleton.set(name, value);
+    }
+  }
+  const channel = channelIdHex.toLowerCase();
+  if (singleton.get("delivery") !== "history") return undefined;
+  if (singleton.has("writer")) return undefined;
+  if (
+    singleton.get("scope")?.toLowerCase() !==
+    bytesToHex(deliveryScopeId(channel, "history"))
+  ) {
+    return undefined;
+  }
+  const epoch = parseDecimal(singleton.get("newepoch"));
+  if (epoch === undefined || epoch < 1) return undefined;
+  const blobs = parseBlobs(opened.content);
+  if (!blobs) return undefined;
+  return {
+    deliverer: opened.author.toLowerCase(),
+    channelIdHex: channel,
+    kind: "history",
+    epoch,
+    blobs,
+    ms: opened.ms,
+  };
+}
+
+/** A read-only plane: where to find it and how to open it. Never a secret. */
+export interface HistoryPlane {
+  /** The epoch's Chat Plane address (x-only hex). */
+  address: string;
+  convKey: Uint8Array;
+}
+
+/**
+ * Decode a history blob's NIP-44 plaintext: canonical padded base64 of
+ * exactly 104 bytes, its scope the Channel's history scope and its epoch the
+ * delivery's, its address a point on the curve. A 72-byte blob (a key) is
+ * refused by width, so a history blob can't be spliced in as a current key
+ * nor a key as history.
+ */
+export function decodeHistoryBlob(
+  plaintext: string,
+  delivery: Pick<HistoryDelivery, "channelIdHex" | "epoch">,
+): HistoryPlane | undefined {
+  if (typeof plaintext !== "string" || plaintext.length !== 140) {
+    return undefined;
+  }
+  let bytes: Uint8Array;
+  try {
+    bytes = base64ToBytes(plaintext);
+  } catch {
+    return undefined;
+  }
+  if (bytes.length !== HISTORY_BLOB_BYTES) return undefined;
+  if (btoaBytes(bytes) !== plaintext) return undefined;
+  const scope = deliveryScopeId(delivery.channelIdHex, "history");
+  for (let i = 0; i < 32; i++) if (bytes[i] !== scope[i]) return undefined;
+  const epoch = new DataView(bytes.buffer, bytes.byteOffset + 32, 8);
+  if (epoch.getBigUint64(0) !== BigInt(delivery.epoch)) return undefined;
+  const address = bytesToHex(bytes.slice(40, 72));
+  try {
+    // An x-only address must lift to a curve point (BIP-340).
+    schnorr.utils.lift_x(BigInt(`0x${address}`));
+  } catch {
+    return undefined;
+  }
+  return { address, convKey: bytes.slice(72, 104) };
+}
+
+/** What a reader keeps from one history delivery. */
+export interface AdoptedHistory extends HistoryPlane {
+  channelIdHex: string;
+  epoch: number;
+  deliverer: string;
+}
+
+/**
+ * Whether this reader keeps the read-only history a delivery hands it
+ * (CORD-03 §5): the Channel is private by the fold; the reader is entitled
+ * with READ_MESSAGE_HISTORY ("Without the bit, history starts where access
+ * did"); the deliverer holds the Channel by the fold ("A reader takes
+ * history only from a deliverer its fold entitles to the Channel"); the
+ * reader holds the Channel's key, and the epoch is an earlier one, at most
+ * 1024 below it. An epoch it already reads is the caller's to skip.
+ */
+export function judgeHistoryDelivery(
+  delivery: HistoryDelivery,
+  plane: HistoryPlane,
+  a: ReadAdoptionAuthority,
+): AdoptedHistory | undefined {
+  if (!a.privateChannel || plane.convKey.length !== 32) return undefined;
+  if (!readerEntitled(a)) return undefined;
+  if (!readDelivererCanServe(delivery, a)) return undefined;
+  if (!historyEpochAdmissible(delivery.epoch, a)) return undefined;
+  return {
+    channelIdHex: delivery.channelIdHex,
+    epoch: delivery.epoch,
+    address: plane.address,
+    convKey: plane.convKey,
+    deliverer: delivery.deliverer,
+  };
+}
+
+/** An earlier epoch of a Channel this reader holds, ≤1024 below it. */
+export function historyEpochAdmissible(
+  epoch: number,
+  a: Pick<ReadAdoptionAuthority, "heldEpoch">,
+): boolean {
+  if (!Number.isSafeInteger(epoch) || epoch < 1) return false;
+  if (a.heldEpoch < 1 || epoch >= a.heldEpoch) return false;
+  return a.heldEpoch - epoch <= READ_DELIVERY_MAX_JUMP;
 }

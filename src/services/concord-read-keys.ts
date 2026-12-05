@@ -27,11 +27,17 @@ import type { Filter, NostrEvent } from "nostr-tools";
 import {
   blobFor,
   decodeDeliveredSecret,
+  decodeHistoryBlob,
+  historyEpochAdmissible,
+  judgeHistoryDelivery,
   judgeReadDelivery,
+  parseHistoryDelivery,
   parseReadDelivery,
+  READ_DELIVERY_MAX_JUMP,
   readDelivererCanServe,
   readEpochAdmissible,
   readerEntitled,
+  type AdoptedHistory,
   type AdoptedReadKey,
   type ReadAdoptionAuthority,
 } from "@/lib/concord/access-plane";
@@ -130,12 +136,26 @@ export function readAuthority(
   };
 }
 
+/** One Channel's plane, and what this reader still looks for on it. */
+export interface OwedPlane {
+  channelIdHex: string;
+  authority: ReadAdoptionAuthority;
+  /** Its current key (the sealed edition's epoch isn't held). */
+  wantKey: boolean;
+  /** Earlier epochs it reads by no key and no history yet (CORD-03 §5). */
+  missingHistory: number[];
+}
+
 /**
- * The Private Channels whose current key this reader is owed: the fold
- * defines them private and live, their sealed edition names an epoch above
- * the one held (none held counts as 0), that epoch is one this reader could
- * adopt, and the reader is entitled. Roles v2 only: a legacy fold resolves
- * no Channel permissions and seals nothing.
+ * The Private Channels whose access plane this reader has a reason to read,
+ * and what for. Roles v2 only: a legacy fold resolves no Channel
+ * permissions and seals nothing. The reader must be entitled (VIEW_CHANNEL
+ * with READ_MESSAGE_HISTORY) and the fold must define the Channel private
+ * and live; then:
+ * - the current key, when the sealed edition names an epoch above the held
+ *   one (none held counts as 0) that this reader could adopt;
+ * - read-only history, for a Channel it holds, of every earlier epoch (at
+ *   most 1024 below the held one) it reads by neither key nor history.
  */
 export function owedReadChannels(
   community: Community,
@@ -144,12 +164,9 @@ export function owedReadChannels(
   departures: ReadonlyMap<string, readonly WriterDepartureSpan[]>,
   cuts: ConcordAdoptionRow["cuts"] = [],
   overrides: Partial<Pick<ReadAdoptionAuthority, "permissions">> = {},
-): Array<{ channelIdHex: string; authority: ReadAdoptionAuthority }> {
+): OwedPlane[] {
   if (!folded.rolesV2 && !overrides.permissions) return [];
-  const out: Array<{
-    channelIdHex: string;
-    authority: ReadAdoptionAuthority;
-  }> = [];
+  const out: OwedPlane[] = [];
   for (const def of folded.channels.values()) {
     const id = def.channelIdHex.toLowerCase();
     if (!def.isPrivate || def.deleted || !/^[0-9a-f]{64}$/.test(id)) continue;
@@ -162,10 +179,25 @@ export function owedReadChannels(
       cuts,
       overrides,
     );
-    if (a.advertisedEpoch === undefined) continue;
-    if (!readEpochAdmissible(a.advertisedEpoch, a)) continue;
-    if (!readerEntitled(a)) continue;
-    out.push({ channelIdHex: id, authority: a });
+    if (!a.privateChannel || !readerEntitled(a)) continue;
+    const wantKey =
+      a.advertisedEpoch !== undefined &&
+      readEpochAdmissible(a.advertisedEpoch, a);
+    const missingHistory: number[] = [];
+    const held = community.privateChannels.find((c) => bytesToHex(c.id) === id);
+    if (held && a.heldEpoch >= 2) {
+      const reads = new Set<number>([
+        a.heldEpoch,
+        ...(held.priors ?? []).map((p) => Number(p.epoch)),
+        ...(held.history ?? []).map((h) => Number(h.epoch)),
+      ]);
+      const floor = Math.max(1, a.heldEpoch - READ_DELIVERY_MAX_JUMP);
+      for (let e = a.heldEpoch - 1; e >= floor; e--) {
+        if (!reads.has(e)) missingHistory.push(e);
+      }
+    }
+    if (!wantKey && missingHistory.length === 0) continue;
+    out.push({ channelIdHex: id, authority: a, wantKey, missingHistory });
   }
   return out;
 }
@@ -238,6 +270,7 @@ export async function storeReadKey(
           roots: prior?.roots ?? [],
           channels,
           cuts: prior?.cuts ?? [],
+          ...(prior?.history?.length ? { history: prior.history } : {}),
           ...(prior?.excludedAtEpoch
             ? { excludedAtEpoch: prior.excludedAtEpoch }
             : {}),
@@ -262,8 +295,8 @@ export interface ReadKeyViewer {
 
 /**
  * One pass over every owed Channel's access plane. Answers `adopted` when a
- * key was kept (the caller reloads the Community), `owed` while some
- * Channel's key is still missing.
+ * key or history was kept (the caller reloads the Community), `owed` while
+ * some Channel still has something to look for.
  */
 export async function watchReadDeliveries(
   listCommunity: Community,
@@ -294,7 +327,8 @@ export async function watchReadDeliveries(
   if (owed.length === 0) return { adopted: false, owed: false };
 
   let adopted = false;
-  for (const { channelIdHex, authority } of owed) {
+  for (const target of owed) {
+    const { channelIdHex } = target;
     let plane: GroupKey;
     try {
       plane = accessGroupKey(
@@ -305,19 +339,27 @@ export async function watchReadDeliveries(
     } catch {
       continue;
     }
-    // Several deliveries may answer at once; the newest admissible wins.
+    // Several deliveries may answer at once: the newest admissible key wins;
+    // per history epoch, the first that stands.
     let best: AdoptedReadKey | undefined;
-    const budget = { decrypts: MAX_DECRYPTS_PER_CHANNEL };
+    const history = new Map<number, AdoptedHistory>();
+    const ctx = {
+      self,
+      nip44,
+      target,
+      budget: { decrypts: MAX_DECRYPTS_PER_CHANNEL },
+      taken: history,
+    };
     registerStreamKeys([{ pk: plane.pk, sk: plane.sk }], community.relays);
     const onPage = async (page: NostrEvent[]) => {
       for (const wrap of page) {
-        const kept = await receiveReadDelivery(wrap, plane, channelIdHex, {
-          self,
-          nip44,
-          authority,
-          budget,
-        });
-        if (kept && (!best || kept.epoch > best.epoch)) best = kept;
+        const kept = await receiveDelivery(wrap, plane, ctx);
+        if (kept?.kind === "read" && (!best || kept.key.epoch > best.epoch)) {
+          best = kept.key;
+        }
+        if (kept?.kind === "history" && !history.has(kept.history.epoch)) {
+          history.set(kept.history.epoch, kept.history);
+        }
       }
     };
     await Promise.all(
@@ -340,6 +382,12 @@ export async function watchReadDeliveries(
     if (best && (await storeReadKey(viewer.pubkey, community, best))) {
       adopted = true;
     }
+    if (
+      history.size > 0 &&
+      (await storeHistory(viewer.pubkey, community, [...history.values()]))
+    ) {
+      adopted = true;
+    }
   }
   if (!adopted) return { adopted: false, owed: true };
   const after = await readAdoption(viewer.pubkey, listCommunity.idHex);
@@ -352,6 +400,78 @@ export async function watchReadDeliveries(
     opts.overrides,
   );
   return { adopted, owed: still.length > 0 };
+}
+
+/**
+ * Keep read-only history: per Channel and epoch, the address and
+ * conversation key, never a secret. Only for a Channel still held at an
+ * epoch above, an epoch read by nothing yet, the first one kept. Each is
+ * retired no later than this reader's clock, nor than any later epoch it
+ * holds (an earlier epoch retired first). Answers whether anything changed.
+ */
+export async function storeHistory(
+  pubkey: string,
+  community: Community,
+  entries: AdoptedHistory[],
+): Promise<boolean> {
+  const idHex = community.idHex;
+  try {
+    return await db.transaction(
+      "rw",
+      db.concordAdoptions,
+      db.concordCommunities,
+      async () => {
+        if (!(await db.concordCommunities.get([pubkey, idHex]))) return false;
+        const prior = await db.concordAdoptions.get([pubkey, idHex]);
+        const kept = [...(prior?.history ?? [])];
+        const nowSecs = Math.floor(Date.now() / 1000);
+        let changed = false;
+        for (const h of entries) {
+          const held = community.privateChannels.find(
+            (c) => bytesToHex(c.id) === h.channelIdHex,
+          );
+          if (!held || BigInt(h.epoch) >= held.epoch) continue;
+          const reads = new Set<string>([
+            String(held.epoch),
+            ...(held.priors ?? []).map((p) => String(p.epoch)),
+            ...(held.history ?? []).map((x) => String(x.epoch)),
+            ...kept
+              .filter((x) => x.idHex === h.channelIdHex)
+              .map((x) => x.epoch),
+          ]);
+          if (reads.has(String(h.epoch))) continue;
+          const later = (held.priors ?? [])
+            .filter((p) => p.epoch > BigInt(h.epoch))
+            .map((p) => p.retiredAt)
+            .filter((t): t is number => typeof t === "number");
+          kept.push({
+            idHex: h.channelIdHex,
+            epoch: String(h.epoch),
+            address: h.address,
+            convKey: bytesToHex(h.convKey),
+            retiredAt: Math.min(nowSecs, ...later),
+          });
+          changed = true;
+        }
+        if (!changed) return false;
+        await db.concordAdoptions.put({
+          pubkey,
+          idHex,
+          roots: prior?.roots ?? [],
+          channels: prior?.channels ?? [],
+          cuts: prior?.cuts ?? [],
+          history: kept,
+          ...(prior?.excludedAtEpoch
+            ? { excludedAtEpoch: prior.excludedAtEpoch }
+            : {}),
+          updatedAt: Date.now(),
+        });
+        return true;
+      },
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -385,46 +505,69 @@ function standingOf(a: ReadAdoptionAuthority): string {
   ].join("|");
 }
 
+type Received =
+  | { kind: "read"; key: AdoptedReadKey }
+  | { kind: "history"; history: AdoptedHistory };
+
 /**
- * Open one wrap from the plane and judge what it hands this reader. Every
- * failure is silent and final for this wrap.
+ * Open one wrap from the plane and judge what it hands this reader: its
+ * current key, or an earlier epoch's read-only history. Every failure is
+ * silent and final for this wrap.
  */
-async function receiveReadDelivery(
+async function receiveDelivery(
   wrap: NostrEvent,
   plane: GroupKey,
-  channelIdHex: string,
   ctx: {
     self: string;
     nip44: { decrypt(pubkey: string, ciphertext: string): Promise<string> };
-    authority: ReadAdoptionAuthority;
+    target: OwedPlane;
     budget: { decrypts: number };
+    taken: ReadonlyMap<number, AdoptedHistory>;
   },
-): Promise<AdoptedReadKey | undefined> {
+): Promise<Received | undefined> {
   try {
+    const { authority, channelIdHex } = ctx.target;
     const opened = openWrap(wrap, plane);
-    const delivery = parseReadDelivery(opened, channelIdHex);
+    const read = ctx.target.wantKey
+      ? parseReadDelivery(opened, channelIdHex)
+      : undefined;
+    const past = read ? undefined : parseHistoryDelivery(opened, channelIdHex);
+    const delivery = read ?? past;
     if (!delivery) return undefined;
     // Cheap checks before the pairwise decrypt (one signer round-trip): a
-    // flood sealed by throwaway keys, or at epochs this reader would never
-    // take, costs the signer nothing.
-    if (!readEpochAdmissible(delivery.epoch, ctx.authority)) return undefined;
-    if (!readDelivererCanServe(delivery, ctx.authority)) return undefined;
+    // flood sealed by throwaway keys, at epochs this reader would never
+    // take, or of history it already reads, costs the signer nothing.
+    if (read && !readEpochAdmissible(read.epoch, authority)) return undefined;
+    if (
+      past &&
+      (!historyEpochAdmissible(past.epoch, authority) ||
+        !ctx.target.missingHistory.includes(past.epoch) ||
+        ctx.taken.has(past.epoch))
+    ) {
+      return undefined;
+    }
+    if (!readDelivererCanServe(delivery, authority)) return undefined;
     const blob = blobFor(delivery, ctx.self);
     if (!blob) return undefined;
     // Once a session per wrap and reader standing, remembered BEFORE the
     // signer is asked: a blob that doesn't open, or a prompt the user turned
     // down, is not asked again every poll, and the same wrap served by two
     // relays at once is decrypted once.
-    const memo = `${ctx.self}|${wrap.id}|${standingOf(ctx.authority)}`;
+    const memo = `${ctx.self}|${wrap.id}|${standingOf(authority)}`;
     if (judgedWraps.has(memo)) return undefined;
     if (ctx.budget.decrypts <= 0) return undefined;
     ctx.budget.decrypts--;
     if (judgedWraps.size >= JUDGED_CAP) judgedWraps.clear();
     judgedWraps.add(memo);
     const plaintext = await ctx.nip44.decrypt(delivery.deliverer, blob.wrapped);
-    const key = decodeDeliveredSecret(plaintext, delivery);
-    if (!key) return undefined;
-    return judgeReadDelivery(delivery, key, ctx.authority);
+    if (read) {
+      const key = decodeDeliveredSecret(plaintext, read);
+      const adopted = key && judgeReadDelivery(read, key, authority);
+      return adopted ? { kind: "read", key: adopted } : undefined;
+    }
+    const histPlane = decodeHistoryBlob(plaintext, past!);
+    const kept = histPlane && judgeHistoryDelivery(past!, histPlane, authority);
+    return kept ? { kind: "history", history: kept } : undefined;
   } catch {
     return undefined;
   }
