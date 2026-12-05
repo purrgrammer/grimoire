@@ -96,6 +96,30 @@ export async function clearAdoptions(
   }
 }
 
+/**
+ * Drop the adoptions of Communities no longer in the list: their roots and
+ * channel keys, rotated or delivered (CORD-03 §5), are key material held
+ * only while the Community is.
+ */
+export async function pruneAdoptions(
+  pubkey: string,
+  liveIds: ReadonlySet<string>,
+): Promise<void> {
+  try {
+    const rows = await db.concordAdoptions
+      .where("pubkey")
+      .equals(pubkey)
+      .toArray();
+    for (const row of rows) {
+      if (!liveIds.has(row.idHex)) {
+        await db.concordAdoptions.delete([pubkey, row.idHex]);
+      }
+    }
+  } catch {
+    // Best effort.
+  }
+}
+
 // ── The merge ────────────────────────────────────────────────────────────────
 
 const lowerHex = (hex: string) => hex.toLowerCase();

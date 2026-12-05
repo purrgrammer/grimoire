@@ -410,6 +410,45 @@ describe("where §8 must not judge (review of #478)", () => {
     expect(m.canReact?.(actor().pk) ?? true).toBe(true);
   });
 
+  it("resolves a LOWER BOUND there on request: an allow admits, nobody else is (CORD-03 §5)", () => {
+    const c = v2Community();
+    const b = base(c);
+    const channel = random32();
+    const member = actor();
+    const sealed = c.edition({
+      vsk: "2",
+      eid: channel,
+      content: { name: "mods", private: true },
+      by: c.owner,
+    }).event;
+    const allow = c.edition({
+      vsk: "14",
+      eid: aclEid(c.cid, channel, "member", hexToBytes(member.pk)),
+      content: {
+        scope: bytesToHex(channel),
+        target: { kind: "member", id: member.pk },
+        allow: (
+          Permissions.VIEW_CHANNEL | Permissions.READ_MESSAGE_HISTORY
+        ).toString(),
+        deny: "0",
+      },
+      by: c.owner,
+    }).event;
+    const folded = fold(c, [...b.events, sealed, allow]);
+    const ch = bytesToHex(channel);
+    const lower = { creatorUnknown: "lower-bound" } as const;
+    // Default: unknown.
+    expect(channelPermissionsOf(folded, ch, member.pk)).toBeUndefined();
+    const p = channelPermissionsOf(folded, ch, member.pk, lower);
+    expect(p! & Permissions.VIEW_CHANNEL).toBe(Permissions.VIEW_CHANNEL);
+    expect(p! & Permissions.READ_MESSAGE_HISTORY).toBe(
+      Permissions.READ_MESSAGE_HISTORY,
+    );
+    // "A Private Channel is closed to @everyone": no allow, no VIEW_CHANNEL.
+    const other = channelPermissionsOf(folded, ch, actor().pk, lower);
+    expect(other! & Permissions.VIEW_CHANNEL).toBe(0n);
+  });
+
   it("collapses by SEND_MESSAGES only what a Writers ledger hands the Roster", () => {
     const c = v2Community();
     const a = announcements(c);

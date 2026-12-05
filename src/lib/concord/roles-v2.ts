@@ -411,6 +411,7 @@ export function channelPermissionsOf(
   folded: FoldedControl,
   channelIdHex: string,
   memberHex: string,
+  opts: { creatorUnknown?: "lower-bound" } = {},
 ): bigint | undefined {
   const state = states.get(folded);
   if (!state || !engine) return undefined;
@@ -419,8 +420,15 @@ export function channelPermissionsOf(
   // A Private Channel opens to its sealed `creator` (CORD-04 §8). Only a seal
   // this client opened names one; an unopened seal, or a plain private body
   // (CORD-03 §2 seals v2 private metadata), reads the creator as nobody and
-  // the library would deny them. Unknown, not a deny.
-  if (!channel || (channel.private && !sealOpened(channel))) return undefined;
+  // the library would deny them. Unknown, not a deny — unless the caller
+  // asks for the LOWER BOUND: the creator rule only ever adds VIEW_CHANNEL,
+  // so reading the creator as nobody under-grants and never over-grants.
+  // The read-key reader (CORD-03 §5) asks for it: a Channel it holds no key
+  // for is exactly one whose seal it can't open.
+  if (!channel) return undefined;
+  if (channel.private && !sealOpened(channel) && !opts.creatorUnknown) {
+    return undefined;
+  }
   try {
     return engine.communityChannelPermissions(
       state,

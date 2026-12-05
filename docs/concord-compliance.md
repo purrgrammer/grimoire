@@ -33,15 +33,15 @@ where the gaps are.
 578 rules. Counted from the tables below. The tables are the audit at
 `bb70958`, re-scored for every PR since: #465–#471 (checked against the code
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
-of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, and writing at writer addresses. Line numbers in untouched rows still refer
+of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, and read-key deliveries. Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 374 |
+| implemented | 375 |
 | partial | 77 |
 | missing | 48 |
-| divergent | 21 |
+| divergent | 20 |
 | n/a | 58 |
 
 Per section:
@@ -50,7 +50,7 @@ Per section:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
 | 02 Communities | 121 | 91 | 12 | 6 | 3 | 9 | Community List fragment split on overflow |
-| 03 Channels | 66 | 31 | 16 | 10 | 6 | 3 | pre-conversion history in a converted Channel; Categories; access-plane read keys and history |
+| 03 Channels | 66 | 32 | 16 | 10 | 5 | 3 | pre-conversion history in a converted Channel; Categories; access-plane history |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 47 | 12 | 5 | 1 | 13 | role mentions, call moderation |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
@@ -368,6 +368,74 @@ Conservative choices, product forks settled the cautious way:
     the library) adopts only from those two. Only a holder of the certifier
     hands the key to a writer nobody served, so the stricter reading loses
     no delivery the spec makes.
+
+### Read keys from the access plane (CORD-03 §5)
+
+A member who becomes entitled to a Private Channel (a Grant, an overwrite,
+a sync) is owed its key, and any holder may deliver it on the Channel's
+access plane: a kind 3303 `["delivery", "access"]` whose scope is the
+Channel's own id32 and whose 72-byte blob is `channel_id ‖ epoch_be ‖ key`,
+the Channel rotation's shape but never a rotation (`parseReadDelivery`).
+
+**What is fetched.** Every Private Channel the Roles v2 fold defines (live,
+not deleted) whose sealed edition names an epoch above the one held (none
+held counts as 0), when this reader may take that epoch and is entitled
+(`owedReadChannels`). Run from the rekey hook after the walk, at its
+two-minute poll (a read key owed doesn't poll sooner: nothing says anyone
+will deliver it). The whole plane is paged; a wrap is opened once a session
+per reader standing, remembered before the signer is asked, and a pass
+spends at most 8 decrypts per Channel.
+
+**Adoption checks** (`judgeReadDelivery`), every one before a byte is kept:
+- the fold defines the Channel private and live;
+- the reader is the owner, or an unbanned member not away by the Guestbook
+  whose resolved permissions there hold VIEW_CHANNEL **and**
+  READ_MESSAGE_HISTORY ("such a member is never handed it, by a delivery or
+  an invite bundle"; without the bit a rekey lets them in);
+- the deliverer is the owner, or an unbanned present member holding
+  VIEW_CHANNEL there or MANAGE_CHANNELS (CORD-04 §8: "a reader takes a
+  Channel's key from a deliverer its fold entitles or one holding
+  MANAGE_CHANNELS"); checked before the pairwise decrypt;
+- the epoch is above the held one, at most 1024 past it, at most one past
+  what the walk reached (the held epoch or the sealed edition's, whichever
+  is later), not below the sealed edition's, and above any cut recorded for
+  this reader ("whom that rotation left out was cut by it, and no holder
+  serves them").
+
+Permissions at a Channel whose seal this reader can't open (exactly the
+Channels it holds no key for) are read as a **lower bound**: the sealed
+`creator` read as nobody. The creator rule only adds VIEW_CHANNEL, and
+overwrites and syncs are plaintext entities, so this never over-grants.
+
+**Custody.** A delivered key is kept beside the walk's adoptions
+(`concordAdoptions`, `storeReadKey`), only while the Community is in the
+list, only forward. The key it steps off stays as a prior, retired at this
+reader's own clock (the moment it learned the Channel moved on bounds when
+it did), never at the delivery's `created_at`, which the deliverer writes.
+Adoption rows now leave with the Community (`pruneAdoptions` in
+`replaceVault`), and are wiped on logout as before. Nothing is logged.
+
+Readings settled here, the library at `c2eb843` compared:
+
+13. A deliverer must also be present (not away by the Guestbook); the spec
+    says "holds the key's Channel and hasn't banned", the library checks
+    neither presence nor membership of the deliverer. Stricter; a member who
+    left drops its keys, so it serves nobody.
+14. Holding no key, the 1024 bound counts from 0, as the library does. A
+    Channel rotated more than 1024 times is not reachable by delivery.
+15. A `writer` tag on a Channel-scope delivery refuses it (the tag names the
+    pubkey a writer or certifier secret derives to; a read key has none).
+    `cert`, `rcert` and `mint` are ignored on this form. Library: the same.
+16. The key a delivery steps off keeps a read cutoff (local clock); the
+    library sets none. Without one, an ejected holder of the old key could
+    keep writing into its plane and be read.
+17. A delivered key can't be checked against anything: the spec gives a
+    reader no address or commitment for an epoch it doesn't hold. An entitled
+    deliverer can hand a wrong key, which then blocks an honest one at that
+    epoch until a rotation. That is the spec's trust model ("from a deliverer
+    it says holds the key's Channel") and the library's.
+18. Legacy Communities read no read-key deliveries: their fold resolves no
+    Channel permissions and seals nothing, so no epoch is advertised.
 
 ### Slices
 
@@ -727,10 +795,10 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §4 | Category = Control entity vsk 15 at random `category_id`, `{name ≤64 cut, position rank key}`, `deleted` terminal, ≤100 lowest ids, aimed-elsewhere rule, round-trip | rule | missing | `kinds.ts:164-181` (no vsk 15); `channels.ts:34,65-75` | Categories are emergent from `custom["armada.category"].name`, case-folded (`channels.ts:78-80`). |
 | §4 | Categories sort as Channels do; uncategorized first; show a Category only while viewer sees ≥1 of its Channels | rule | partial | `channels.ts:117-142`; `ConcordChannelList.tsx:190-193`; test `channels.test.ts:165` | Uncategorized first and empty categories impossible; order is "first channel's position", not Category `position`. |
 | §4 | Deleting a Category unfiles Channels, ACL stays; new public Channel inside syncs | rule | missing | — | No Category entity or ACL sync. |
-| §5 | Key goes to exactly members whose resolved permissions hold VIEW_CHANNEL | rule | divergent | `channel-access.ts:62-72`; `roles.ts:19-31` | Entitlement = holds a Role `scope:{kind:"channel"}` for that id (legacy model); no VIEW_CHANNEL bit or overwrites. |
+| §5 | Key goes to exactly members whose resolved permissions hold VIEW_CHANNEL | rule | partial | `access-plane.ts` (`readerEntitled`); `concord-read-keys.ts`; `channel-access.ts:62-72` | Roles v2: a delivered read key is taken only by a reader holding VIEW_CHANNEL (and READ_MESSAGE_HISTORY) at the Channel by its own fold, a sealed Channel read as a lower bound (`channelPermissionsOf` `creatorUnknown`). Legacy Communities: entitlement is still a Role scoped to the Channel. Grimoire delivers no key (writer duty). |
 | §5 Delivery | Path 1: Direct Invite bundle carries newly entitled keys | rule | partial | `concord-invites.ts:135-180`; `invite.ts:375-410` | Bundle keys adopted on epoch monotonicity alone; sender's entitlement / channel possession / ban status unchecked. |
-| §5 Delivery | Path 2: access plane `group_key("concord/channel-access", root, channel_id, root_epoch)`, kind 3303 `["delivery","access"]`, one blob per recipient | rule | partial | `derive.ts` (`accessGroupKey`); `access-plane.ts`; `concord-writer-keys.ts` | The plane is derived (spec vector A.6 pinned) and read for writer and certifier deliveries, located by `recipient-pseudonym` under the deliverer's key. Read-key (Channel-scope) and `history` deliveries are not read yet; grimoire delivers nothing. |
-| §5 Delivery | Adopt only if own fold says entitled, deliverer "holds the key's Channel and hasn't banned", epoch ≤1024 past held; "a delivery is never a rotation" | rule | partial | `concord-rekey-watch.ts:570-585`, `:629`; `access-plane.ts` (`parseWriterDelivery`) | Rekey adoption is well-gated (rotator owner/BAN/MANAGE_CHANNELS, unbanned, `vac`, continuity, lookahead). A delivery is never read as a rotation: one carrying `prevepoch`, `prevcommit`, `chunk` or `sever` is refused outright, and nothing it omits removes anyone. Read-key deliveries (the 1024 bound) aren't adopted yet. |
+| §5 Delivery | Path 2: access plane `group_key("concord/channel-access", root, channel_id, root_epoch)`, kind 3303 `["delivery","access"]`, one blob per recipient | rule | partial | `derive.ts` (`accessGroupKey`); `access-plane.ts`; `concord-writer-keys.ts`; `concord-read-keys.ts` | The plane is derived (spec vector A.6 pinned) and read for writer, certifier and read-key (Channel-scope) deliveries, located by `recipient-pseudonym` under the deliverer's key. `history` deliveries are not read yet; grimoire delivers nothing. |
+| §5 Delivery | Adopt only if own fold says entitled, deliverer "holds the key's Channel and hasn't banned", epoch ≤1024 past held; "a delivery is never a rotation" | rule | implemented | `access-plane.ts` (`judgeReadDelivery`, `readDelivererCanServe`, `readEpochAdmissible`, `parseReadDelivery`); `concord-read-keys.ts`; `concord-rekey-watch.ts:570-585`; `access-plane-read.test.ts`, `concord-read-keys.test.ts` | A read key is taken only by a reader its fold entitles (VIEW_CHANNEL with READ_MESSAGE_HISTORY), from the owner or an unbanned present member holding VIEW_CHANNEL there or MANAGE_CHANNELS (checked before the decrypt), at an epoch above the held one, ≤1024 past it, ≤1 past what the walk reached (held or sealed edition's epoch), not below the sealed edition's, above any cut. A delivery is never read as a rotation: one carrying `prevepoch`, `prevcommit`, `chunk` or `sever` is refused outright, and nothing it omits removes anyone. Readings 13–18 above. |
 | §5 Read Message History | Read-only blobs `["delivery","history"]`, history scope, 104-byte form, only from an entitled deliverer; without the bit history starts at access | rule | missing | `derive.ts:179-187` (a secret-less `GroupKey` view exists but nothing feeds it) | — |
 | §5 Revocation | Loser of VIEW_CHANNEL cut by rekey; MUST NOT publish a change you can't key; outranking backstop rotates | MUST | implemented | `concord-rekey-watch.ts:654-672`; `concord-adoptions.ts:220-229`; tests `concord-adoptions.test.ts:302,311`, `rekey-watch.test.ts:547` | Reader-side cut; exclusion only honoured from a rotator who strictly outranks the member (CORD-06). Writer duties n/a. |
 

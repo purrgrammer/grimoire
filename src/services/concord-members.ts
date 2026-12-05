@@ -121,6 +121,17 @@ export async function readWriterDepartures(
   folded: FoldedControl,
 ): Promise<Map<string, WriterDepartureSpan[]>> {
   if (!folded.writers || folded.writers.size === 0) return new Map();
+  return readDepartures(community, folded);
+}
+
+/**
+ * Who is away by the Guestbook (left, kicked), for any Channel: the read-key
+ * reader (CORD-03 §5) asks whether a deliverer and the reader are members.
+ */
+export async function readDepartures(
+  community: Community,
+  folded: FoldedControl,
+): Promise<Map<string, WriterDepartureSpan[]>> {
   const [opened, dissolvedAtMs] = await Promise.all([
     queryPlane(community.idHex, "guestbook"),
     dissolvedAt(community.idHex),
