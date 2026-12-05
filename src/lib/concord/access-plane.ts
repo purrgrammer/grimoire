@@ -47,13 +47,16 @@ export const MAX_DELIVERY_BLOBS = 120;
 export type WriterDeliveryKind = "writer" | "certifier";
 
 /**
- * A restricted Channel's writer or certifier scope (CORD-06 §1, CORD-02
- * A.7): `sha256("concord/<kind>-scope" ‖ channel_id)`.
+ * A delivery's scope id (CORD-06 §1, CORD-02 A.7): a restricted Channel's
+ * writer or certifier scope, `sha256("concord/<kind>-scope" ‖ channel_id)`,
+ * a Channel's history scope likewise, and for a read key the Channel's own
+ * id32, the scope its rotations use.
  */
 export function deliveryScopeId(
   channelIdHex: string,
-  kind: WriterDeliveryKind | "history",
+  kind: WriterDeliveryKind | "history" | "read",
 ): Uint8Array {
+  if (kind === "read") return hexToBytes(channelIdHex);
   return sha256(
     concat(ASCII.encode(`concord/${kind}-scope`), hexToBytes(channelIdHex)),
   );
@@ -223,7 +226,10 @@ export function parseWriterDelivery(
 
 /** The blob at `recipient`'s locator, if the delivery holds one. */
 export function blobFor(
-  delivery: WriterDelivery,
+  delivery: Pick<
+    WriterDelivery | ReadKeyDelivery,
+    "deliverer" | "channelIdHex" | "kind" | "epoch" | "blobs"
+  >,
   recipient: string,
 ): RekeyBlob | undefined {
   if (!HEX32.test(recipient)) return undefined;
@@ -250,7 +256,10 @@ export function blobFor(
  */
 export function decodeDeliveredSecret(
   plaintext: string,
-  delivery: Pick<WriterDelivery, "channelIdHex" | "kind" | "epoch">,
+  delivery: Pick<
+    WriterDelivery | ReadKeyDelivery,
+    "channelIdHex" | "kind" | "epoch"
+  >,
 ): Uint8Array | undefined {
   if (typeof plaintext !== "string" || plaintext.length !== 96) {
     return undefined;
@@ -464,4 +473,256 @@ export function judgeWriterDelivery(
     );
   if (scopedOk) return { ...base, scoped: rc };
   return manager ? base : undefined;
+}
+
+// ── Read keys (CORD-03 §5) ──────────────────────────────────────────────────
+
+/**
+ * A read-key delivery, as its wire says; no verdict yet. Its scope is the
+ * Channel's own id32 and its 72-byte blob `channel_id ‖ epoch_be ‖ key`: the
+ * Channel rotation's shape, but never a rotation (CORD-06 §1).
+ */
+export interface ReadKeyDelivery {
+  /** The deliverer: the seal's signer, which is the rumor's author. */
+  deliverer: string;
+  channelIdHex: string;
+  kind: "read";
+  /** The Channel epoch whose key it delivers. */
+  epoch: number;
+  blobs: RekeyBlob[];
+  /** The rumor's own `created_at` (seconds). */
+  createdAt: number;
+  /** Rumor ms, for ordering only. */
+  ms: number;
+}
+
+/**
+ * Read one opened access-plane event as a read-key delivery for this
+ * Channel. Anything else answers `undefined`: a rotation-shaped 3303, a
+ * plaintext seal, another form or scope (writer, certifier, history), a
+ * `writer` tag (it names the pubkey a writer or certifier secret derives
+ * to, and a read key has none), epoch 0 (the root's; a Private Channel is
+ * born at 1, CORD-03 §2), a repeated singleton tag, more than 120 blobs.
+ * `cert`, `rcert` and `mint` mean nothing on this form and are ignored.
+ */
+export function parseReadDelivery(
+  opened: Pick<
+    OpenedEvent,
+    "author" | "kind" | "tags" | "content" | "ms" | "sealKind" | "createdAt"
+  >,
+  channelIdHex: string,
+): ReadKeyDelivery | undefined {
+  if (!HEX32.test(channelIdHex)) return undefined;
+  if (opened.kind !== KIND_REKEY) return undefined;
+  if (opened.sealKind !== KIND_SEAL_ENCRYPTED) return undefined;
+  if (typeof opened.author !== "string" || !HEX32.test(opened.author)) {
+    return undefined;
+  }
+  if (!Array.isArray(opened.tags)) return undefined;
+  const singleton = new Map<string, string>();
+  for (const tag of opened.tags) {
+    if (!Array.isArray(tag) || tag.some((v) => typeof v !== "string")) {
+      continue;
+    }
+    const [name, value] = tag;
+    if (["prevepoch", "prevcommit", "chunk", "sever"].includes(name)) {
+      return undefined;
+    }
+    if (["scope", "newepoch", "delivery", "writer"].includes(name)) {
+      if (tag.length !== 2 || singleton.has(name)) return undefined;
+      singleton.set(name, value);
+    }
+  }
+  const channel = channelIdHex.toLowerCase();
+  if (singleton.get("delivery") !== "access") return undefined;
+  if (singleton.has("writer")) return undefined;
+  if (singleton.get("scope")?.toLowerCase() !== channel) return undefined;
+  const epoch = parseDecimal(singleton.get("newepoch"));
+  if (epoch === undefined || epoch < 1) return undefined;
+  const blobs = parseBlobs(opened.content);
+  if (!blobs) return undefined;
+  return {
+    deliverer: opened.author.toLowerCase(),
+    channelIdHex: channel,
+    kind: "read",
+    epoch,
+    blobs,
+    createdAt: opened.createdAt,
+    ms: opened.ms,
+  };
+}
+
+/** A delivery's blob array; `undefined` when it isn't one or holds >120. */
+function parseBlobs(content: string): RekeyBlob[] | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed) || parsed.length > MAX_DELIVERY_BLOBS) {
+    return undefined;
+  }
+  const blobs: RekeyBlob[] = [];
+  for (const b of parsed) {
+    if (b === null || typeof b !== "object" || Array.isArray(b)) continue;
+    const { locator, wrapped } = b as Record<string, unknown>;
+    if (
+      typeof locator === "string" &&
+      HEX32.test(locator) &&
+      typeof wrapped === "string" &&
+      wrapped.length > 0
+    ) {
+      blobs.push({ locator: locator.toLowerCase(), wrapped });
+    }
+  }
+  return blobs;
+}
+
+/** "at an epoch no more than 1024 past the one it holds" (CORD-03 §5). */
+export const READ_DELIVERY_MAX_JUMP = 1024;
+
+/** The reader's facts when it judges a read-key delivery. */
+export interface ReadAdoptionAuthority {
+  /** This reader (x-only hex, lowercase). */
+  self: string;
+  owner: string;
+  /**
+   * A member's resolved permissions at this Channel (CORD-04 §8),
+   * `undefined` when this client can't resolve them, which is never a
+   * grant. A Private Channel whose seal this reader can't open reads its
+   * `creator` as nobody: a lower bound, which only ever withholds.
+   */
+  permissions: (member: string) => bigint | undefined;
+  /** Unbanned, present holders of MANAGE_CHANNELS (the owner always). */
+  manages: (member: string) => boolean;
+  isBanned: (member: string) => boolean;
+  /** Not away by the Guestbook (left, kicked). */
+  isMember: (member: string) => boolean;
+  /** The fold defines this Channel as private and not deleted. */
+  privateChannel: boolean;
+  /** The Channel epoch this reader holds the key of; 0 for none. */
+  heldEpoch: number;
+  /**
+   * The newest Channel epoch this reader knows the Channel reached: what
+   * its rekey walk reached (the held epoch) or the sealed edition's own
+   * epoch, whichever is later.
+   */
+  reachedEpoch: number;
+  /** The sealed edition's epoch: a key below it is a stale one. */
+  advertisedEpoch?: number;
+  /** The epoch a rotation cut this reader out at, if one did. */
+  cutEpoch?: number;
+}
+
+const READ = {
+  MANAGE_CHANNELS: 1n << 1n,
+  VIEW_CHANNEL: 1n << 13n,
+  READ_MESSAGE_HISTORY: 1n << 18n,
+};
+
+const holdsAll = (p: bigint | undefined, bits: bigint) =>
+  p !== undefined && (p & bits) === bits;
+
+/**
+ * Whether a read-key delivery's deliverer could serve anyone: unbanned,
+ * present, and holding the key's Channel by this reader's fold (the owner,
+ * VIEW_CHANNEL there, or MANAGE_CHANNELS: "a reader takes a Channel's key
+ * from a deliverer its fold entitles or one holding MANAGE_CHANNELS",
+ * CORD-04 §8). Checked before the pairwise decrypt.
+ */
+export function readDelivererCanServe(
+  delivery: Pick<ReadKeyDelivery, "deliverer">,
+  a: Pick<
+    ReadAdoptionAuthority,
+    "owner" | "permissions" | "manages" | "isBanned" | "isMember"
+  >,
+): boolean {
+  const by = delivery.deliverer;
+  if (by === a.owner) return true;
+  if (a.isBanned(by) || !a.isMember(by)) return false;
+  return holdsAll(a.permissions(by), READ.VIEW_CHANNEL) || a.manages(by);
+}
+
+/**
+ * Whether the reader itself may take a delivered read key: an unbanned
+ * present member (or the owner) holding VIEW_CHANNEL there, and
+ * READ_MESSAGE_HISTORY ("Without the bit, history starts where access did:
+ * the current epoch's key opens everything sent in it, so such a member is
+ * never handed it, by a delivery or an invite bundle"; a rekey lets them in).
+ */
+export function readerEntitled(
+  a: Pick<
+    ReadAdoptionAuthority,
+    "self" | "owner" | "permissions" | "isBanned" | "isMember"
+  >,
+): boolean {
+  const self = a.self.toLowerCase();
+  if (self === a.owner) return true;
+  if (a.isBanned(self) || !a.isMember(self)) return false;
+  return holdsAll(
+    a.permissions(self),
+    READ.VIEW_CHANNEL | READ.READ_MESSAGE_HISTORY,
+  );
+}
+
+/**
+ * Whether the epoch a read key is delivered at is one this reader may move
+ * to: past the held one by at most 1024, no more than one past what its walk
+ * reached ("taking only an epoch its rekey walk has reached or the one
+ * after"), not below the sealed edition's epoch, and above a rotation that
+ * cut it ("A member who held the previous epoch and whom that rotation left
+ * out was cut by it, and no holder serves them").
+ */
+export function readEpochAdmissible(
+  epoch: number,
+  a: Pick<
+    ReadAdoptionAuthority,
+    "heldEpoch" | "reachedEpoch" | "advertisedEpoch" | "cutEpoch"
+  >,
+): boolean {
+  if (!Number.isSafeInteger(epoch) || epoch < 1) return false;
+  if (epoch <= a.heldEpoch) return false;
+  if (epoch - a.heldEpoch > READ_DELIVERY_MAX_JUMP) return false;
+  if (epoch > a.reachedEpoch + 1) return false;
+  if (a.advertisedEpoch !== undefined && epoch < a.advertisedEpoch) {
+    return false;
+  }
+  if (a.cutEpoch !== undefined && epoch <= a.cutEpoch) return false;
+  return true;
+}
+
+/** What a reader keeps from one read-key delivery. */
+export interface AdoptedReadKey {
+  channelIdHex: string;
+  epoch: number;
+  key: Uint8Array;
+  deliverer: string;
+  /** The delivery's `created_at`: a ceiling on when the held epoch retired. */
+  deliveredAt: number;
+}
+
+/**
+ * Whether this reader adopts the key a read delivery hands it (CORD-03 §5),
+ * every check before anything is kept: the Channel is private by the fold;
+ * the reader is entitled to it; the deliverer holds it and isn't banned; the
+ * epoch is admissible. "A delivery is never a rotation": adopting moves this
+ * reader forward and removes nobody.
+ */
+export function judgeReadDelivery(
+  delivery: ReadKeyDelivery,
+  key: Uint8Array,
+  a: ReadAdoptionAuthority,
+): AdoptedReadKey | undefined {
+  if (!a.privateChannel || key.length !== 32) return undefined;
+  if (!readerEntitled(a)) return undefined;
+  if (!readDelivererCanServe(delivery, a)) return undefined;
+  if (!readEpochAdmissible(delivery.epoch, a)) return undefined;
+  return {
+    channelIdHex: delivery.channelIdHex,
+    epoch: delivery.epoch,
+    key,
+    deliverer: delivery.deliverer,
+    deliveredAt: delivery.createdAt,
+  };
 }

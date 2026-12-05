@@ -56,6 +56,7 @@ import { requestEvents } from "@/lib/relay-subscription";
 import {
   applyAdoption,
   clearAdoptions,
+  pruneAdoptions,
   readAdoptions,
 } from "@/services/concord-adoptions";
 import { invalidateChannelDirectory } from "@/services/concord-channel-directory";
@@ -338,7 +339,11 @@ async function replaceVault(
   // A Community the list no longer carries takes its writer and certifier
   // secrets with it: "a member who leaves drops every writer and certifier
   // secret it held" (CORD-03 §1).
-  await pruneWriterKeys(pubkey, new Set(rows.map((row) => row.idHex)));
+  const live = new Set(rows.map((row) => row.idHex));
+  await pruneWriterKeys(pubkey, live);
+  // And its adopted roots and channel keys, a delivered read key included
+  // (CORD-03 §5): key material held only while the Community is.
+  await pruneAdoptions(pubkey, live);
 }
 
 /**

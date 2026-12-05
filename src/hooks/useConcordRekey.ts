@@ -24,7 +24,11 @@ import { communityKeyStamp } from "@/lib/concord/channels";
 import type { Community } from "@/lib/concord/types";
 import accountManager from "@/services/accounts";
 import { readJoinedAtMs } from "@/services/concord-communities";
-import { readWriterDepartures } from "@/services/concord-members";
+import {
+  readDepartures,
+  readWriterDepartures,
+} from "@/services/concord-members";
+import { watchReadDeliveries } from "@/services/concord-read-keys";
 import { watchRekeys } from "@/services/concord-rekey-watch";
 import { watchWriterDeliveries } from "@/services/concord-writer-keys";
 
@@ -102,22 +106,44 @@ export function useConcordRekeyWatch(
       } catch (error) {
         if (!cancelled) console.debug("[concord] rekey watch:", error);
       }
+      // Read keys (CORD-03 §5): a Private Channel this account became
+      // entitled to, delivered on its access plane. After the walk, so the
+      // epoch it reached is the one judged against. An adoption changes the
+      // `Community`, so it reloads like a rotation. Never log what it threw.
+      let owed = false;
+      try {
+        if (!cancelled && folded.rolesV2) {
+          const departures = await readDepartures(community, folded);
+          if (!cancelled) {
+            const read = await watchReadDeliveries(
+              community,
+              folded,
+              { pubkey, signer },
+              departures,
+            );
+            // A read key owed doesn't poll sooner: nothing says anyone
+            // will deliver it (grimoire itself delivers nothing), and each
+            // look re-reads the whole plane.
+            if (read.adopted && !cancelled) onAdopted();
+          }
+        }
+      } catch {
+        if (!cancelled) console.debug("[concord] read key watch failed");
+      }
       // Writer and certifier keys (CORD-03 §1, §5). An adoption rings
       // `subscribeWriterKeys`; it changes no `Community`, so no reload. Never
       // log what it threw: key material must not reach the console.
-      let owed = false;
       try {
         if (!cancelled && folded.writers?.size) {
           const departures = await readWriterDepartures(community, folded);
           if (!cancelled) {
-            owed = (
-              await watchWriterDeliveries(
-                community,
-                folded,
-                { pubkey, signer },
-                departures,
-              )
-            ).owed;
+            const writer = await watchWriterDeliveries(
+              community,
+              folded,
+              { pubkey, signer },
+              departures,
+            );
+            owed = writer.owed;
           }
         }
       } catch {
