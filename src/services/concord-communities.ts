@@ -47,6 +47,10 @@ import {
   initGroupKeyPersistence,
 } from "@/lib/concord/group-key-persist";
 import { registerStreamKeys } from "@/lib/concord/stream-auth";
+import {
+  clearWriterKeys,
+  pruneWriterKeys,
+} from "@/services/concord-writer-keys";
 import type { Community } from "@/lib/concord/types";
 import { requestEvents } from "@/lib/relay-subscription";
 import {
@@ -331,6 +335,10 @@ async function replaceVault(
     await db.concordCommunities.where("pubkey").equals(pubkey).delete();
     if (rows.length > 0) await db.concordCommunities.bulkPut(rows);
   });
+  // A Community the list no longer carries takes its writer and certifier
+  // secrets with it: "a member who leaves drops every writer and certifier
+  // secret it held" (CORD-03 §1).
+  await pruneWriterKeys(pubkey, new Set(rows.map((row) => row.idHex)));
 }
 
 /**
@@ -630,6 +638,8 @@ export async function clearCommunities(pubkey: string): Promise<void> {
     // them behind would keep this account's key material after the vault is
     // gone.
     clearAdoptions(pubkey),
+    // Writer and certifier secrets (CORD-03 §1): key material too.
+    clearWriterKeys(pubkey),
     // Decrypted rumors, control snapshots, parked wraps, and every cursor,
     // fold, seen-memo, dissolution verdict and notification level in
     // `concordKv`. The table is emptied WHOLE and is treated as Concord-owned,

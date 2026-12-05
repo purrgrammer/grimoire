@@ -20,14 +20,22 @@ import { useEffect, useState } from "react";
 import { use$ } from "applesauce-react/hooks";
 
 import type { FoldedControl } from "@/lib/concord/control";
-import { bytesToHex } from "@/lib/concord/derive";
+import { communityKeyStamp } from "@/lib/concord/channels";
 import type { Community } from "@/lib/concord/types";
 import accountManager from "@/services/accounts";
 import { readJoinedAtMs } from "@/services/concord-communities";
+import { readWriterDepartures } from "@/services/concord-members";
 import { watchRekeys } from "@/services/concord-rekey-watch";
+import { watchWriterDeliveries } from "@/services/concord-writer-keys";
 
 /** How often to re-check, while the community is open. */
 const POLL_MS = 2 * 60_000;
+/**
+ * Sooner while a restricted Channel's writer key is owed (CORD-03 §1): the
+ * deliveries follow the ledger edition that moved the Channel, so the first
+ * look often comes before they do.
+ */
+const POLL_OWED_MS = 30_000;
 
 /**
  * @returns whether this member is STRANDED on a superseded epoch — dropped
@@ -52,10 +60,7 @@ export function useConcordRekeyWatch(
    * re-deriving the same pre-rotation addresses. Armada keys its channel effect
    * on the same thing, for the same reason.
    */
-  const watchKey = (community?.privateChannels ?? [])
-    .map((channel) => `${bytesToHex(channel.id)}:${channel.epoch}`)
-    .sort()
-    .join(",");
+  const watchKey = community ? communityKeyStamp(community) : "";
 
   useEffect(() => {
     if (!community || !folded || !pubkey || !signer) return;
@@ -97,7 +102,30 @@ export function useConcordRekeyWatch(
       } catch (error) {
         if (!cancelled) console.debug("[concord] rekey watch:", error);
       }
-      if (!cancelled) timer = setTimeout(() => void round(), POLL_MS);
+      // Writer and certifier keys (CORD-03 §1, §5). An adoption rings
+      // `subscribeWriterKeys`; it changes no `Community`, so no reload. Never
+      // log what it threw: key material must not reach the console.
+      let owed = false;
+      try {
+        if (!cancelled && folded.writers?.size) {
+          const departures = await readWriterDepartures(community, folded);
+          if (!cancelled) {
+            owed = (
+              await watchWriterDeliveries(
+                community,
+                folded,
+                { pubkey, signer },
+                departures,
+              )
+            ).owed;
+          }
+        }
+      } catch {
+        if (!cancelled) console.debug("[concord] writer key watch failed");
+      }
+      if (!cancelled) {
+        timer = setTimeout(() => void round(), owed ? POLL_OWED_MS : POLL_MS);
+      }
     };
     void round();
 

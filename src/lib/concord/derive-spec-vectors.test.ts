@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  accessGroupKey,
   banlistLocator,
   everyoneLocator,
   baseRekeyGroupKey,
@@ -33,8 +34,7 @@ import {
  * channel_id), `alt` = 11×32, epoch 0 unless noted. Coordinates use
  * community_id 01×32, channel_id 02×32, member 03×32.
  *
- * Labels this build does not derive (`concord/channel-access`,
- * `concord/wrap-owner`, `concord/everyone`,
+ * Labels this build does not derive (`concord/wrap-owner`, `concord/everyone`,
  * `concord/acl`, `concord/sync`, `concord/writers`, `concord/tenure`,
  * `concord/edition-binding`) have no entry here; `docs/concord-compliance.md`
  * tracks them.
@@ -91,6 +91,9 @@ describe("CORD-02 Appendix A.6 test vectors (spec 7e4eb23)", () => {
     );
     expect(writerGroupKey(SECRET, ID, 1).pk).toBe(
       "7a5b45238020c162ffb7237c680934cf088ddfa47e1d5e2d630450672bc32555",
+    );
+    expect(accessGroupKey(SECRET, ID, 0).pk).toBe(
+      "901126284c4d1dfd5e753aa866e28b498825c3382611d1f5d5e929de0bcae15e",
     );
     expect(dissolvedGroupKey(ID).pk).toBe(
       "4d3d55d88fdf9d9c2089651e5cbb0dfa93b6b9b10cdcb2319b0dce1a1398096a",

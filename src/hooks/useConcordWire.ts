@@ -22,6 +22,7 @@
 import { useEffect, useState } from "react";
 
 import { heldControlPlanes } from "@/lib/concord/control-address";
+import { communityKeyStamp } from "@/lib/concord/channels";
 import type { Community } from "@/lib/concord/types";
 import { controlScope, onWireScopes } from "@/lib/concord/wire-bus";
 import { buildWireSpec, type WireInputs } from "@/lib/concord/wire-spec";
@@ -121,11 +122,17 @@ export async function buildWireInputs(
  * plane rings — a channel created in Armada arrives as a control edition, and
  * the wire has to widen its own filters to start listening to it.
  */
+/**
+ * What the wire is keyed on: every Community's key set
+ * ({@link communityKeyStamp}), so an adoption that adds a Channel epoch
+ * re-points the subscriptions at once.
+ */
+export function wireKey(communities: Community[]): string {
+  return communities.map(communityKeyStamp).sort().join(",");
+}
+
 export function useConcordWire(communities: Community[]): void {
-  const key = communities
-    .map((c) => `${c.idHex}@${c.rootEpoch}`)
-    .sort()
-    .join(",");
+  const key = wireKey(communities);
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {

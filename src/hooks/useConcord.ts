@@ -23,6 +23,7 @@ import {
   emitWireScopes,
   onWireScope,
 } from "@/lib/concord/wire-bus";
+import { communityKeyStamp } from "@/lib/concord/channels";
 import type { Community, ImagePointer } from "@/lib/concord/types";
 import type { FoldedControl } from "@/lib/concord/control";
 import type { GuestbookFeedEntry } from "@/lib/concord/guestbook";
@@ -118,9 +119,17 @@ function sameChannels(
       channel.name === b.channels[i].name &&
       channel.category === b.channels[i].category &&
       channel.position === b.channels[i].position &&
-      channel.streams.length === b.channels[i].streams.length &&
+      streamsKey(channel) === streamsKey(b.channels[i]) &&
       writerKey(channel) === writerKey(b.channels[i]),
   );
+}
+
+/**
+ * A Channel's read addresses. Compared by address, not count: a rekey that
+ * retires a prior as it adds an epoch keeps the count and moves the streams.
+ */
+function streamsKey(channel: CommunityState["channels"][number]): string {
+  return channel.streams.map((stream) => stream.group.pk).join(",");
 }
 
 export interface ConcordCommunityResult {
@@ -152,7 +161,10 @@ export function useConcordCommunity(
 
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
   const idHex = community?.idHex;
-  const rootEpoch = community?.rootEpoch;
+  // Every held epoch, not just the root's: a Channel rekey or a conversion
+  // key moves only `privateChannels`, and the effects below must re-run on
+  // the Community that carries it.
+  const keyStamp = community ? communityKeyStamp(community) : undefined;
 
   useEffect(() => {
     if (!community) return;
@@ -213,7 +225,7 @@ export function useConcordCommunity(
     // fresh object on every read, and depending on it would resweep the plane on
     // every render. `community` is intentionally excluded for that reason.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [idHex, rootEpoch, nonce]);
+  }, [idHex, keyStamp, nonce]);
 
   // The wire's doorbell for this community's control plane. It rings only after
   // the editions are durably stored, so re-reading the fold is enough — and the
@@ -248,7 +260,7 @@ export function useConcordCommunity(
     };
     // Keyed on the id, not the object: the vault yields a fresh object per read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [idHex, rootEpoch, nonce]);
+  }, [idHex, keyStamp, nonce]);
 
   const settled = idHex !== undefined && loaded?.idHex === idHex;
   return {

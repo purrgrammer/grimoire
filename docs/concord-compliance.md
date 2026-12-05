@@ -32,28 +32,28 @@ where the gaps are.
 578 rules. Counted from the tables below. The tables are the audit at
 `bb70958`, re-scored for every PR since: #465–#471 (checked against the code
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
-of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, and the CORD-03 §1 restricted- and Locked-Channel reader. Line numbers in untouched rows still refer
+of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, and the access-plane reader for writer and certifier keys. Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 371 |
-| partial | 75 |
-| missing | 51 |
+| implemented | 373 |
+| partial | 78 |
+| missing | 48 |
 | divergent | 21 |
-| n/a | 60 |
+| n/a | 58 |
 
 Per section:
 
 | CORD | Rules | implemented | partial | missing | divergent | n/a | What is missing, in one line |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
-| 02 Communities | 121 | 90 | 12 | 6 | 3 | 10 | Community List fragment split on overflow |
-| 03 Channels | 66 | 29 | 15 | 12 | 6 | 4 | pre-conversion history in a converted Channel; Categories; access plane |
+| 02 Communities | 121 | 91 | 12 | 6 | 3 | 9 | Community List fragment split on overflow |
+| 03 Channels | 66 | 30 | 17 | 10 | 6 | 3 | pre-conversion history in a converted Channel; Categories; access-plane read keys and history; writing at a writer address |
 | 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 47 | 12 | 5 | 1 | 13 | role mentions, call moderation |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
-| 06 Rekeys | 57 | 36 | 7 | 4 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
+| 06 Rekeys | 57 | 36 | 8 | 3 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
 | 07 + 08 Calls, Disappearing | 74 | 44 | 4 | 15 | 4 | 7 | call moderation (SPEAK/VIDEO, directives); iroh presence; mute/deafen tags |
 
 ## Where the implementation comes from
@@ -268,6 +268,88 @@ from the spec too. Readings settled there:
     show to them, as everywhere ("its sender sees it").
 11. The page's signer must be the owner or hold MANAGE_CHANNELS by the Roster
     as it stands; the spec names who seals but not what a reader checks.
+
+### Writing in restricted and Locked Channels (design)
+
+CORD-03 §1 and §5, CORD-06 §1 at `7e4eb23`. Reader first (the access plane),
+then writing through writer addresses.
+
+**The access plane.** Every Channel, public or private, has one:
+`group_key("concord/channel-access", community_root, channel_id,
+root_epoch)` (`accessGroupKey`; spec vector A.6 pinned). Kind 3303 rumors
+ride it under an encrypted seal, tagged `["delivery", "access"]` and never
+`prevepoch`/`prevcommit`/`chunk`/`sever`: a delivery is never a rotation,
+and grimoire refuses one shaped like a rotation rather than guess. The
+reader fetches the plane of every Channel whose ledger's live entry is a
+writer entry minted under the current root and whose key it is owed, from
+an hour before that window's start (Concord wraps carry their real
+`created_at`), from the rekey watch's poll (every 2 minutes, every 30
+seconds while a key is owed), on Concord's own pool, answering NIP-42 as
+the plane's key.
+
+**Scopes and blobs.** The writer scope `sha256("concord/writer-scope" ‖
+channel_id)` and certifier scope `sha256("concord/certifier-scope" ‖
+channel_id)` bind 72-byte blobs `scope_id ‖ epoch_be ‖ secret`, NIP-44
+under the deliverer↔recipient pairwise key, found at
+`hkdf(deliverer ‖ recipient, "concord/recipient-pseudonym", scope_id,
+epoch)`. Exactly 72 canonical bytes, scope and epoch equal to the tags, so a
+writer blob can't pass as a certifier one or a read key.
+
+**Delivery tags.** `writer` names the pubkey the secret claims; `cert`
+(recipient, signature) a whole certificate; `rcert` (recipient, signature,
+rights) a scoped one in Locked windows; `mint` part/parts. A recipient named
+twice by `cert` (or `rcert`) gets none. A delivery holds at most 120 blobs.
+
+**Adoption checks** (`judgeWriterDelivery`), every one before a byte is
+kept: the delivery names the ledger's live writer epoch, minted under the
+current root; the secret derives to exactly that entry's address (writer:
+`group_key("concord/channel-writer", …)`) or key (certifier:
+`getPublicKey(secret)`), and to the `writer` tag; the deliverer is unbanned
+and is the epoch's minter or a MANAGE_CHANNELS holder; the reader is an
+unbanned member, not away by the Guestbook. A certifier secret only to a
+manager. A writer secret to a manager, or to a member the Roster lets post
+(SEND_MESSAGES with VIEW_CHANNEL, resolved at the Channel; permissions this
+client can't resolve are no grant) whom no `stop` in that window names; in
+a Locked window also to a holder of ADD_REACTIONS, CONNECT or
+MANAGE_MESSAGES, on a scoped certificate. At an epoch naming a certifier a
+non-manager takes the key only with a certificate that certifier signed for
+it (verified offline over the 3320 preimage); a manager may take it bare,
+since it can certify itself. Retired epochs aren't adopted. The deliverer
+check runs before the pairwise decrypt, and a wrap is opened once a session
+per reader standing, so a flood of deliveries sealed by throwaway keys costs
+the signer (a bunker, say) nothing.
+
+**Key custody.** Writer and certifier secrets live in their own Dexie table,
+`concordWriterKeys`, one row per (account, Community, Channel, scope), the
+live epoch's only. That is the same custody as the root and channel keys
+grimoire already holds (`concordAdoptions`, the membership vault):
+decrypted at rest in this account's IndexedDB, never published (grimoire
+writes no Community List entry for them), never logged (the watch logs a
+fixed string on failure, never what it threw). They are wiped on logout
+with the rest of the account's Concord state (`clearCommunities`) and when
+a Community leaves the list (`replaceVault` → `pruneWriterKeys`): "a member
+who leaves drops every writer and certifier secret it held". A separate
+table, because an adoption row is deleted once the list catches up, and
+these never reach the list. A newer epoch replaces a row; at one epoch only
+a delivery adding a certificate does, so a later bare delivery never takes
+one away.
+
+**Where writes go** (CORD-03 §1 "What moves", W2+). While the ledger's
+newest moving entry is a writer entry: posts, replies, edits, typing and
+zap announcements go to the writer address, signed by the writer key,
+encrypted under the read key, committing `wepoch` and carrying `wcert`.
+Reactions, deletions, voice presence and directives stay at the read
+address, unless the window is Locked, when they move too, each carrying the
+certificate that covers it (`wcert`, or `rcert` with the right bit; a
+deletion is covered by any). Before signing, grimoire's own judge must say
+the write would stand; otherwise it isn't sent and the user is told why.
+
+12. CORD-03 §1 says a member adopts a delivered writer secret "whoever
+    delivered it"; "Serving and certifying" says a delivery serves a member
+    only from the epoch's minter or a MANAGE_CHANNELS holder. Grimoire (like
+    the library) adopts only from those two. Only a holder of the certifier
+    hands the key to a writer nobody served, so the stricter reading loses
+    no delivery the spec makes.
 
 ### Slices
 
@@ -485,7 +567,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §5 | Kick 3309 names `p` target and cites `vac` Grant | rule | implemented | `src/lib/concord/guestbook.ts:185-198`, `edition.ts:66-79` | Reader only. |
 | §5 | Control seals "MUST be plaintext (kind 20014)" | MUST | implemented | `src/lib/concord/kinds.ts:221`, `concord-rumor-store.ts:278-283`, `edition.ts:161-166` | Enforced at ingest and parse. |
 | §5 | Chat, Guestbook, rekey seals "MUST be encrypted (kind 20013)" | MUST | implemented | `src/lib/concord/chat.ts:120`, `guestbook.ts:158-159`, `rekey.ts:195-200`, `send.ts:219`, `concord-join.ts:368` | Writer and reader sides. |
-| §5 | Channel access plane and writer addresses' seals MUST be encrypted | MUST | n/a | — | Grimoire implements neither plane. |
+| §5 | Channel access plane and writer addresses' seals MUST be encrypted | MUST | implemented | `access-plane.ts` (`parseWriterDelivery`); `chat.ts` (`openWriterWrap`) | Reader side: a delivery under a plaintext seal is refused (`access-plane.test.ts`); writer-address wraps open only as encrypted seals. Grimoire writes neither plane yet. |
 | §6 | Metadata entity at `vsk 0`, gated by `MANAGE_METADATA` | rule | implemented | `src/lib/concord/control.ts:804-813` | — |
 | §6 | `name` caps at 64 bytes, `description` at 10000 bytes UTF-8 | rule | implemented | `src/lib/concord/control.ts:816-828`, `types.ts:26-28` | Oversize edition refused as malformed (see CORD-04 §1 "links but applies nothing" divergence). |
 | §6 | Icon/banner: fetch blob, decrypt, "verifies the hash, so a swapped blob fails closed" | rule | implemented | `src/lib/concord/image.ts:157-160` | — |
@@ -571,9 +653,9 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §1 | Private `channel_pk = group_key("concord/channel", channel_key, channel_id, channel_epoch)` | rule | implemented | `channels.ts:253-265,289-308` | Current key + retained priors; `retiredAt` cutoff is grimoire-specific (`chat.ts:124-131`). |
 | §1 Restricted | Channel is restricted when `@everyone … (−deny) ∪ allow` lacks SEND_MESSAGES | rule | missing | `roles.ts:19-31` | No SEND_MESSAGES bit, no `@everyone`, no overwrites → "restricted" cannot be computed. |
 | §1 Restricted | `writer_pk = group_key("concord/channel-writer", writer_secret, channel_id, writer_epoch)`; conv_key = read key | MUST | implemented | `derive.ts` (`writerGroupKey`); `channels.ts` (`writerAddressesOf`); `chat.ts` (`openWriterWrap`); `restricted-read.test.ts` | Reader: every address the ledger names is fetched (`concord-channel-sync.ts`) and the live one subscribed (`wire-spec.ts`), never AUTHed as; a wrap there must carry the writer key's signature and opens under a held read key. Spec vector A.6 `channel-writer` pinned. Writing there: not yet (#482 guard). |
-| §1 Restricted | Writer secret delivered on access plane at writer scope, tagged `["writer", pk]`; adopt only if it derives to the ledger's address and Roster lets them post | MUST | missing | — | No access plane, no adoption code (writer side n/a). |
+| §1 Restricted | Writer secret delivered on access plane at writer scope, tagged `["writer", pk]`; adopt only if it derives to the ledger's address and Roster lets them post | MUST | implemented | `access-plane.ts` (`parseWriterDelivery`, `judgeWriterDelivery`); `concord-writer-keys.ts` (`watchWriterDeliveries`); `access-plane.test.ts`, `concord-writer-keys.test.ts` | Adopted for the ledger's live writer entry only, minted under the current root: the secret must derive to exactly its address and the `writer` tag; the reader must be an unbanned member who manages the Channel, or whom the Roster lets post (SEND_MESSAGES, unknown permissions are no grant) and no `stop` names; at a certifier epoch a non-manager takes it only with its certificate. Deliverer must be the epoch's minter or a manager (spec-reading 12). Kept in `concordWriterKeys`. |
 | §1 Certificates | Every writer-address post carries `["wcert", sig]` (kind 3320 preimage, `concord/writer-cert`); reader checks offline; "malformed one counts as none" | MUST | implemented | `writers.ts` (`verifyWriterCertificate`, `readWriterCertificate`); `writers.test.ts` | First `wcert` decides, lowercase only; the spec vector (d, certifier, event id, signature) is pinned. An epoch naming no certifier is judged on its window alone. |
-| §1 Certificates | Certifier secret at certifier scope; manager certifies without new epoch; leaver drops writer/certifier secrets | MUST | n/a | — | Grimoire never holds a writer/certifier secret. |
+| §1 Certificates | Certifier secret at certifier scope; manager certifies without new epoch; leaver drops writer/certifier secrets | MUST | partial | `access-plane.ts` (`judgeWriterDelivery`); `concord-writer-keys.ts` (`pruneWriterKeys`, `clearWriterKeys`); `concord-communities.ts` (`replaceVault`, `clearCommunities`) | A manager adopts the certifier secret at the certifier scope when it is the ledger's certifier (`getPublicKey(secret)`); `cert`/`rcert` taken only when that certifier signed them for this reader. Every writer and certifier secret goes when the Community leaves the list, and on logout. Certifying others is writer side (not done). |
 | §1 Ledger | Writers ledger is vsk 18 at `writers_locator`; shape `{channel, ledger[], retired[]}`; ≤64 entries, epochs strictly rising, one entry appended per edition verbatim | rule | implemented | `roles-v2.ts` (library `foldControl`, `writersViewOf`) | Folded by `@applesauce/concord` on Roles v2; projected onto a plain `WritersView` that persists with the fold, so a cached fold routes and judges the same. Legacy Communities keep no ledger. |
 | §1 Ledger | Malformation list (`channel` 64 hex & matches coordinate, integer bounds, x-only points, `at` non-decreasing, retired 4/5 elems, stop-after-open…) | rule | implemented | `roles-v2.ts` (library fold) | The library refuses a malformed edition and keeps the held head; the projection re-checks every field it copies and skips an unreadable ledger rather than failing the fold. |
 | §1 Ledger | Windows: writer/`open` hold from `at` to next; `stop` moves nothing, voids one member's cert from `at` (`from` optional) | rule | implemented | library `pathWindows`; `writers.ts` (`judgeWrite`) | Stops carried per window, including ones surviving a retirement. |
@@ -629,8 +711,8 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §4 | Deleting a Category unfiles Channels, ACL stays; new public Channel inside syncs | rule | missing | — | No Category entity or ACL sync. |
 | §5 | Key goes to exactly members whose resolved permissions hold VIEW_CHANNEL | rule | divergent | `channel-access.ts:62-72`; `roles.ts:19-31` | Entitlement = holds a Role `scope:{kind:"channel"}` for that id (legacy model); no VIEW_CHANNEL bit or overwrites. |
 | §5 Delivery | Path 1: Direct Invite bundle carries newly entitled keys | rule | partial | `concord-invites.ts:135-180`; `invite.ts:375-410` | Bundle keys adopted on epoch monotonicity alone; sender's entitlement / channel possession / ban status unchecked. |
-| §5 Delivery | Path 2: access plane `group_key("concord/channel-access", root, channel_id, root_epoch)`, kind 3303 `["delivery","access"]`, one blob per recipient | rule | missing | `derive.ts:29-49`; `concord-rekey-watch.ts:524-535` | Only rekey addresses are watched; no access plane. |
-| §5 Delivery | Adopt only if own fold says entitled, deliverer "holds the key's Channel and hasn't banned", epoch ≤1024 past held; "a delivery is never a rotation" | rule | partial | `concord-rekey-watch.ts:570-585`, `:629` | Rekey adoption is well-gated (rotator owner/BAN/MANAGE_CHANNELS, unbanned, `vac`, continuity, lookahead); deliveries don't exist. |
+| §5 Delivery | Path 2: access plane `group_key("concord/channel-access", root, channel_id, root_epoch)`, kind 3303 `["delivery","access"]`, one blob per recipient | rule | partial | `derive.ts` (`accessGroupKey`); `access-plane.ts`; `concord-writer-keys.ts` | The plane is derived (spec vector A.6 pinned) and read for writer and certifier deliveries, located by `recipient-pseudonym` under the deliverer's key. Read-key (Channel-scope) and `history` deliveries are not read yet; grimoire delivers nothing. |
+| §5 Delivery | Adopt only if own fold says entitled, deliverer "holds the key's Channel and hasn't banned", epoch ≤1024 past held; "a delivery is never a rotation" | rule | partial | `concord-rekey-watch.ts:570-585`, `:629`; `access-plane.ts` (`parseWriterDelivery`) | Rekey adoption is well-gated (rotator owner/BAN/MANAGE_CHANNELS, unbanned, `vac`, continuity, lookahead). A delivery is never read as a rotation: one carrying `prevepoch`, `prevcommit`, `chunk` or `sever` is refused outright, and nothing it omits removes anyone. Read-key deliveries (the 1024 bound) aren't adopted yet. |
 | §5 Read Message History | Read-only blobs `["delivery","history"]`, history scope, 104-byte form, only from an entitled deliverer; without the bit history starts at access | rule | missing | `derive.ts:179-187` (a secret-less `GroupKey` view exists but nothing feeds it) | — |
 | §5 Revocation | Loser of VIEW_CHANNEL cut by rekey; MUST NOT publish a change you can't key; outranking backstop rotates | MUST | implemented | `concord-rekey-watch.ts:654-672`; `concord-adoptions.ts:220-229`; tests `concord-adoptions.test.ts:302,311`, `rekey-watch.test.ts:547` | Reader-side cut; exclusion only honoured from a rotator who strictly outranks the member (CORD-06). Writer duties n/a. |
 
@@ -884,7 +966,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §1 | "verifies both [scope and epoch] against the event's tags before accepting the key" | MUST | implemented | `rekey.ts:99-103, 139-141`; `concord-rekey-watch.ts:427-431, 629-633` | Epoch passed is the set's `newEpoch` |
 | §1 | Staff "requires that new_control_root derive to exactly new_control_pk" | MUST | implemented | `rekey.ts:146-152` | Refused whole; tested `rekey.test.ts:176` |
 | §1 | Wrap key = NIP-44 conv key rotator↔recipient, one `nip44_decrypt` | MUST | implemented | `concord-rekey-watch.ts:426, 628`; `:80-82` (`PairwiseDecryptor`) | |
-| §1 | Writer/certifier scopes (72-byte) and history scope (104-byte) blobs | MUST | missing | — | No `writer-scope`/`certifier-scope`/`history-scope` label anywhere in `src/` |
+| §1 | Writer/certifier scopes (72-byte) and history scope (104-byte) blobs | MUST | partial | `access-plane.ts` (`deliveryScopeId`, `decodeDeliveredSecret`) | Writer and certifier blobs: exactly 72 canonical bytes, scope and epoch checked against the tags, so neither splices in as the other or as a read key. History (104-byte) blobs not read. |
 | §1 | "Deliveries are not rotations… doesn't advance an epoch, and nothing it omits removes anyone" | MUST | partial | `rekey.ts:209-213`; `kinds.ts:226` | No `delivery` tag handling. A delivery lacks `prevepoch`/`prevcommit` so `parseRekey` throws and it is dropped (never a removal) — correct by accident |
 | §1 | "MUST treat a 3303 whose delivery form, or blob width, it doesn't understand as carrying no removal verdict" | MUST | implemented | `src/services/concord-rekey-watch.ts:500-507` | Base path catch no longer marks exclusion (#469); `concord-rekey-watch.test.ts` "treats a blob width it doesn't understand". |
 | §2 | Receiver "either visibly removes them or switches to the new keys" | MUST | partial | `concord-adoptions.ts:226-229` (channel cut hides room); `concord-rekey-watch.ts:472-480` (base) | Base exclusion writes `excludedAtEpoch`; nothing outside adoptions/watch reads it — not surfaced as read-only |

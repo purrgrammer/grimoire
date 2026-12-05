@@ -298,6 +298,37 @@ export interface ConcordAdoptionRow {
 }
 
 /**
+ * A restricted Channel's writer or certifier secret, adopted from its access
+ * plane (CORD-03 §1, §5). One row per (account, Community, Channel, scope),
+ * the live writer epoch's only: a newer epoch replaces the row.
+ *
+ * Same custody as `ConcordAdoptionRow`'s roots and channel keys: decrypted
+ * at rest in this account's IndexedDB, never published, never logged, wiped
+ * with the account's Concord state on logout (`clearCommunities`) and when
+ * the Community leaves the list (`replaceVault`). Its own table, because an
+ * adoption row is deleted once the list catches up, and these never reach
+ * the list.
+ */
+export interface ConcordWriterKeyRow {
+  pubkey: string;
+  idHex: string;
+  channelIdHex: string;
+  /** "writer" or "certifier". */
+  kind: string;
+  epoch: number;
+  /** The writer address, or the certifier's pubkey. */
+  keyPubkey: string;
+  /** The 32-byte secret, hex. */
+  secret: string;
+  /** This account's whole certificate (`cert`), when delivered. */
+  certificate?: string;
+  /** This account's scoped certificate (`rcert`), Locked windows. */
+  scoped?: { signature: string; rights: string };
+  deliverer: string;
+  updatedAt: number;
+}
+
+/**
  * How far into one chat channel the reading account has caught up.
  *
  * Keyed by `[pubkey+protocol+containerId+channelId]` rather than by channel
@@ -595,6 +626,7 @@ export class GrimoireDb extends Dexie {
   concordKv!: Table<ConcordKvRow>;
   concordPendingWraps!: Table<ConcordPendingWrapRow>;
   concordAdoptions!: Table<ConcordAdoptionRow>;
+  concordWriterKeys!: Table<ConcordWriterKeyRow>;
   chatReads!: Table<ChatReadRow>;
   concordOutbox!: Table<ConcordOutboxRow>;
   chatDrafts!: Table<ChatDraftRow>;
@@ -1179,6 +1211,13 @@ export class GrimoireDb extends Dexie {
     // group whose relay is down can still be looked for elsewhere.
     this.version(31).stores({
       groupAdmins: "&key",
+    });
+
+    // Version 32: writer and certifier secrets adopted from a restricted
+    // Channel's access plane (CORD-03 §1, §5).
+    this.version(32).stores({
+      concordWriterKeys:
+        "&[pubkey+idHex+channelIdHex+kind], pubkey, [pubkey+idHex]",
     });
   }
 }

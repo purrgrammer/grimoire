@@ -28,6 +28,7 @@ import { getConversationKey } from "nostr-tools/nip44";
 
 const LABEL_CHANNEL = "concord/channel";
 const LABEL_CHANNEL_WRITER = "concord/channel-writer";
+const LABEL_CHANNEL_ACCESS = "concord/channel-access";
 const LABEL_CONTROL = "concord/control";
 const LABEL_CONTROL_SIGNER = "concord/control-signer";
 const LABEL_REKEY_PSEUDONYM = "concord/rekey-pseudonym";
@@ -389,6 +390,28 @@ export function writerGroupKey(
     writerSecret,
     channelId,
     toEpoch(writerEpoch),
+  );
+}
+
+/**
+ * A Channel's access plane (CORD-03 §5):
+ * `group_key("concord/channel-access", community_root, channel_id,
+ * root_epoch)`. Kind 3303 deliveries ride it (CORD-06 §1): read keys, and a
+ * restricted Channel's writer and certifier secrets. Every Channel has one,
+ * public or private, since it derives from the root.
+ */
+export function accessGroupKey(
+  communityRoot: Uint8Array,
+  channelId: Uint8Array,
+  rootEpoch: number | bigint,
+): GroupKey {
+  assert32("communityRoot", communityRoot);
+  assert32("channelId", channelId);
+  return groupKeyCached(
+    LABEL_CHANNEL_ACCESS,
+    communityRoot,
+    channelId,
+    toEpoch(rootEpoch),
   );
 }
 
