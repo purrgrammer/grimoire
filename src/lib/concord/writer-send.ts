@@ -54,10 +54,10 @@ export type WriterPlan =
 
 /** No key for the live writer epoch yet. */
 export const WRITER_KEY_PENDING_NOTICE =
-  "Waiting for your posting key for this channel. It arrives from a channel manager; you can read meanwhile.";
+  "Waiting for your posting key from a channel manager.";
 /** A key, but no certificate that covers this kind of write. */
 export const WRITER_CERT_MISSING_NOTICE =
-  "Your posting key for this channel came without a certificate, so other readers wouldn't show your posts. Ask a channel manager to certify you.";
+  "Your posting key came without a certificate. Ask a channel manager.";
 /** In a Locked window, a scoped certificate never covers a post. */
 export const WRITER_SCOPED_ONLY_NOTICE =
   "You can react in this channel, but not post.";
