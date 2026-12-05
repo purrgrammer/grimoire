@@ -49,6 +49,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** The channel's sidebar position, or undefined when it carries none. */
+/**
+ * What a Community's key set reads, as one string: its id, root epoch, every
+ * held root epoch, and each private Channel's epoch and retained priors. Two
+ * reads of the same keys give the same stamp; an adoption that changes any
+ * of them (a Channel rekey, a conversion key, a base rotation) changes it.
+ *
+ * The hooks that build streams from a `Community` key on this, not on
+ * `idHex@rootEpoch`: a Channel rekey leaves `rootEpoch` alone, and keying on
+ * it left an open window on the old epoch until the app was reopened. No key
+ * material enters the stamp, only epochs.
+ */
+export function communityKeyStamp(community: Community): string {
+  const roots = community.heldRoots.map((r) => String(r.epoch)).join(".");
+  const channels = community.privateChannels
+    .map(
+      (c) =>
+        `${bytesToHex(c.id)}:${c.epoch}` +
+        (c.priors?.length
+          ? `<${c.priors.map((p) => String(p.epoch)).join(".")}`
+          : ""),
+    )
+    .sort()
+    .join(",");
+  return `${community.idHex}@${community.rootEpoch}|${roots}|${channels}`;
+}
+
 export function channelPosition(metadata: ChannelMetadata): number | undefined {
   const extension = isRecord(metadata.custom)
     ? metadata.custom[ARMADA_CHANNEL_ORDER_METADATA_KEY]

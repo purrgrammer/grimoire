@@ -88,7 +88,14 @@ export interface WritersView {
   /** Stretches in which the read address takes posts; `to` exclusive. */
   openWindows: Array<{ from: number; to?: number }>;
   /** The newest moving entry, when it is a writer entry. */
-  active?: { epoch: number; writer: string; root: number; locked: boolean };
+  active?: {
+    epoch: number;
+    writer: string;
+    root: number;
+    locked: boolean;
+    /** The minter (`by`), lowercase; absent on a fold cached before it was kept. */
+    by?: string;
+  };
   /**
    * The Channel's newest seal (CORD-03 §1 "Sealed history"), when one is
    * well-formed: the read address held exactly the seal chain's ids before

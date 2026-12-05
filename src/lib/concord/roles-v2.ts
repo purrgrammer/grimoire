@@ -513,6 +513,9 @@ export function writersViewOf(
           writer: a.writer.toLowerCase(),
           root: a.root,
           locked: a.raw?.locked === true,
+          ...(typeof a.by === "string" && /^[0-9a-f]{64}$/i.test(a.by)
+            ? { by: a.by.toLowerCase() }
+            : {}),
         }
       : undefined;
   return {
