@@ -115,6 +115,8 @@ const {
 } = await import("@/lib/concord/writers");
 const { schnorr } = await import("@noble/curves/secp256k1.js");
 const auth = await import("@/lib/concord/stream-auth");
+const { writerJudgmentOf } = await import("@/lib/concord/chat");
+const { judgeWrite } = await import("@/lib/concord/writers");
 const { Permissions } = await import("@/lib/concord/roles");
 
 function community(): Community {
@@ -1453,6 +1455,29 @@ describe("writing at a writer address (CORD-03 §1)", () => {
     // Stored as the wire would store it: at its writer address.
     const row = await db.concordRumors.get(opened.rumorId);
     expect(row?.writer).toBe(writer);
+    // And another reader, holding the same fold, stands it.
+    const f = await ledgerFold([writerEntry()]);
+    const other = "ab".repeat(32);
+    expect(
+      judgeWrite(
+        {
+          rumorId: opened.rumorId,
+          author: opened.author,
+          kind: opened.kind,
+          ms: opened.ms,
+          tags: opened.tags,
+          writerAddress: wrap.pubkey,
+        },
+        writerJudgmentOf(
+          f,
+          idHex,
+          channelIdHex,
+          f.writers!.get(channelIdHex)!,
+          Math.floor(Date.now() / 1000),
+          { rootEpoch: 0, self: other },
+        ),
+      ),
+    ).toBe("stands");
   });
 
   it("refuses, before signing, a post whose certificate names someone else", async () => {
