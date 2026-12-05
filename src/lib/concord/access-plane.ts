@@ -698,7 +698,10 @@ export interface AdoptedReadKey {
   epoch: number;
   key: Uint8Array;
   deliverer: string;
-  /** The delivery's `created_at`: a ceiling on when the held epoch retired. */
+  /**
+   * The delivery's own `created_at`, as its deliverer wrote it: for
+   * ordering only, never a cutoff.
+   */
   deliveredAt: number;
 }
 

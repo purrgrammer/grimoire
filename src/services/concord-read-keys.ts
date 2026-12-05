@@ -175,8 +175,11 @@ export function owedReadChannels(
 /**
  * Keep an adopted read key beside the walk's adoptions. The key it steps
  * off (the list's or an earlier adoption's) is retained as a prior, retired
- * no later than the delivery itself. Written only while the Community is in
- * the list, and only forward. Answers whether anything changed.
+ * at this reader's own clock: the moment it learned the Channel moved on is
+ * an upper bound on when it did. Never the delivery's `created_at`, which
+ * its deliverer writes: a backdated delivery would hide every message the
+ * held key reads. Written only while the Community is in the list, and only
+ * forward. Answers whether anything changed.
  */
 export async function storeReadKey(
   pubkey: string,
@@ -212,7 +215,7 @@ export async function storeReadKey(
               {
                 epoch: held.epoch.toString(),
                 key: bytesToHex(held.key),
-                retiredAt: adopted.deliveredAt,
+                retiredAt: Math.floor(Date.now() / 1000),
               },
             ]
           : [];
@@ -304,6 +307,7 @@ export async function watchReadDeliveries(
     }
     // Several deliveries may answer at once; the newest admissible wins.
     let best: AdoptedReadKey | undefined;
+    const budget = { decrypts: MAX_DECRYPTS_PER_CHANNEL };
     registerStreamKeys([{ pk: plane.pk, sk: plane.sk }], community.relays);
     const onPage = async (page: NostrEvent[]) => {
       for (const wrap of page) {
@@ -311,6 +315,7 @@ export async function watchReadDeliveries(
           self,
           nip44,
           authority,
+          budget,
         });
         if (kept && (!best || kept.epoch > best.epoch)) best = kept;
       }
@@ -349,6 +354,14 @@ export async function watchReadDeliveries(
   return { adopted, owed: still.length > 0 };
 }
 
+/**
+ * Signer round-trips one Channel's pass may spend. Anyone the fold lets hold
+ * the Channel can place blobs at this reader's locator; each costs a
+ * decrypt (a bunker prompt), so a pass stops asking after this many. What
+ * it didn't open waits for the next pass.
+ */
+const MAX_DECRYPTS_PER_CHANNEL = 8;
+
 /** Wraps already opened and judged this session, by reader standing. */
 const judgedWraps = new Set<string>();
 const JUDGED_CAP = 4096;
@@ -384,6 +397,7 @@ async function receiveReadDelivery(
     self: string;
     nip44: { decrypt(pubkey: string, ciphertext: string): Promise<string> };
     authority: ReadAdoptionAuthority;
+    budget: { decrypts: number };
   },
 ): Promise<AdoptedReadKey | undefined> {
   try {
@@ -397,11 +411,17 @@ async function receiveReadDelivery(
     if (!readDelivererCanServe(delivery, ctx.authority)) return undefined;
     const blob = blobFor(delivery, ctx.self);
     if (!blob) return undefined;
+    // Once a session per wrap and reader standing, remembered BEFORE the
+    // signer is asked: a blob that doesn't open, or a prompt the user turned
+    // down, is not asked again every poll, and the same wrap served by two
+    // relays at once is decrypted once.
     const memo = `${ctx.self}|${wrap.id}|${standingOf(ctx.authority)}`;
     if (judgedWraps.has(memo)) return undefined;
+    if (ctx.budget.decrypts <= 0) return undefined;
+    ctx.budget.decrypts--;
     if (judgedWraps.size >= JUDGED_CAP) judgedWraps.clear();
-    const plaintext = await ctx.nip44.decrypt(delivery.deliverer, blob.wrapped);
     judgedWraps.add(memo);
+    const plaintext = await ctx.nip44.decrypt(delivery.deliverer, blob.wrapped);
     const key = decodeDeliveredSecret(plaintext, delivery);
     if (!key) return undefined;
     return judgeReadDelivery(delivery, key, ctx.authority);

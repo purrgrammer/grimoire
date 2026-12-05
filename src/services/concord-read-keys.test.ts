@@ -287,6 +287,7 @@ describe("watchReadDeliveries", () => {
       events: [await deliveryWrap({ createdAt: NOW - 30 })],
     });
     pool = new RelayPool();
+    const passStart = Math.floor(Date.now() / 1000);
     const held = community({
       privateChannels: [
         { id: channelId, key: oldKey, epoch: BigInt(EPOCH - 1), name: "x" },
@@ -294,23 +295,88 @@ describe("watchReadDeliveries", () => {
     });
     expect(await watch(held)).toEqual({ adopted: true, owed: false });
     const row = await readAdoption(me, idHex);
-    expect(row?.channels[0]).toEqual({
+    expect(row?.channels[0]).toMatchObject({
       idHex: channelHex,
       epoch: String(EPOCH),
       key: bytesToHex(readKey),
-      priors: [
-        {
-          epoch: String(EPOCH - 1),
-          key: bytesToHex(oldKey),
-          retiredAt: NOW - 30,
-        },
-      ],
+      priors: [{ epoch: String(EPOCH - 1), key: bytesToHex(oldKey) }],
     });
+    // Retired no earlier than this reader learned of the step: the local
+    // clock, never the deliverer's word.
+    expect(row!.channels[0].priors![0].retiredAt).toBeGreaterThanOrEqual(
+      passStart,
+    );
     const c = applyAdoption(held, row).community;
     expect(c.privateChannels[0].epoch).toBe(BigInt(EPOCH));
     expect(c.privateChannels[0].priors?.map((p) => p.epoch)).toEqual([
       BigInt(EPOCH - 1),
     ]);
+  });
+
+  it("lets no deliverer date the held key's retirement: a backdated delivery hides no history (review)", async () => {
+    const oldKey = random32();
+    relay = await startMockRelay({
+      kind: "paged",
+      // The deliverer writes its own `created_at`: here, the epoch's dawn.
+      events: [await deliveryWrap({ createdAt: 1 })],
+    });
+    pool = new RelayPool();
+    const passStart = Math.floor(Date.now() / 1000);
+    const held = community({
+      privateChannels: [
+        { id: channelId, key: oldKey, epoch: BigInt(EPOCH - 1), name: "x" },
+      ],
+    });
+    expect((await watch(held)).adopted).toBe(true);
+    const row = await readAdoption(me, idHex);
+    const prior = row!.channels[0].priors![0];
+    expect(prior.retiredAt).toBeGreaterThanOrEqual(passStart);
+    // So a message sealed under the held key ten seconds ago still reads.
+    const c = applyAdoption(held, row).community;
+    const stream = channelsView(c, folded())
+      .find((ch) => ch.idHex === channelHex)!
+      .streams.find((st) => st.epoch === BigInt(EPOCH - 1))!;
+    expect(stream.retiredAt).toBeGreaterThan(NOW - 10);
+  });
+
+  it("asks the signer once per wrap, even when the blob doesn't open (review)", async () => {
+    // A deliverer the fold lets hold the Channel, with garbage at our locator.
+    const wrap = await deliveryWrap({});
+    const decrypt = vi.fn(async () => {
+      throw new Error("rejected");
+    });
+    relay = await startMockRelay({ kind: "paged", events: [wrap] });
+    pool = new RelayPool();
+    const v = { pubkey: me, signer: { nip44: { decrypt } } };
+    const run = () =>
+      watchReadDeliveries(community(), folded(), v, new Map(), {
+        pool,
+        overrides: { permissions },
+      });
+    await run();
+    await run();
+    expect(decrypt).toHaveBeenCalledTimes(1);
+  });
+
+  it("spends at most 8 signer round-trips per Channel per pass (review)", async () => {
+    const wraps: NostrEvent[] = [];
+    for (let i = 0; i < 12; i++) {
+      wraps.push(await deliveryWrap({ createdAt: NOW - 100 - i }));
+    }
+    const decrypt = vi.fn(async () => "not a blob");
+    relay = await startMockRelay({ kind: "paged", events: wraps });
+    pool = new RelayPool();
+    const v = { pubkey: me, signer: { nip44: { decrypt } } };
+    const run = () =>
+      watchReadDeliveries(community(), folded(), v, new Map(), {
+        pool,
+        overrides: { permissions },
+      });
+    await run();
+    expect(decrypt).toHaveBeenCalledTimes(8);
+    // The rest wait for the next pass, and nothing is asked twice.
+    await run();
+    expect(decrypt).toHaveBeenCalledTimes(12);
   });
 
   it("is owed nothing without a sealed epoch, without Roles v2, or once cut at that epoch", async () => {
