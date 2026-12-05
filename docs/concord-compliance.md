@@ -314,7 +314,10 @@ a Locked window also to a holder of ADD_REACTIONS, CONNECT or
 MANAGE_MESSAGES, on a scoped certificate. At an epoch naming a certifier a
 non-manager takes the key only with a certificate that certifier signed for
 it (verified offline over the 3320 preimage); a manager may take it bare,
-since it can certify itself. Retired epochs aren't adopted.
+since it can certify itself. Retired epochs aren't adopted. The deliverer
+check runs before the pairwise decrypt, and a wrap is opened once a session
+per reader standing, so a flood of deliveries sealed by throwaway keys costs
+the signer (a bunker, say) nothing.
 
 **Key custody.** Writer and certifier secrets live in their own Dexie table,
 `concordWriterKeys`, one row per (account, Community, Channel, scope), the
