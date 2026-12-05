@@ -150,6 +150,8 @@ export interface PrivateChannelKey {
     epoch: bigint;
     address: string;
     convKey: Uint8Array;
+    /** Who delivered it: several may stand for one epoch, one each. */
+    deliverer?: string;
     retiredAt?: number;
   }>;
 }

@@ -223,7 +223,7 @@ describe("read-only history (CORD-03 §5)", () => {
     });
     pool = new RelayPool();
     const before = communityKeyStamp(community());
-    expect(await watch()).toEqual({ adopted: true, owed: false });
+    expect(await watch()).toEqual({ adopted: true, owed: true });
 
     const row = await readAdoption(me, idHex);
     expect(row?.history?.map((h) => [h.epoch, h.address]).sort()).toEqual([
@@ -274,10 +274,20 @@ describe("read-only history (CORD-03 §5)", () => {
       "from before you arrived",
     );
 
-    // All epochs read now: the next pass asks no relay.
-    const reqs = relay.reqCount();
-    expect(await watch(c)).toEqual({ adopted: false, owed: false });
-    expect(relay.reqCount()).toBe(reqs);
+    // Each epoch has one plane: it is still looked for (another holder may
+    // answer), but a deliverer already kept costs the signer nothing.
+    _resetReadKeyMemoForTests();
+    const decrypt = vi.fn(viewer.signer.nip44.decrypt);
+    expect(
+      await watchReadDeliveries(
+        c,
+        folded(),
+        { pubkey: me, signer: { nip44: { decrypt } } },
+        new Map(),
+        { pool, overrides: { permissions } },
+      ),
+    ).toEqual({ adopted: false, owed: true });
+    expect(decrypt).not.toHaveBeenCalled();
   });
 
   it("takes none from a deliverer the fold doesn't entitle, and asks the signer nothing for it", async () => {
@@ -460,6 +470,38 @@ describe("read-only history (CORD-03 §5)", () => {
       .streams.filter((s) => s.readOnly)
       .map((s) => s.group.pk);
     expect(pks).toContain(plane(1).pk);
+  });
+
+  it("keeps looking for an epoch with one candidate: a later honest delivery joins it (review)", async () => {
+    const junk = getPublicKey(generateSecretKey());
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await historyWrap({ epoch: 1, address: junk }),
+        await historyWrap({ epoch: 2 }),
+      ],
+    });
+    pool = new RelayPool();
+    expect((await watch()).adopted).toBe(true);
+    pool.close();
+    await relay.close();
+    // The owner comes online later.
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [await historyWrap({ epoch: 1, fromSk: ownerSk })],
+    });
+    pool = new RelayPool();
+    const c = applyAdoption(
+      community({ relays: [relay.url] }),
+      await readAdoption(me, idHex),
+    ).community;
+    expect((await watch(c)).adopted).toBe(true);
+    const at1 = (await readAdoption(me, idHex))!.history!.filter(
+      (h) => h.epoch === "1",
+    );
+    expect(at1.map((h) => h.address).sort()).toEqual(
+      [junk, plane(1).pk].sort(),
+    );
   });
 
   it("says unsettled while the fold can't resolve this reader's permissions (app capture)", async () => {

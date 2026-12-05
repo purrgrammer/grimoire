@@ -483,17 +483,20 @@ Readings settled here, the library at `c2eb843` compared:
     nothing, or only what its deliverer re-wrapped there (a seal still names
     its real author, and the binding its Channel and epoch). So the first
     entry doesn't get to be the only one: up to 4 per epoch are kept, one per
-    deliverer, all read; an epoch read by a key always wins. An epoch with
-    one entry isn't looked for again, so an entitled member who answers
-    first with junk can still leave a reader with nothing better until
-    another holder's delivery arrives in the same read. That is the spec's
-    trust model, as for keys (reading 17).
+    deliverer, all read, and an epoch holding fewer is still looked for on
+    later passes (a deliverer already kept is skipped before the decrypt).
+    An epoch read by a key always wins. Within that, an entitled member's
+    junk sits beside the honest plane rather than replacing it; that it is
+    accepted at all is the spec's trust model, as for keys (reading 17).
 23. A history address another plane already uses is never read as history:
     any Channel's keyed streams or writer addresses, the Control Plane, the
     Guestbook, or the same address under two Channels
-    (`withoutCollidingHistory`). The wire routes and decodes by address, so
-    an entry aimed at a writer address would otherwise hide that Channel's
-    posts, and one aimed at another Channel would take its wraps.
+    (`withoutCollidingHistory`), and on the wire, which every Community
+    shares, any keyed plane, writer address or Control Plane of **any**
+    Community, or a second Channel naming it (`buildWireSpec`). The wire
+    routes and decodes by address, so an entry aimed at a writer address
+    would otherwise hide that Channel's posts, and one aimed at another
+    Channel (in this Community or another) would take its wraps.
 24. While the fold can't resolve this reader's permissions at some live
     Private Channel (a fold rehydrated without its Roles v2 state), nothing
     is owed and the watch looks again at the 30-second poll instead of the

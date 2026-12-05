@@ -118,15 +118,41 @@ export function buildWireSpec(inputs: WireInputs): WireSpec {
   const channelByPk = new Map<string, Channel>();
   const communityByChannel = new Map<string, string>();
   const chatPksByRelay = new Map<string, Set<string>>();
-  for (const { relays, channel, communityIdHex } of inputs.channels) {
+  // A read-only history address (CORD-03 §5) is its deliverer's word alone,
+  // and this map is shared by every Community on the wire: one is routed
+  // only where no keyed plane, writer address or Control Plane anywhere
+  // claims it, and no second Channel names it too. Keyed planes first.
+  const historyClaims = new Map<string, Channel[]>();
+  for (const { channel } of inputs.channels) {
     for (const stream of channel.streams) {
-      channelByPk.set(stream.group.pk, channel);
+      if (!stream.readOnly) continue;
+      const at = historyClaims.get(stream.group.pk) ?? [];
+      if (!at.includes(channel)) at.push(channel);
+      historyClaims.set(stream.group.pk, at);
     }
-    // A restricted Channel's writer addresses (CORD-03 §1): every one decodes,
-    // the live one is listened to, as the read address is.
+  }
+  const controlPks = new Set(
+    inputs.control.flatMap(({ current, groups }) => [
+      current.pk,
+      ...groups.map((g) => g.pk),
+    ]),
+  );
+  for (const { channel } of inputs.channels) {
+    for (const stream of channel.streams) {
+      if (!stream.readOnly) channelByPk.set(stream.group.pk, channel);
+    }
     for (const writer of channel.writers ?? []) {
       channelByPk.set(writer.pk, channel);
     }
+  }
+  for (const [pk, claims] of historyClaims) {
+    if (claims.length === 1 && !channelByPk.has(pk) && !controlPks.has(pk)) {
+      channelByPk.set(pk, claims[0]);
+    }
+  }
+  for (const { relays, channel, communityIdHex } of inputs.channels) {
+    // A restricted Channel's writer addresses (CORD-03 §1) decode (mapped
+    // above); the live one is listened to, as the read address is.
     communityByChannel.set(channel.idHex, communityIdHex);
     for (const url of relays) {
       const relay = safeNormalize(url);

@@ -357,6 +357,7 @@ export function applyAdoption(
         epoch,
         address: h.address,
         convKey,
+        ...(h.deliverer ? { deliverer: h.deliverer } : {}),
         ...(h.retiredAt !== undefined ? { retiredAt: h.retiredAt } : {}),
       });
     }

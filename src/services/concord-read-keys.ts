@@ -142,8 +142,13 @@ export interface OwedPlane {
   authority: ReadAdoptionAuthority;
   /** Its current key (the sealed edition's epoch isn't held). */
   wantKey: boolean;
-  /** Earlier epochs it reads by no key and no history yet (CORD-03 §5). */
+  /**
+   * Earlier epochs it reads by no key and holds fewer than
+   * `MAX_HISTORY_CANDIDATES` read-only planes for (CORD-03 §5).
+   */
   missingHistory: number[];
+  /** Per such epoch, the deliverers whose plane it already keeps. */
+  historyFrom: Map<number, Set<string>>;
 }
 
 /**
@@ -184,20 +189,39 @@ export function owedReadChannels(
       a.advertisedEpoch !== undefined &&
       readEpochAdmissible(a.advertisedEpoch, a);
     const missingHistory: number[] = [];
+    const historyFrom = new Map<number, Set<string>>();
     const held = community.privateChannels.find((c) => bytesToHex(c.id) === id);
     if (held && a.heldEpoch >= 2) {
-      const reads = new Set<number>([
+      const keyed = new Set<number>([
         a.heldEpoch,
         ...(held.priors ?? []).map((p) => Number(p.epoch)),
-        ...(held.history ?? []).map((h) => Number(h.epoch)),
       ]);
+      // An epoch with one plane is still looked for: the first to answer
+      // doesn't get to be the only one (reading 22).
+      const planes = new Map<number, Set<string>>();
+      for (const h of held.history ?? []) {
+        const e = Number(h.epoch);
+        const by = planes.get(e) ?? new Set<string>();
+        by.add(h.deliverer ?? h.address);
+        planes.set(e, by);
+      }
       const floor = Math.max(1, a.heldEpoch - READ_DELIVERY_MAX_JUMP);
       for (let e = a.heldEpoch - 1; e >= floor; e--) {
-        if (!reads.has(e)) missingHistory.push(e);
+        if (keyed.has(e)) continue;
+        const by = planes.get(e);
+        if ((by?.size ?? 0) >= MAX_HISTORY_CANDIDATES) continue;
+        missingHistory.push(e);
+        if (by) historyFrom.set(e, by);
       }
     }
     if (!wantKey && missingHistory.length === 0) continue;
-    out.push({ channelIdHex: id, authority: a, wantKey, missingHistory });
+    out.push({
+      channelIdHex: id,
+      authority: a,
+      wantKey,
+      missingHistory,
+      historyFrom,
+    });
   }
   return out;
 }
@@ -601,6 +625,7 @@ async function receiveDelivery(
       past &&
       (!historyEpochAdmissible(past.epoch, authority) ||
         !ctx.target.missingHistory.includes(past.epoch) ||
+        ctx.target.historyFrom.get(past.epoch)?.has(past.deliverer) ||
         ctx.taken.get(past.epoch)?.has(past.deliverer) ||
         (ctx.taken.get(past.epoch)?.size ?? 0) >= MAX_HISTORY_CANDIDATES)
     ) {
