@@ -637,8 +637,12 @@ async function receiveDelivery(
     // Once a session per wrap and reader standing, remembered BEFORE the
     // signer is asked: a blob that doesn't open, or a prompt the user turned
     // down, is not asked again every poll, and the same wrap served by two
-    // relays at once is decrypted once.
-    const memo = `${ctx.self}|${wrap.id}|${standingOf(authority)}`;
+    // relays at once is decrypted once. Keyed by the rumor's recomputed id,
+    // never the wrap's: an access plane's wrap signature isn't checked, so a
+    // carrier can claim a genuine wrap's id around another seal. The rumor id
+    // hashes everything the verdict reads and is bound to the deliverer by
+    // the verified seal.
+    const memo = `${ctx.self}|${opened.rumorId}|${standingOf(authority)}`;
     if (judgedWraps.has(memo)) return undefined;
     if (ctx.budget.decrypts <= 0) return undefined;
     ctx.budget.decrypts--;

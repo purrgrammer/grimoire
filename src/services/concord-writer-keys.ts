@@ -459,7 +459,7 @@ export async function watchWriterDeliveries(
   return { adopted, owed: after.length > 0 };
 }
 
-/** Wraps already opened and judged this session, by reader standing. */
+/** Deliveries already opened and judged this session, by reader standing. */
 const judgedWraps = new Set<string>();
 const JUDGED_CAP = 4096;
 
@@ -515,15 +515,19 @@ async function receiveDelivery(
     if (!delivererCanServe(delivery, ctx.authority)) return undefined;
     const blob = blobFor(delivery, ctx.self);
     if (!blob) return undefined;
-    // Once a session per wrap and reader's standing: the same facts give the
-    // same verdict, and a decrypt is a signer round-trip (a bunker prompt).
-    const memo = `${ctx.self}|${wrap.id}|${standingOf(ctx.authority, ctx.self)}`;
+    // Once a session per delivery and reader standing, remembered BEFORE the
+    // signer is asked: a blob that doesn't open, or a prompt the user turned
+    // down (NIP-07, NIP-46, NIP-55), is not asked again every poll, and the
+    // same wrap served by two relays at once is decrypted once. Keyed by the
+    // rumor's recomputed id, never the wrap's: an access plane's wrap
+    // signature isn't checked, so a carrier can claim a genuine wrap's id
+    // around a junk seal. The rumor id hashes everything the verdict reads
+    // and is bound to the deliverer by the verified seal.
+    const memo = `${ctx.self}|${opened.rumorId}|${standingOf(ctx.authority, ctx.self)}`;
     if (judgedWraps.has(memo)) return undefined;
     if (judgedWraps.size >= JUDGED_CAP) judgedWraps.clear();
-    // Remembered once the signer answered: a decrypt that failed (a bunker
-    // timing out) is tried again on the next pass.
-    const plaintext = await ctx.nip44.decrypt(delivery.deliverer, blob.wrapped);
     judgedWraps.add(memo);
+    const plaintext = await ctx.nip44.decrypt(delivery.deliverer, blob.wrapped);
     const secret = decodeDeliveredSecret(plaintext, delivery);
     if (!secret) return undefined;
     return judgeWriterDelivery(delivery, secret, ctx.authority);
