@@ -32,13 +32,14 @@
 
 import { writerContextOf } from "@/lib/concord/chat";
 import { readWriterDepartures } from "@/services/concord-members";
-import { routeWriterWrite } from "@/services/concord-writer-send";
+import {
+  armWriterRoute,
+  routeWriterWrite,
+  WRITE_WOULD_BE_HELD_NOTICE,
+} from "@/services/concord-writer-send";
 import { messageExpirationOf } from "@/lib/concord/disappearing";
 import { KIND_COMMENT, KIND_MESSAGE } from "@/lib/concord/kinds";
-import {
-  RESTRICTED_POSTING_NOTICE,
-  writesMoveAway,
-} from "@/lib/concord/roles-v2";
+import { writesMoveAway } from "@/lib/concord/roles-v2";
 import { buildChatSend, type ReplyParent } from "@/lib/concord/send";
 import { consumeSend } from "@/lib/concord/send-rate-limit";
 import {
@@ -315,7 +316,7 @@ async function attemptRow(
     } catch (error) {
       await markOutboxFailed(
         row.id,
-        error instanceof Error ? error.message : RESTRICTED_POSTING_NOTICE,
+        error instanceof Error ? error.message : WRITE_WOULD_BE_HELD_NOTICE,
         undefined,
         nowSecs,
       );
@@ -371,6 +372,7 @@ async function attemptRow(
     return "stop";
   }
 
+  if (route) armWriterRoute(route, community.relays);
   let built;
   try {
     built = await buildChatSend(

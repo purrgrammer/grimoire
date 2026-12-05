@@ -38,6 +38,7 @@
 
 import { subscribeWriterKeys } from "@/services/concord-writer-keys";
 import {
+  armWriterRoute,
   routeWriterWrite,
   writerComposerNotice,
 } from "@/services/concord-writer-send";
@@ -180,6 +181,9 @@ import {
 const PAGE_ROWS = 200;
 
 /** `communityId:channelId` — the Conversation id, and the emitter key. */
+/** What `composerGate$` emits. */
+type Gate = { notice?: string; withholdPrivateZaps?: boolean };
+
 const conversationIdOf = (id: ConcordIdentifier) =>
   `${id.communityId}:${id.channelId}`;
 
@@ -1187,7 +1191,8 @@ export class ConcordAdapter extends ChatProtocolAdapter {
    */
   composerGate$(
     identifier: ProtocolIdentifier,
-  ): Observable<{ notice?: string }> | undefined {
+  ):
+    Observable<{ notice?: string; withholdPrivateZaps?: boolean }> | undefined {
     if (identifier.type !== "concord") return undefined;
     const id = identifier as ConcordIdentifier;
     const rings = new Observable<void>((subscriber) => {
@@ -1195,9 +1200,14 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       const offControl = onWireScope(foldScope(id.communityId), () =>
         subscriber.next(),
       );
+      // The gate is per account: a switch re-reads it.
+      const account = accountManager.active$.subscribe?.(() =>
+        subscriber.next(),
+      );
       return () => {
         offKeys();
         offControl();
+        account?.unsubscribe();
       };
     });
     return rings.pipe(
@@ -1208,14 +1218,19 @@ export class ConcordAdapter extends ChatProtocolAdapter {
             .then(({ community, channel, folded }) =>
               this.composerGate(community, channel, folded),
             )
-            .then((gate): { notice?: string } | undefined => ({
+            .then((gate): Gate | undefined => ({
               notice: gate.composerNotice,
+              withholdPrivateZaps: gate.withholdPrivateZaps,
             }))
-            .catch((): { notice?: string } | undefined => undefined),
+            .catch((): Gate | undefined => undefined),
         ),
       ),
-      filter((gate): gate is { notice?: string } => gate !== undefined),
-      distinctUntilChanged((a, b) => a.notice === b.notice),
+      filter((gate): gate is Gate => gate !== undefined),
+      distinctUntilChanged(
+        (a, b) =>
+          a.notice === b.notice &&
+          a.withholdPrivateZaps === b.withholdPrivateZaps,
+      ),
     );
   }
 
@@ -1234,16 +1249,25 @@ export class ConcordAdapter extends ChatProtocolAdapter {
   ): Promise<{ composerNotice?: string; withholdPrivateZaps?: boolean }> {
     if (!writerRouting(folded, channel.idHex)) return {};
     const self = accountManager.active$.value?.pubkey;
-    const notice = self
-      ? await writerComposerNotice({
-          community,
-          channel,
-          folded,
-          self,
-          kind: KIND_MESSAGE,
-          context: await this.writerContext(community, folded),
-        })
-      : RESTRICTED_POSTING_NOTICE;
+    // The same CORD-04 §8 check the send makes: a key alone isn't the right
+    // to post, and a composer that sends nothing would mislead.
+    const perms =
+      self && self !== folded.ownerHex
+        ? channelPermissionsOf(folded, channel.idHex, self)
+        : undefined;
+    const notice = !self
+      ? RESTRICTED_POSTING_NOTICE
+      : perms !== undefined &&
+          (perms & Permissions.SEND_MESSAGES) !== Permissions.SEND_MESSAGES
+        ? "You can't post in this channel."
+        : await writerComposerNotice({
+            community,
+            channel,
+            folded,
+            self,
+            kind: KIND_MESSAGE,
+            context: await this.writerContext(community, folded),
+          });
     return {
       ...(notice ? { composerNotice: notice } : {}),
       withholdPrivateZaps: true,
@@ -1343,6 +1367,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       if (waitMs > 0) throw new SendRateLimitError(waitMs);
     }
 
+    if (route) armWriterRoute(route, community.relays);
     const built = await buildChatSend(
       {
         ...opts,

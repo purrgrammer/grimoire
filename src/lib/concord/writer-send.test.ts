@@ -135,6 +135,18 @@ describe("planWriterRoute (CORD-03 §1)", () => {
     ).toBe(false);
   });
 
+  it("reads the certificate off the live writer's own row", () => {
+    const stale = writerKey({
+      pubkey: "aa".repeat(32),
+      certificate: wholeFor(OTHER),
+    });
+    const p = plan(KIND_MESSAGE, [
+      stale,
+      writerKey({ certificate: wholeFor(ME) }),
+    ]);
+    expect(p.ok).toBe(true);
+  });
+
   it("a manager holding the certifier certifies itself", () => {
     const p = plan(KIND_EDIT, [
       writerKey(),

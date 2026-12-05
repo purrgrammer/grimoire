@@ -11,8 +11,8 @@
  * 2. judge the planned write with the reader's own judge (`judgeWrite`, the
  *    facts `writerJudgmentOf` builds for every fold). Only `stands` is sent:
  *    a write that would be held is never sent silently, the user is told;
- * 3. register the writer key for NIP-42 on the Community's relays only, so a
- *    relay that serves the address only to its key takes the publish.
+ * 3. once every other check has passed, `armWriterRoute` registers the
+ *    writer key for NIP-42 on the Community's relays only.
  */
 
 import { writerJudgmentOf, type WriterContext } from "@/lib/concord/chat";
@@ -71,11 +71,17 @@ export async function routeWriterWrite(args: {
     nowSecs: args.nowSecs ?? Math.floor(Date.now() / 1000),
   });
   if (verdict !== "stands") throw new Error(WRITE_WOULD_BE_HELD_NOTICE);
-  registerStreamKeys(
-    [{ pk: plan.route.stream.pk, sk: plan.route.stream.sk }],
-    community.relays,
-  );
   return plan.route;
+}
+
+/**
+ * Arm a planned route for publishing: register the writer key for NIP-42 on
+ * the Community's relays only, so a relay that serves the address only to
+ * its key takes the publish. Called once every check has passed, just before
+ * the wrap is built.
+ */
+export function armWriterRoute(route: WriterRoute, relays: string[]): void {
+  registerStreamKeys([{ pk: route.stream.pk, sk: route.stream.sk }], relays);
 }
 
 /** The verdict every reader holding this fold would give the planned write. */

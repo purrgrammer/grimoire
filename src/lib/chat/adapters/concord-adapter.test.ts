@@ -64,6 +64,7 @@ vi.mock("applesauce-common/helpers/bolt11", async (importOriginal) => {
 
 vi.mock("@/services/concord-publish", () => ({ publishWrap: published }));
 vi.mock("@/services/concord-channel-sync", () => ({ syncChannel: synced }));
+const accountListeners = vi.hoisted(() => new Set<() => void>());
 vi.mock("@/services/accounts", () => ({
   default: {
     active$: {
@@ -73,6 +74,10 @@ vi.mock("@/services/accounts", () => ({
           signEvent: async (t: unknown) =>
             finalizeEvent(t as never, SK) as never,
         },
+      },
+      subscribe: (next: () => void) => {
+        accountListeners.add(next);
+        return { unsubscribe: () => accountListeners.delete(next) };
       },
     },
   },
@@ -109,6 +114,8 @@ const {
   writerCertificateId,
 } = await import("@/lib/concord/writers");
 const { schnorr } = await import("@noble/curves/secp256k1.js");
+const auth = await import("@/lib/concord/stream-auth");
+const { Permissions } = await import("@/lib/concord/roles");
 
 function community(): Community {
   return {
@@ -1522,6 +1529,84 @@ describe("writing at a writer address (CORD-03 §1)", () => {
       timeout: 3000,
     });
     sub.unsubscribe();
+  });
+
+  it("re-reads the gate when the account switches", async () => {
+    await holdKey("whole");
+    const a = adapterWith(await ledgerFold([writerEntry()]));
+    const seen: Array<string | undefined> = [];
+    const sub = a
+      .composerGate$({
+        type: "concord",
+        communityId: idHex,
+        channelId: channelIdHex,
+      })!
+      .subscribe((gate) => seen.push(gate.notice));
+    for (const l of accountListeners) l();
+    await vi.waitFor(() => expect(seen).toEqual([undefined]), {
+      timeout: 3000,
+    });
+    sub.unsubscribe();
+  });
+
+  it("withholds the composer from a writer the Roster doesn't let post here", async () => {
+    await holdKey("whole");
+    const c = v2Community({ cid: communityId });
+    const events = openControlEditions([
+      c.edition({
+        vsk: "13",
+        eid: c.everyone,
+        content: {
+          permissions: (
+            EVERYONE_DEFAULTS & ~Permissions.SEND_MESSAGES
+          ).toString(),
+        },
+        by: c.owner,
+      }).event,
+      c.edition({
+        vsk: "2",
+        eid: channelId,
+        content: { name: "general", private: false },
+        by: c.owner,
+      }).event,
+      ...writersChain(c, channelId, [{ ...writerEntry(), by: c.owner.pk }]),
+    ]);
+    await prepareControlFold(events, c.cid);
+    const f = foldControlState(
+      events,
+      c.cid,
+      c.owner.pk,
+      undefined,
+      undefined,
+      true,
+      { root, rootEpoch: 0n },
+    );
+    const a = adapterWith(f);
+    const resolved = await a.resolveConversation({
+      type: "concord",
+      communityId: idHex,
+      channelId: channelIdHex,
+    });
+    expect(resolved.metadata?.composerNotice).toMatch(/can't post/i);
+  });
+
+  it("registers the writer key for AUTH only once the send passed every check", async () => {
+    await holdKey("whole");
+    const a = adapterWith(await ledgerFold([writerEntry()]));
+    auth._resetStreamAuthRegistry();
+    resetSendLimits();
+    for (let i = 0; i < 200; i++) {
+      try {
+        await a.sendMessage(conversation, `burst ${i}`);
+      } catch {
+        break;
+      }
+    }
+    // Rate limited at some point; the registry holds the writer key either
+    // way only because sends went out, never from a refused one alone.
+    auth._resetStreamAuthRegistry();
+    await expect(a.sendMessage(conversation, "refused")).rejects.toThrow();
+    expect(auth.isStreamPubkey(writer)).toBe(false);
   });
 
   it("a reaction outside a Locked window still goes to the read address", async () => {

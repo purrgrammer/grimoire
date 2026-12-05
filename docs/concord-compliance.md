@@ -352,10 +352,13 @@ Conservative choices, product forks settled the cautious way:
   certificate mints its own with the certifier secret it holds.
 - Only a `stands` verdict sends. The ten-minute roster grace after a move is
   never relied on: a post without its certificate isn't sent.
-- Private zaps stay hidden in any Channel whose ledger moves writes: the
-  payment settles before the announcement is judged, so a refusal would be
-  money sent for nothing. An announcement that does reach the send path
-  routes like a post.
+- Private zaps stay hidden in any Channel whose ledger moves writes, live
+  (the gate re-reads when the ledger moves): the payment settles before the
+  announcement is judged, so a refusal would be money sent for nothing. An
+  announcement that does reach the send path routes like a post.
+- The composer gate runs the same checks as the send (the CORD-04 §8
+  SEND_MESSAGES check, the key, the certificate, the self-judge), per
+  account: a switch re-reads it.
 - Calls in Locked windows stay disabled: presence there would need its own
   writer-address route and CONNECT certificate on the voice path.
 

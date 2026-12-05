@@ -129,7 +129,13 @@ export function planWriterRoute(input: {
   const tags: string[][] = [["wepoch", String(active.epoch)]];
   const certifier = window.certifier;
   if (certifier) {
-    const cert = certificateFor(input, active.epoch, certifier, self);
+    const cert = certificateFor(
+      input,
+      active.epoch,
+      active.writer,
+      certifier,
+      self,
+    );
     if (cert) {
       tags.push(["wcert", cert]);
     } else if (
@@ -185,6 +191,7 @@ function certificateFor(
     keys: readonly WriterKeyMaterial[];
   },
   epoch: number,
+  writer: string,
   certifier: string,
   self: string,
 ): string | undefined {
@@ -193,7 +200,8 @@ function certificateFor(
     (k) =>
       k.kind === "writer" &&
       k.channelIdHex === channelIdHex &&
-      k.epoch === epoch,
+      k.epoch === epoch &&
+      k.pubkey === writer,
   )?.certificate;
   if (
     delivered &&

@@ -1124,30 +1124,46 @@ export function ChatViewer({
           });
         }),
       ),
-    [adapter, identifier, retryCount],
+    // `pubkey`: what a conversation offers can depend on who reads it (a
+    // restricted Concord channel's composer does), so a switch re-resolves.
+    [adapter, identifier, retryCount, pubkey],
   );
 
-  // Extract conversation from result (null while loading or on error)
-  const conversation =
+  // The gate as resolved, then as it moves while the room is open (a key
+  // that arrives, a channel that restricts or reopens, an account switch),
+  // where the adapter reports it.
+  const liveGate = use$(
+    () => adapter.composerGate$?.(identifier) ?? of(undefined),
+    [adapter, identifier, pubkey],
+  );
+
+  // Extract conversation from result (null while loading or on error), with
+  // the live gate laid over what it resolved with.
+  const resolvedConversation =
     conversationResult?.status === "success"
       ? conversationResult.conversation
       : null;
+  const conversation = useMemo(
+    () =>
+      resolvedConversation && liveGate
+        ? {
+            ...resolvedConversation,
+            metadata: {
+              ...resolvedConversation.metadata,
+              composerNotice: liveGate.notice,
+              withholdPrivateZaps: liveGate.withholdPrivateZaps,
+            },
+          }
+        : resolvedConversation,
+    [resolvedConversation, liveGate],
+  );
 
   /**
    * Whether this room takes text messages. Only a NIP-29 group ever says no,
    * and only by listing `supported_kinds` that omit kind 9.
    */
   const acceptsMessages = conversation?.metadata?.acceptsMessages;
-  // The gate as resolved, then as it moves while the room is open (a key
-  // that arrives, a channel that restricts or reopens), where the adapter
-  // reports it.
-  const liveGate = use$(
-    () => adapter.composerGate$?.(identifier) ?? of(undefined),
-    [adapter, identifier],
-  );
-  const composerNotice = liveGate
-    ? liveGate.notice
-    : conversation?.metadata?.composerNotice;
+  const composerNotice = conversation?.metadata?.composerNotice;
 
   // NIP-29 access flags. Each restricts NON-members, so nothing changes for a
   // member — and `viewerIsMember` is undefined off NIP-29, which is not "no".
