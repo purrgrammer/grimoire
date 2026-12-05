@@ -173,6 +173,16 @@ export abstract class ChatProtocolAdapter {
   ): Promise<Conversation>;
 
   /**
+   * The composer's gate as it moves while the conversation is open: emits
+   * `{ notice, withholdPrivateZaps }` (a notice withholds the composer; none
+   * offers it) whenever it changes. Optional: an adapter without one keeps the gate the
+   * conversation resolved with (`metadata.composerNotice`).
+   */
+  composerGate$?(
+    identifier: ProtocolIdentifier,
+  ): Observable<{ notice?: string; withholdPrivateZaps?: boolean }> | undefined;
+
+  /**
    * Load messages for a conversation
    * Returns an Observable that emits message arrays as they arrive
    */

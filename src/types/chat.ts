@@ -112,6 +112,11 @@ export interface ConversationMetadata {
   acceptsMessages?: boolean;
   /** Replaces the composer with this one-line notice: posting isn't offered. */
   composerNotice?: string;
+  /**
+   * No private zap is offered here even with a composer: a restricted Concord
+   * channel judges the zap's sealed announcement only after the payment.
+   */
+  withholdPrivateZaps?: boolean;
   /** The roles a NIP-29 relay says it supports (`kind:39003`), if it says. */
   groupRoles?: GroupRole[];
   /**

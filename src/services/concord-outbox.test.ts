@@ -107,8 +107,12 @@ const {
   prepareControlFold,
 } = await import("@/lib/concord/control");
 const { _resetRolesV2ForTests } = await import("@/lib/concord/roles-v2");
-const { EVERYONE_DEFAULTS, v2Community, writersLedger } =
+const { EVERYONE_DEFAULTS, v2Community, writersChain, writersLedger } =
   await import("@/test/concord-roles-v2");
+const { schnorr } = await import("@noble/curves/secp256k1.js");
+const { hexToBytes, writerGroupKey } = await import("@/lib/concord/derive");
+const { writerCertificateId } = await import("@/lib/concord/writers");
+const { openWrap } = await import("@/lib/concord/stream");
 const { drainOutbox, dueOutbox, enqueueOutbox, outboxForChannel, retryOutbox } =
   await import("./concord-outbox");
 const { ConcordAdapter } = await import("@/lib/chat/adapters/concord-adapter");
@@ -336,7 +340,7 @@ describe("a restricted channel (CORD-03 §1)", () => {
     _resetControlMemosForTests();
   });
 
-  it("keeps a queued post instead of sending it to the read address", async () => {
+  it("keeps a queued post, without a writer key, instead of sending it to the read address", async () => {
     const c = v2Community({ cid: communityId });
     const events = openControlEditions([
       c.edition({
@@ -369,9 +373,92 @@ describe("a restricted channel (CORD-03 §1)", () => {
     expect(published).not.toHaveBeenCalled();
     const after = await db.concordOutbox.get(row.id);
     expect(after?.status).toBe("failed");
-    expect(after?.lastError).toMatch(/restricted channels/i);
-    // Retried later, never dropped for good: the channel may reopen.
+    expect(after?.lastError).toMatch(/waiting for your posting key/i);
+    // Retried later, never dropped for good: the key may arrive, or the
+    // channel reopen.
     expect(after?.nextAttemptAt).not.toBe(OUTBOX_NEVER);
+  });
+});
+
+describe("draining to a writer address (CORD-03 §1)", () => {
+  afterEach(async () => {
+    override.folded = undefined;
+    _resetRolesV2ForTests();
+    _resetControlMemosForTests();
+    await db.concordWriterKeys.clear();
+  });
+
+  it("sends a queued post at the writer address once the key and certificate are held", async () => {
+    const writerSecret = new Uint8Array(32).fill(0x41);
+    const writer = writerGroupKey(writerSecret, channelId, 1).pk;
+    const certifierSk = new Uint8Array(32).fill(0x42);
+    const certifier = bytesToHex(schnorr.getPublicKey(certifierSk));
+    const c = v2Community({ cid: communityId });
+    const at = (Math.floor(Date.now() / 1000) - 120) * 1000;
+    const events = openControlEditions([
+      c.edition({
+        vsk: "13",
+        eid: c.everyone,
+        content: { permissions: EVERYONE_DEFAULTS.toString() },
+        by: c.owner,
+      }).event,
+      c.edition({
+        vsk: "2",
+        eid: channelId,
+        content: { name: "general", private: false },
+        by: c.owner,
+      }).event,
+      ...writersChain(c, channelId, [
+        { at, epoch: 1, writer, root: 0, by: c.owner.pk, certifier },
+      ]),
+    ]);
+    await prepareControlFold(events, c.cid);
+    override.folded = foldControlState(
+      events,
+      c.cid,
+      c.owner.pk,
+      undefined,
+      undefined,
+      true,
+      { root, rootEpoch: 0n },
+    );
+    const channelIdHex = bytesToHex(channelId);
+    const idHex = bytesToHex(communityId);
+    await db.concordWriterKeys.put({
+      pubkey,
+      idHex,
+      channelIdHex,
+      kind: "writer",
+      epoch: 1,
+      keyPubkey: writer,
+      secret: bytesToHex(writerSecret),
+      certificate: bytesToHex(
+        schnorr.sign(
+          hexToBytes(
+            writerCertificateId(idHex, channelIdHex, 1, pubkey, certifier),
+          ),
+          certifierSk,
+        ),
+      ),
+      deliverer: "aa".repeat(32),
+      updatedAt: Date.now(),
+    });
+    const row = await queue();
+    await drainOutbox(NOW);
+
+    expect(published).toHaveBeenCalledTimes(1);
+    const wrap = (published.mock.calls[0] as unknown[])[1] as {
+      pubkey: string;
+    } & Parameters<typeof openWrap>[0];
+    expect(wrap.pubkey).toBe(writer);
+    const opened = openWrap(wrap, {
+      pk: writer,
+      convKey: channel().current.group.convKey,
+      restricted: true,
+    });
+    expect(opened.tags).toContainEqual(["wepoch", "1"]);
+    expect(opened.tags.some((t) => t[0] === "wcert")).toBe(true);
+    expect(await db.concordOutbox.get(row.id)).toBeUndefined();
   });
 });
 

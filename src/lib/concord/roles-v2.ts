@@ -526,16 +526,19 @@ export function writersViewOf(
   };
 }
 
-/** What a reader shows where it can't post (see {@link writesMoveAway}). */
+/**
+ * What a reader without an account shows in a Channel whose writes move
+ * (see {@link writesMoveAway}); a signed-in one is told its own reason.
+ */
 export const RESTRICTED_POSTING_NOTICE =
-  "Posting in restricted channels isn't supported yet.";
+  "Sign in to post in this restricted channel.";
 
 /**
  * Whether a chat rumor of `kind` belongs at a writer address in this Channel
  * (CORD-03 §1 "What moves"): everything but reactions and deletions while the
- * window gates posting alone; everything while it is Locked. Grimoire can't
- * post at a writer address yet, and what it sent to the read address instead
- * would stand nowhere, so such a write is refused before it is signed.
+ * window gates posting alone; everything while it is Locked. Such a write
+ * goes to the writer address (`routeWriterWrite`); sent to the read address
+ * it would stand nowhere.
  */
 export function writesMoveAway(
   folded: FoldedControl,

@@ -36,7 +36,21 @@
  * what lets the timeline merge treat every outbox row as a message row.
  */
 
-import { Observable, ReplaySubject } from "rxjs";
+import { subscribeWriterKeys } from "@/services/concord-writer-keys";
+import {
+  armWriterRoute,
+  routeWriterWrite,
+  writerComposerNotice,
+} from "@/services/concord-writer-send";
+import {
+  debounceTime,
+  distinctUntilChanged,
+  filter,
+  from,
+  Observable,
+  ReplaySubject,
+  switchMap,
+} from "rxjs";
 import type { AddressPointer, EventPointer } from "nostr-tools/nip19";
 
 import {
@@ -167,6 +181,9 @@ import {
 const PAGE_ROWS = 200;
 
 /** `communityId:channelId` — the Conversation id, and the emitter key. */
+/** What `composerGate$` emits. */
+type Gate = { notice?: string; withholdPrivateZaps?: boolean };
+
 const conversationIdOf = (id: ConcordIdentifier) =>
   `${id.communityId}:${id.channelId}`;
 
@@ -332,14 +349,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         // channel in the store, in a filter and in a bug report, so it is worth
         // being able to copy.
         channelId: channel.idHex,
-        // CORD-02 §9: a dissolved Community takes nothing new. Otherwise,
-        // CORD-03 §1: posts here go to a writer address grimoire can't write.
-        ...((await dissolvedAt(community.idHex).catch(() => undefined)) !==
-        undefined
-          ? { composerNotice: DISSOLVED_POSTING_NOTICE }
-          : writerRouting(folded, channel.idHex)
-            ? { composerNotice: RESTRICTED_POSTING_NOTICE }
-            : {}),
+        ...(await this.composerGate(community, channel, folded)),
         // CORD-04 §10, as of this open: shown only inside this community's
         // own views (`NicknameProvider` in ChatViewer), never elsewhere.
         ...(nicknames.size > 0
@@ -748,6 +758,9 @@ export class ConcordAdapter extends ChatProtocolAdapter {
           ms: built.ms,
           wrapId: built.wrap.id,
           channel: channel.idHex,
+          ...(built.writerAddress
+            ? { writerAddress: built.writerAddress }
+            : {}),
         },
       ]);
       // Dropped whether or not the store took it. A relay HAS the message, so
@@ -886,6 +899,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         ms: built.ms,
         wrapId: built.wrap.id,
         channel: channel.idHex,
+        ...(built.writerAddress ? { writerAddress: built.writerAddress } : {}),
       },
     ]);
     await removeOutbox(row.id);
@@ -1151,6 +1165,115 @@ export class ConcordAdapter extends ChatProtocolAdapter {
     };
   }
 
+  /**
+   * CORD-02 §9: a dissolved Community takes nothing new. Otherwise CORD-03
+   * §1: a Channel whose ledger moves posts offers the composer only once this
+   * account can post at its writer address.
+   */
+  private async composerGate(
+    community: Community,
+    channel: Channel,
+    folded: FoldedControl,
+  ): Promise<{ composerNotice?: string; withholdPrivateZaps?: boolean }> {
+    if (
+      (await dissolvedAt(community.idHex).catch(() => undefined)) !== undefined
+    ) {
+      return { composerNotice: DISSOLVED_POSTING_NOTICE };
+    }
+    return this.restrictedComposer(community, channel, folded);
+  }
+
+  /**
+   * The gate, live: re-read when a writer or certifier key is adopted
+   * (`subscribeWriterKeys`) or the Community's fold moves (a ledger
+   * edition: restricted, reopened, a stop, a fresh epoch), so a key that
+   * arrives while the channel is open lifts its notice without a reopen.
+   */
+  composerGate$(
+    identifier: ProtocolIdentifier,
+  ):
+    Observable<{ notice?: string; withholdPrivateZaps?: boolean }> | undefined {
+    if (identifier.type !== "concord") return undefined;
+    const id = identifier as ConcordIdentifier;
+    const rings = new Observable<void>((subscriber) => {
+      const offKeys = subscribeWriterKeys(() => subscriber.next());
+      const offControl = onWireScope(foldScope(id.communityId), () =>
+        subscriber.next(),
+      );
+      // The gate is per account: a switch re-reads it.
+      const account = accountManager.active$.subscribe?.(() =>
+        subscriber.next(),
+      );
+      return () => {
+        offKeys();
+        offControl();
+        account?.unsubscribe();
+      };
+    });
+    return rings.pipe(
+      debounceTime(250),
+      switchMap(() =>
+        from(
+          this.resolve(id)
+            .then(({ community, channel, folded }) =>
+              this.composerGate(community, channel, folded),
+            )
+            .then((gate): Gate | undefined => ({
+              notice: gate.composerNotice,
+              withholdPrivateZaps: gate.withholdPrivateZaps,
+            }))
+            .catch((): Gate | undefined => undefined),
+        ),
+      ),
+      filter((gate): gate is Gate => gate !== undefined),
+      distinctUntilChanged(
+        (a, b) =>
+          a.notice === b.notice &&
+          a.withholdPrivateZaps === b.withholdPrivateZaps,
+      ),
+    );
+  }
+
+  /**
+   * CORD-03 §1: in a Channel whose ledger moves posts to a writer address,
+   * the composer shows only once this account can post there (a key and a
+   * certificate for the live epoch, and its own judge stands the post); the
+   * notice says why not. Private zaps stay withheld there: a zap is paid
+   * before its announcement is judged, so one that wouldn't stand would be
+   * money sent for nothing.
+   */
+  private async restrictedComposer(
+    community: Community,
+    channel: Channel,
+    folded: FoldedControl,
+  ): Promise<{ composerNotice?: string; withholdPrivateZaps?: boolean }> {
+    if (!writerRouting(folded, channel.idHex)) return {};
+    const self = accountManager.active$.value?.pubkey;
+    // The same CORD-04 §8 check the send makes: a key alone isn't the right
+    // to post, and a composer that sends nothing would mislead.
+    const perms =
+      self && self !== folded.ownerHex
+        ? channelPermissionsOf(folded, channel.idHex, self)
+        : undefined;
+    const notice = !self
+      ? RESTRICTED_POSTING_NOTICE
+      : perms !== undefined &&
+          (perms & Permissions.SEND_MESSAGES) !== Permissions.SEND_MESSAGES
+        ? "You can't post in this channel."
+        : await writerComposerNotice({
+            community,
+            channel,
+            folded,
+            self,
+            kind: KIND_MESSAGE,
+            context: await this.writerContext(community, folded),
+          });
+    return {
+      ...(notice ? { composerNotice: notice } : {}),
+      withholdPrivateZaps: true,
+    };
+  }
+
   private async timeouts(
     community: Community,
     folded: FoldedControl,
@@ -1174,12 +1297,22 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       throw new Error("You have been banned from this community.");
     }
     const kind = opts.replyTo ? KIND_COMMENT : (opts.kind ?? KIND_MESSAGE);
-    // CORD-03 §1: a restricted Channel takes posts at its writer address,
-    // which grimoire can't write yet. The read address would show them to
-    // nobody, so refuse before anything is signed.
-    if (writesMoveAway(folded, channel.idHex, kind)) {
-      throw new Error(RESTRICTED_POSTING_NOTICE);
-    }
+    // CORD-03 §1: a restricted Channel takes this write at its writer
+    // address. Route it there with the key and certificate this account
+    // adopted, judged by our own reader first; a write that wouldn't stand
+    // is refused, with the reason, before anything is signed.
+    const ms = opts.ms ?? Date.now();
+    const route = writesMoveAway(folded, channel.idHex, kind)
+      ? await routeWriterWrite({
+          community,
+          channel,
+          folded,
+          self: account.pubkey,
+          kind,
+          ms,
+          context: await this.writerContext(community, folded),
+        })
+      : undefined;
     // CORD-04 §8: an honest client doesn't offer what its user lacks in this
     // Channel. Readers collapse such a post and ignore such a reaction, so
     // sending one would only publish something nobody shows. An unresolved
@@ -1234,6 +1367,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       if (waitMs > 0) throw new SendRateLimitError(waitMs);
     }
 
+    if (route) armWriterRoute(route, community.relays);
     const built = await buildChatSend(
       {
         ...opts,
@@ -1243,6 +1377,8 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         // off, and the tag as signed governs — so a client behind the head
         // sends what it knew, rather than guessing.
         timerSecs: messageExpirationOf(folded.metadata),
+        ms,
+        ...(route ? { route } : {}),
       },
       account.signer,
     );
@@ -1277,6 +1413,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         ms: built.ms,
         wrapId: built.wrap.id,
         channel: channel.idHex,
+        ...(built.writerAddress ? { writerAddress: built.writerAddress } : {}),
       },
     ]);
     // The message IS delivered — a relay took it — but locally invisible, and a

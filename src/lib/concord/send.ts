@@ -20,6 +20,7 @@
  *   enforce; the wrap's is what makes relays delete the ciphertext.
  */
 
+import type { GroupKey } from "@/lib/concord/derive";
 import { chatExpiresAt } from "@/lib/concord/disappearing";
 import {
   KIND_COMMENT,
@@ -102,6 +103,12 @@ export interface BuildChatSendOptions {
   timerSecs?: number;
   /** Send time in epoch MILLIseconds. Defaults to now. */
   ms?: number;
+  /**
+   * A restricted Channel's writer route (CORD-03 §1, `planWriterRoute`): the
+   * wrap is signed at the writer address and encrypted under the read key,
+   * and the rumor commits the route's tags (`wepoch`, its certificate).
+   */
+  route?: { stream: GroupKey; writerAddress: string; tags: string[][] };
 }
 
 /** What a send produced, before it goes anywhere. */
@@ -115,6 +122,8 @@ export interface BuiltChatSend {
   /** Milliseconds, for the timeline's sub-second ordering. */
   ms: number;
   createdAt: number;
+  /** The writer address it went to, when it took a writer route. */
+  writerAddress?: string;
 }
 
 /**
@@ -201,6 +210,7 @@ export async function buildChatSend(
     tags.push(["k", String(opts.targetKind ?? KIND_MESSAGE)]);
   }
   if (opts.extraTags) tags.push(...opts.extraTags);
+  if (opts.route) tags.push(...opts.route.tags);
 
   // CORD-08 §2. `chatExpiresAt` is what knows which kinds are exempt — a delete
   // and a timer notice must outlive the timer, or turning it off would be
@@ -215,12 +225,13 @@ export async function buildChatSend(
     pubkey: opts.pubkey,
     ms,
   });
+  const stream = opts.route?.stream ?? channel.current.group;
   const seal = await withSignerDeadline(
-    sealRumor(rumor, KIND_SEAL_ENCRYPTED, channel.current.group, signer),
+    sealRumor(rumor, KIND_SEAL_ENCRYPTED, stream, signer),
   );
   const wrap = wrapSeal(
     seal,
-    channel.current.group,
+    stream,
     expiresAt !== undefined ? { expiration: expiresAt } : undefined,
   );
 
@@ -234,5 +245,6 @@ export async function buildChatSend(
     seal,
     ms,
     createdAt: rumor.created_at,
+    ...(opts.route ? { writerAddress: opts.route.writerAddress } : {}),
   };
 }
