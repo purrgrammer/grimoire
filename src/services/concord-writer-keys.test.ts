@@ -384,6 +384,127 @@ describe("review fixes", () => {
     expect(decrypts).toBe(1);
   });
 
+  it("asks the signer once per wrap across polls, even when the decrypt is refused or fails", async () => {
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [await deliveryWrap({ kind: "writer", secret: writerSecret })],
+    });
+    pool = new RelayPool();
+    let decrypts = 0;
+    // A NIP-07 prompt turned down, a NIP-46 bunker timing out: the signer
+    // throws. Re-asking every two-minute poll is a prompt loop.
+    const refusing = {
+      pubkey: me,
+      signer: {
+        nip44: {
+          decrypt: async (): Promise<string> => {
+            decrypts++;
+            throw new Error("user rejected");
+          },
+        },
+      },
+    };
+    const f = folded();
+    for (let i = 0; i < 3; i++) {
+      await watchWriterDeliveries(community(), f, refusing, new Map(), {
+        pool,
+      });
+    }
+    expect(decrypts).toBe(1);
+    expect(await readWriterKeys(me, idHex)).toEqual([]);
+  });
+
+  it("still opens a genuinely new delivery after one was refused", async () => {
+    const first = await deliveryWrap({ kind: "writer", secret: writerSecret });
+    relay = await startMockRelay({ kind: "paged", events: [first] });
+    pool = new RelayPool();
+    let decrypts = 0;
+    let refuse = true;
+    const signer = {
+      pubkey: me,
+      signer: {
+        nip44: {
+          decrypt: async (pk: string, ct: string) => {
+            decrypts++;
+            if (refuse) throw new Error("user rejected");
+            return viewer.signer.nip44.decrypt(pk, ct);
+          },
+        },
+      },
+    };
+    const f = folded();
+    await watchWriterDeliveries(community(), f, signer, new Map(), { pool });
+    expect(decrypts).toBe(1);
+    pool.close();
+    await relay.close();
+
+    // The deliverer serves again: a fresh wrap, a fresh rumor.
+    refuse = false;
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        first,
+        await deliveryWrap({
+          kind: "writer",
+          secret: writerSecret,
+          tags: [["nonce", "2"]],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    await watchWriterDeliveries(community(), f, signer, new Map(), { pool });
+    expect(decrypts).toBe(2);
+    expect((await readWriterKeys(me, idHex)).map((k) => k.kind)).toEqual([
+      "writer",
+    ]);
+  });
+
+  it("lets no forged carrier claiming a genuine wrap's id poison the memo for it", async () => {
+    const genuine = await deliveryWrap({
+      kind: "writer",
+      secret: writerSecret,
+    });
+    // An access plane's wrap signature is not checked (any member derives
+    // the plane key), so a carrier can claim any id. This one claims the
+    // genuine wrap's id and carries a junk delivery from a deliverer who
+    // can serve: it reaches the signer, and must not stand for the genuine.
+    const junk = await deliveryWrap({
+      kind: "writer",
+      secret: random32(),
+      tags: [["nonce", "junk"]],
+    });
+    const forged = { ...junk, id: genuine.id };
+    let decrypts = 0;
+    const counting = {
+      pubkey: me,
+      signer: {
+        nip44: {
+          decrypt: async (pk: string, ct: string) => {
+            decrypts++;
+            return viewer.signer.nip44.decrypt(pk, ct);
+          },
+        },
+      },
+    };
+    const f = folded();
+    relay = await startMockRelay({ kind: "paged", events: [forged] });
+    pool = new RelayPool();
+    await watchWriterDeliveries(community(), f, counting, new Map(), { pool });
+    expect(decrypts).toBe(1);
+    expect(await readWriterKeys(me, idHex)).toEqual([]);
+    pool.close();
+    await relay.close();
+
+    relay = await startMockRelay({ kind: "paged", events: [genuine] });
+    pool = new RelayPool();
+    await watchWriterDeliveries(community(), f, counting, new Map(), { pool });
+    expect(decrypts).toBe(2);
+    const held = await readWriterKeys(me, idHex);
+    expect(held.map((k) => bytesToHex(k.secret))).toEqual([
+      bytesToHex(writerSecret),
+    ]);
+  });
+
   it("keeps no key for a Community no longer in the list (a pass that outlived logout)", async () => {
     await db.concordCommunities.clear();
     relay = await startMockRelay({

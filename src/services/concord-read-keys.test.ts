@@ -367,6 +367,41 @@ describe("watchReadDeliveries", () => {
     expect(decrypt).toHaveBeenCalledTimes(1);
   });
 
+  it("lets no forged carrier claiming a genuine wrap's id poison the memo for it", async () => {
+    const genuine = await deliveryWrap({});
+    // An access plane's wrap signature is not checked (any member derives
+    // the plane key), so a carrier can claim any id. This one claims the
+    // genuine wrap's id around another delivery that reaches the signer and
+    // is refused there; that refusal must not stand for the genuine wrap.
+    const other = await deliveryWrap({ createdAt: NOW - 120 });
+    const forged = { ...other, id: genuine.id };
+    let calls = 0;
+    const decrypt = vi.fn(async (pk: string, ct: string) => {
+      if (calls++ === 0) throw new Error("rejected");
+      return viewer.signer.nip44.decrypt(pk, ct);
+    });
+    const v = { pubkey: me, signer: { nip44: { decrypt } } };
+    const run = () =>
+      watchReadDeliveries(community(), folded(), v, new Map(), {
+        pool,
+        overrides: { permissions },
+      });
+    relay = await startMockRelay({ kind: "paged", events: [forged] });
+    pool = new RelayPool();
+    expect((await run()).adopted).toBe(false);
+    expect(decrypt).toHaveBeenCalledTimes(1);
+    pool.close();
+    await relay.close();
+
+    relay = await startMockRelay({ kind: "paged", events: [genuine] });
+    pool = new RelayPool();
+    expect((await run()).adopted).toBe(true);
+    expect(decrypt).toHaveBeenCalledTimes(2);
+    expect((await readAdoption(me, idHex))?.channels?.[0]?.key).toBe(
+      bytesToHex(readKey),
+    );
+  });
+
   it("spends at most 8 signer round-trips per Channel per pass (review)", async () => {
     const wraps: NostrEvent[] = [];
     for (let i = 0; i < 12; i++) {
