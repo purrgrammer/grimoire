@@ -327,6 +327,22 @@ const holds = (p: bigint | undefined, bit: bigint) =>
   p !== undefined && (p & (P.VIEW_CHANNEL | bit)) === (P.VIEW_CHANNEL | bit);
 
 /**
+ * Whether a delivery's deliverer could serve anyone: unbanned, and the live
+ * epoch's minter or a MANAGE_CHANNELS holder ("Serving and certifying").
+ * Checked before the pairwise decrypt too, so a flood of deliveries sealed
+ * by throwaway keys costs the signer nothing.
+ */
+export function delivererCanServe(
+  delivery: Pick<WriterDelivery, "deliverer">,
+  a: Pick<WriterAdoptionAuthority, "ledger" | "owner" | "manages" | "isBanned">,
+): boolean {
+  if (a.isBanned(delivery.deliverer)) return false;
+  const by = a.ledger.active?.by;
+  if (by !== undefined && delivery.deliverer === by.toLowerCase()) return true;
+  return delivery.deliverer === a.owner || a.manages(delivery.deliverer);
+}
+
+/**
  * Whether this reader adopts what a delivery hands it (CORD-03 §1).
  *
  * The checks, all of them, before anything is kept:
@@ -361,13 +377,8 @@ export function judgeWriterDelivery(
     (w) => w.epoch === delivery.epoch && !w.retired,
   );
   if (!window || window.writer !== active.writer) return undefined;
-  if (a.isBanned(delivery.deliverer) || a.isBanned(self)) return undefined;
+  if (!delivererCanServe(delivery, a) || a.isBanned(self)) return undefined;
   if (self !== a.owner && !a.isMember(self)) return undefined;
-  const isMinter =
-    active.by !== undefined && delivery.deliverer === active.by.toLowerCase();
-  const delivererManages =
-    delivery.deliverer === a.owner || a.manages(delivery.deliverer);
-  if (!isMinter && !delivererManages) return undefined;
   const manager = self === a.owner || a.manages(self);
   const certifier = window.certifier;
 

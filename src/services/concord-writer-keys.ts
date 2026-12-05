@@ -24,6 +24,7 @@ import type { Filter, NostrEvent } from "nostr-tools";
 import {
   blobFor,
   decodeDeliveredSecret,
+  delivererCanServe,
   judgeWriterDelivery,
   parseWriterDelivery,
   type AdoptedWriterKey,
@@ -153,32 +154,40 @@ export async function storeWriterKey(
   adopted: AdoptedWriterKey,
 ): Promise<boolean> {
   try {
-    return await db.transaction("rw", db.concordWriterKeys, async () => {
-      const id = [pubkey, idHex, adopted.channelIdHex, adopted.kind];
-      const prior = await db.concordWriterKeys.get(id);
-      if (!improves(prior, adopted)) return false;
-      await db.concordWriterKeys.put({
-        pubkey,
-        idHex,
-        channelIdHex: adopted.channelIdHex,
-        kind: adopted.kind,
-        epoch: adopted.epoch,
-        keyPubkey: adopted.pubkey,
-        secret: bytesToHex(adopted.secret),
-        ...(adopted.certificate ? { certificate: adopted.certificate } : {}),
-        ...(adopted.scoped
-          ? {
-              scoped: {
-                signature: adopted.scoped.signature,
-                rights: adopted.scoped.rights.toString(),
-              },
-            }
-          : {}),
-        deliverer: adopted.deliverer,
-        updatedAt: Date.now(),
-      });
-      return true;
-    });
+    return await db.transaction(
+      "rw",
+      db.concordWriterKeys,
+      db.concordCommunities,
+      async () => {
+        // Only for a Community still in the list: a pass that outlived a
+        // logout or a leave must not write a secret back after the wipe.
+        if (!(await db.concordCommunities.get([pubkey, idHex]))) return false;
+        const id = [pubkey, idHex, adopted.channelIdHex, adopted.kind];
+        const prior = await db.concordWriterKeys.get(id);
+        if (!improves(prior, adopted)) return false;
+        await db.concordWriterKeys.put({
+          pubkey,
+          idHex,
+          channelIdHex: adopted.channelIdHex,
+          kind: adopted.kind,
+          epoch: adopted.epoch,
+          keyPubkey: adopted.pubkey,
+          secret: bytesToHex(adopted.secret),
+          ...(adopted.certificate ? { certificate: adopted.certificate } : {}),
+          ...(adopted.scoped
+            ? {
+                scoped: {
+                  signature: adopted.scoped.signature,
+                  rights: adopted.scoped.rights.toString(),
+                },
+              }
+            : {}),
+          deliverer: adopted.deliverer,
+          updatedAt: Date.now(),
+        });
+        return true;
+      },
+    );
   } catch {
     return false;
   }
@@ -276,6 +285,7 @@ export function owedWriterChannels(
   self: string,
   held: readonly HeldWriterKey[],
   departures: ReadonlyMap<string, readonly WriterDepartureSpan[]> = new Map(),
+  overrides: Partial<Pick<WriterAdoptionAuthority, "permissions">> = {},
 ): Array<{ channelIdHex: string; ledger: WritersView }> {
   const out: Array<{ channelIdHex: string; ledger: WritersView }> = [];
   for (const [channelIdHex, ledger] of folded.writers ?? []) {
@@ -285,15 +295,21 @@ export function owedWriterChannels(
       (w) => w.epoch === active.epoch && !w.retired,
     );
     if (!window) continue;
-    const a = adoptionAuthority(
-      community,
-      folded,
-      channelIdHex,
-      ledger,
-      self,
-      departures,
-    );
+    const a = {
+      ...adoptionAuthority(
+        community,
+        folded,
+        channelIdHex,
+        ledger,
+        self,
+        departures,
+      ),
+      ...overrides,
+    };
     const manager = a.manages(self);
+    // A writer the live window stops is served nothing there until a fresh
+    // epoch includes them; asking again would only spend requests.
+    if (!manager && window.stops.has(self)) continue;
     // Fetch only for a reader the Roster could serve: a manager, a poster,
     // or (Locked) a holder of a scoped right. Unknown permissions aren't.
     const p = a.permissions(self);
@@ -443,6 +459,37 @@ export async function watchWriterDeliveries(
   return { adopted, owed: after.length > 0 };
 }
 
+/** Wraps already opened and judged this session, by reader standing. */
+const judgedWraps = new Set<string>();
+const JUDGED_CAP = 4096;
+
+/** Test seam: forget what this session judged. */
+export function _resetWriterKeyMemoForTests(): void {
+  judgedWraps.clear();
+}
+
+/**
+ * The facts a verdict on one delivery rests on, for this reader. A change in
+ * any of them (the live entry, its certifier, managing, permissions, a stop,
+ * membership) judges the wrap again.
+ */
+function standingOf(a: WriterAdoptionAuthority, self: string): string {
+  const active = a.ledger.active;
+  const window = a.ledger.windows.find((w) => w.epoch === active?.epoch);
+  return [
+    active?.epoch,
+    active?.writer,
+    active?.locked,
+    window?.certifier,
+    a.rootEpoch,
+    a.manages(self),
+    a.permissions(self)?.toString() ?? "?",
+    window?.stops.has(self),
+    a.isMember(self),
+    a.isBanned(self),
+  ].join("|");
+}
+
 /**
  * Open one wrap from the plane and judge what it hands this reader. Every
  * failure is silent and final for this wrap: untrusted input never throws
@@ -465,9 +512,18 @@ async function receiveDelivery(
     // Cheap checks before the pairwise decrypt (one signer round-trip).
     const active = ctx.authority.ledger.active;
     if (!active || delivery.epoch !== active.epoch) return undefined;
+    if (!delivererCanServe(delivery, ctx.authority)) return undefined;
     const blob = blobFor(delivery, ctx.self);
     if (!blob) return undefined;
+    // Once a session per wrap and reader's standing: the same facts give the
+    // same verdict, and a decrypt is a signer round-trip (a bunker prompt).
+    const memo = `${ctx.self}|${wrap.id}|${standingOf(ctx.authority, ctx.self)}`;
+    if (judgedWraps.has(memo)) return undefined;
+    if (judgedWraps.size >= JUDGED_CAP) judgedWraps.clear();
+    // Remembered once the signer answered: a decrypt that failed (a bunker
+    // timing out) is tried again on the next pass.
     const plaintext = await ctx.nip44.decrypt(delivery.deliverer, blob.wrapped);
+    judgedWraps.add(memo);
     const secret = decodeDeliveredSecret(plaintext, delivery);
     if (!secret) return undefined;
     return judgeWriterDelivery(delivery, secret, ctx.authority);

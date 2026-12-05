@@ -35,6 +35,7 @@ import { writerCertificateId, type WritersView } from "@/lib/concord/writers";
 import { wireKey } from "@/hooks/useConcordWire";
 import {
   clearWriterKeys,
+  _resetWriterKeyMemoForTests,
   owedWriterChannels,
   pruneWriterKeys,
   readWriterKeys,
@@ -200,7 +201,14 @@ const myCert = () =>
   );
 
 beforeEach(async () => {
+  _resetWriterKeyMemoForTests();
   await db.concordWriterKeys.clear();
+  await db.concordCommunities.clear();
+  // The reader holds the Community: keys are kept only for one in the list.
+  await db.concordCommunities.put({
+    pubkey: me,
+    idHex,
+  } as unknown as Parameters<typeof db.concordCommunities.put>[0]);
 });
 
 afterEach(async () => {
@@ -311,6 +319,114 @@ describe("watchWriterDeliveries", () => {
   });
 });
 
+describe("review fixes", () => {
+  it("asks the signer to decrypt nothing from a deliverer who could never serve", async () => {
+    const wraps: NostrEvent[] = [];
+    for (let i = 0; i < 20; i++) {
+      wraps.push(
+        await deliveryWrap({
+          kind: "writer",
+          secret: writerSecret,
+          fromSk: generateSecretKey(),
+        }),
+      );
+    }
+    relay = await startMockRelay({ kind: "paged", events: wraps });
+    pool = new RelayPool();
+    let decrypts = 0;
+    const counting = {
+      pubkey: me,
+      signer: {
+        nip44: {
+          decrypt: async (pk: string, ct: string) => {
+            decrypts++;
+            return viewer.signer.nip44.decrypt(pk, ct);
+          },
+        },
+      },
+    };
+    await watchWriterDeliveries(community(), folded(), counting, new Map(), {
+      pool,
+    });
+    expect(decrypts).toBe(0);
+  });
+
+  it("decrypts a wrap once a session, not on every poll", async () => {
+    // From the minter, but carrying no certificate: refused for a poster,
+    // and the same refusal every time.
+    const other = getPublicKey(generateSecretKey());
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [await deliveryWrap({ kind: "writer", secret: writerSecret })],
+    });
+    pool = new RelayPool();
+    let decrypts = 0;
+    const counting = {
+      pubkey: me,
+      signer: {
+        nip44: {
+          decrypt: async (pk: string, ct: string) => {
+            decrypts++;
+            return viewer.signer.nip44.decrypt(pk, ct);
+          },
+        },
+      },
+    };
+    // A non-owner fold where the reader is a manager with no certifier yet:
+    // the bare writer key is kept, the certifier stays owed.
+    void other;
+    const f = folded();
+    for (let i = 0; i < 3; i++) {
+      await watchWriterDeliveries(community(), f, counting, new Map(), {
+        pool,
+      });
+    }
+    expect(decrypts).toBe(1);
+  });
+
+  it("keeps no key for a Community no longer in the list (a pass that outlived logout)", async () => {
+    await db.concordCommunities.clear();
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await deliveryWrap({
+          kind: "writer",
+          secret: writerSecret,
+          tags: [["cert", me, myCert()]],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    const result = await watchWriterDeliveries(
+      community(),
+      folded(),
+      viewer,
+      new Map(),
+      { pool },
+    );
+    expect(result.adopted).toBe(false);
+    expect(await db.concordWriterKeys.count()).toBe(0);
+  });
+
+  it("owes nothing to a writer the live window stops", () => {
+    const l = ledger();
+    const reader = getPublicKey(generateSecretKey());
+    l.windows[0].stops.set(reader, 1);
+    // Owner-free fold: the reader is a plain poster whom the window stops.
+    const f = folded(new Map([[channelHex, l]]));
+    expect(
+      owedWriterChannels(community(), f, reader, [], new Map(), {
+        permissions: () => (1n << 13n) | (1n << 14n),
+      }),
+    ).toEqual([]);
+    expect(
+      owedWriterChannels(community(), folded(), reader, [], new Map(), {
+        permissions: () => (1n << 13n) | (1n << 14n),
+      }).length,
+    ).toBe(1);
+  });
+});
+
 describe("owedWriterChannels", () => {
   it("owes a manager the certifier too, and nothing at a retired root", () => {
     const owed = owedWriterChannels(community(), folded(), me, [
@@ -357,6 +473,7 @@ describe("custody", () => {
     await pruneWriterKeys(me, new Set());
     expect(await readWriterKeys(me, idHex)).toHaveLength(0);
 
+    _resetWriterKeyMemoForTests();
     await watchWriterDeliveries(community(), folded(), viewer, new Map(), {
       pool,
     });
