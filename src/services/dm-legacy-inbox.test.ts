@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   finalizeEvent,
   generateSecretKey,
@@ -18,7 +18,24 @@ import {
   toLegacyDmRow,
   writeDmRumors,
 } from "./dm-store";
-import { ingestLegacyDms, legacyCounterparty } from "./dm-legacy-inbox";
+import {
+  hasImportedLegacyDms,
+  importLegacyDms,
+  ingestLegacyDms,
+  MAX_INCOMPLETE_IMPORTS,
+  legacyCounterparty,
+} from "./dm-legacy-inbox";
+import { _capDmReadTimeoutForTests } from "./dm-read-auth";
+import { startMockRelay, type MockRelay } from "@/test/mock-relay";
+
+// No signer and no auth-manager side effects; see dm-inbox.test.ts.
+vi.mock("./relay-auth", () => ({
+  default: {
+    monitorRelay: () => {},
+    hasSignerAvailable: () => false,
+    authenticate: async () => {},
+  },
+}));
 
 /**
  * A kind 4 is a PUBLIC event that happens to hold ciphertext. Nothing wraps it
@@ -204,5 +221,56 @@ describe("ingestLegacyDms", () => {
       { ...event, kind: 1 } as NostrEvent,
     ]);
     expect(outcome).toMatchObject({ written: 0, failed: 0 });
+  });
+});
+
+describe("importLegacyDms", () => {
+  const mocks: MockRelay[] = [];
+  afterEach(async () => {
+    _capDmReadTimeoutForTests(Number.POSITIVE_INFINITY);
+    await Promise.all(mocks.splice(0).map((r) => r.close()));
+  });
+
+  it("does not mark the import done when a relay held its answer back", async () => {
+    // A relay that challenges and answers with a bare EOSE has said nothing
+    // about what it holds. `requestEvents` read that as "no legacy mail" and
+    // the import was recorded as finished for good.
+    _capDmReadTimeoutForTests(300);
+    const r = await startMockRelay({
+      kind: "challenge-then-empty",
+      events: [await legacyMessage(bobKey, ALICE, "held back")],
+    });
+    mocks.push(r);
+    const progress = await importLegacyDms(ALICE, alice, {
+      follows: [BOB],
+      relays: [r.url],
+    });
+    expect(progress.exhausted).toBe(false);
+    expect(await hasImportedLegacyDms(ALICE)).toBe(false);
+  });
+
+  it("records it done after a bounded number of incomplete runs", async () => {
+    // No cursor here: without a bound, one dead relay re-runs the whole
+    // import on every load.
+    _capDmReadTimeoutForTests(300);
+    const r = await startMockRelay({ kind: "challenge-then-empty" });
+    mocks.push(r);
+    for (let run = 1; run < MAX_INCOMPLETE_IMPORTS; run++) {
+      await importLegacyDms(ALICE, alice, { follows: [BOB], relays: [r.url] });
+      expect(await hasImportedLegacyDms(ALICE)).toBe(false);
+    }
+    await importLegacyDms(ALICE, alice, { follows: [BOB], relays: [r.url] });
+    expect(await hasImportedLegacyDms(ALICE)).toBe(true);
+  });
+
+  it("does mark it done when every relay really had nothing", async () => {
+    const r = await startMockRelay({ kind: "normal", events: [] });
+    mocks.push(r);
+    const progress = await importLegacyDms(ALICE, alice, {
+      follows: [BOB],
+      relays: [r.url],
+    });
+    expect(progress.exhausted).toBe(true);
+    expect(await hasImportedLegacyDms(ALICE)).toBe(true);
   });
 });

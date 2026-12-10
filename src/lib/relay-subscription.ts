@@ -378,6 +378,8 @@ export function streamWithEose(
 
     // Events each relay has delivered on its current REQ.
     const delivered = new Map<string, number>();
+    // Whether the relay was authenticated when its current REQ was issued.
+    const authedAtReq = new Map<string, boolean>();
     // Relays whose REQ was answered by a bare EOSE while a NIP-42 challenge
     // stood unanswered. NIP-42 lets a relay withhold events from an
     // unauthenticated client without saying so (no CLOSED), so "empty" is not
@@ -452,6 +454,13 @@ export function streamWithEose(
     // it holds: its REQ is re-issued then.
     const authSub = new Subscription();
     for (const relay of relays) {
+      // A reconnect re-sends the REQ inside applesauce, on a socket that has
+      // not authenticated yet; what was true when the stream started is not.
+      authSub.add(
+        relay.connected$.subscribe((connected) => {
+          if (!connected) authedAtReq.set(relay.url, false);
+        }),
+      );
       authSub.add(
         combineLatest([
           authRequiredForRead$(relay),
@@ -585,6 +594,10 @@ export function streamWithEose(
       const stream = defer(() => {
         // Counted per REQ: whether THIS answer was empty is what matters.
         delivered.set(url, 0);
+        // What the relay could see when it judged this REQ. Approximate (a
+        // REQ queued behind the connect is judged a little later), and only
+        // ever errs towards re-asking.
+        authedAtReq.set(url, relay.authenticated);
         return relay.subscription(() => cursors.get(url)?.filters ?? filters, {
           reconnect,
           resubscribe: false,
@@ -608,7 +621,7 @@ export function streamWithEose(
             if (
               delivered.get(url) === 0 &&
               relay.challenge !== null &&
-              !relay.authenticated &&
+              !authedAtReq.get(url) &&
               canAuthenticate(url)
             ) {
               // Challenged, unauthenticated and empty: the relay may be
@@ -621,6 +634,14 @@ export function streamWithEose(
               // required" on every empty result would be worse than the
               // old answer.
               gatedEmpty.add(url);
+              if (relay.authenticated) {
+                // The AUTH landed after the relay judged this REQ but before
+                // its EOSE reached us: `authenticated$` has already changed,
+                // so nothing else will re-issue it.
+                clearGate(url);
+                start(relay);
+                return;
+              }
               if (authGraceMs > 0) {
                 // A one-shot would otherwise settle before the auth manager
                 // has finished signing the challenge that arrived with it.

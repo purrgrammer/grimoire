@@ -4,7 +4,8 @@ import {
   GiftWrapFactory,
   WrappedMessageFactory,
 } from "applesauce-common/factories";
-import { finalizeEvent, generateSecretKey, kinds } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, kinds, nip44 } from "nostr-tools";
+import { getGiftWrapSeal } from "applesauce-common/helpers/gift-wrap";
 import type { NostrEvent } from "nostr-tools";
 import db from "./db";
 import { listDmConversations, queryConversation } from "./dm-store";
@@ -19,9 +20,13 @@ import {
   syncDmInbox,
   unlockWraps,
   WRAP_BACKDATE_SECS,
+  BACKFILL_PAGE,
+  MAX_INCOMPLETE_WALKS,
+  watchDmInbox,
 } from "./dm-inbox";
+import { _capDmReadTimeoutForTests } from "./dm-read-auth";
 import { startMockRelay, type MockRelay } from "@/test/mock-relay";
-import * as subscription from "@/lib/relay-subscription";
+import * as dmReadAuth from "./dm-read-auth";
 import { DM_WRAP_MAX_ATTEMPTS } from "./dm-store";
 
 /**
@@ -40,6 +45,20 @@ const bob = PrivateKeySigner.fromKey(
 
 let ALICE = "";
 let BOB = "";
+
+/**
+ * No signer and no auth manager side effects. The real module installs
+ * `canAuthenticate`, which with no signer reads every challenged empty EOSE as
+ * a real empty; stubbed, the read path treats a challenge as answerable, which
+ * is what a signed-in reader with a signer sees.
+ */
+vi.mock("./relay-auth", () => ({
+  default: {
+    monitorRelay: () => {},
+    hasSignerAvailable: () => false,
+    authenticate: async () => {},
+  },
+}));
 
 const relays: MockRelay[] = [];
 
@@ -70,6 +89,33 @@ async function wrapMessage(
     .as(from)
     .stamp();
   return GiftWrapFactory.create(from, to, rumor);
+}
+
+/**
+ * The same seal, re-wrapped at `createdAt` under a fresh ephemeral key.
+ *
+ * Spreading a new `created_at` over a wrap breaks its signature, and the read
+ * path verifies wraps — a forged one is dropped before it is ever counted.
+ */
+function wrapAt(wrap: NostrEvent, createdAt: number): NostrEvent {
+  const seal = getGiftWrapSeal(wrap);
+  if (!seal) throw new Error("wrap has no cached seal");
+  const recipient = wrap.tags.find((t) => t[0] === "p")![1];
+  const key = generateSecretKey();
+  return overTheWire(
+    finalizeEvent(
+      {
+        kind: kinds.GiftWrap,
+        created_at: createdAt,
+        tags: [["p", recipient]],
+        content: nip44.encrypt(
+          JSON.stringify(seal),
+          nip44.getConversationKey(key, recipient),
+        ),
+      },
+      key,
+    ),
+  );
 }
 
 beforeEach(async () => {
@@ -532,9 +578,10 @@ describe("coverage the walk must not lose", () => {
     // Driven through the real read with a stubbed request rather than a dead
     // socket: applesauce retries a refused connection, so a genuinely dead
     // relay spends the full 25s read bound and a test cannot wait for it.
-    const failing = vi
-      .spyOn(subscription, "requestEvents")
-      .mockRejectedValue(new Error("connection refused"));
+    const failing = vi.spyOn(dmReadAuth, "requestDmEvents").mockResolvedValue({
+      events: [],
+      relays: { "wss://dead.example.com/": "timeout" },
+    });
 
     const progress = await backfillDmHistory(ALICE, alice, {
       relays: ["wss://dead.example.com/"],
@@ -546,6 +593,67 @@ describe("coverage the walk must not lose", () => {
       false,
     );
     failing.mockRestore();
+  });
+
+  it("does not call a read held back by an unanswered challenge the end", async () => {
+    // The relay challenges and answers the unauthenticated REQ with a bare
+    // EOSE — no CLOSED, no `auth-required:`. `requestEvents` read that as an
+    // empty inbox and latched `exhausted`: "No conversations yet" until a
+    // manual rescan.
+    _capDmReadTimeoutForTests(300);
+    try {
+      const r = await relay({
+        kind: "challenge-then-empty",
+        events: [overTheWire(await wrapMessage(bob, ALICE, "held back"))],
+      });
+      const progress = await backfillDmHistory(ALICE, alice, {
+        relays: [r.url],
+        maxPages: 1,
+      });
+      expect(progress.exhausted).toBe(false);
+      expect(await isHistoryExhausted(ALICE, [r.url])).toBe(false);
+    } finally {
+      _capDmReadTimeoutForTests(Number.POSITIVE_INFINITY);
+    }
+  });
+
+  it("does not call it the end when only SOME relays answered", async () => {
+    // One relay really is empty; the other refused. Empty-on-one says nothing
+    // about the other's history.
+    _capDmReadTimeoutForTests(300);
+    try {
+      const empty = await relay({ kind: "normal", events: [] });
+      const gated = await relay({ kind: "challenge-then-empty" });
+      const progress = await backfillDmHistory(ALICE, alice, {
+        relays: [empty.url, gated.url],
+      });
+      expect(progress.exhausted).toBe(false);
+      expect(await isHistoryExhausted(ALICE, [empty.url, gated.url])).toBe(
+        false,
+      );
+    } finally {
+      _capDmReadTimeoutForTests(Number.POSITIVE_INFINITY);
+    }
+  });
+
+  it("records the end after a bounded number of incomplete walks", async () => {
+    // A relay that never answers must not cost a re-walk on every load
+    // forever: the benefit of the doubt runs out.
+    _capDmReadTimeoutForTests(300);
+    try {
+      const empty = await relay({ kind: "normal", events: [] });
+      const gated = await relay({ kind: "challenge-then-empty" });
+      const set = [empty.url, gated.url];
+      for (let run = 1; run < MAX_INCOMPLETE_WALKS; run++) {
+        await backfillDmHistory(ALICE, alice, { relays: set });
+        expect(await isHistoryExhausted(ALICE, set)).toBe(false);
+      }
+      const last = await backfillDmHistory(ALICE, alice, { relays: set });
+      expect(last.exhausted).toBe(true);
+      expect(await isHistoryExhausted(ALICE, set)).toBe(true);
+    } finally {
+      _capDmReadTimeoutForTests(Number.POSITIVE_INFINITY);
+    }
   });
 
   it("does call an EMPTY relay set the end of history", async () => {
@@ -571,7 +679,7 @@ describe("coverage the walk must not lose", () => {
       ),
     );
     const ancient = await wrapMessage(bob, ALICE, "ancient");
-    const backdated = { ...ancient, created_at: 1000 };
+    const backdated = wrapAt(ancient, 1000);
 
     const deep = await relay({ kind: "paged", events: recent, pageLimit: 2 });
     const shallow = await relay({ kind: "paged", events: [backdated] });
@@ -596,7 +704,7 @@ describe("coverage the walk must not lose", () => {
       Array.from({ length: 6 }, (_, i) => wrapMessage(bob, ALICE, `m${i}`)),
     ).then((all) =>
       // Distinct timestamps, or `until` has nowhere to walk to.
-      all.map((wrap, i) => ({ ...wrap, created_at: base + i })),
+      all.map((wrap, i) => wrapAt(wrap, base + i)),
     );
     const r = await relay({ kind: "paged", events: wraps, pageLimit: 1 });
 
@@ -655,5 +763,23 @@ describe("coverage the walk must not lose", () => {
     expect(await unlockWraps(ALICE, alice, wraps)).toMatchObject({
       written: 2,
     });
+  });
+});
+
+describe("watchDmInbox", () => {
+  it("bounds what every (re)issued REQ replays", async () => {
+    // A reconnect re-sends the watch's REQ. Without a limit each one replays
+    // whatever the relay picks — the whole inbox on a relay with no cap — and
+    // `since` cannot bound it, because NIP-59 backdates `created_at`.
+    const r = await relay({ kind: "normal", events: [] });
+    const stop = watchDmInbox(ALICE, alice, [r.url]);
+    try {
+      await vi.waitFor(() => expect(r.reqFilters().length).toBeGreaterThan(0));
+      const filter = r.reqFilters()[0];
+      expect(filter.limit).toBe(BACKFILL_PAGE);
+      expect(filter.since).toBeUndefined();
+    } finally {
+      stop();
+    }
   });
 });

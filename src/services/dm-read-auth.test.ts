@@ -5,7 +5,7 @@ import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 import { PrivateKeySigner } from "applesauce-signers";
 import { requestEvents } from "@/lib/relay-subscription";
 import pool from "./relay-pool";
-import { authenticateDmRelays } from "./dm-read-auth";
+import { authenticateDmRelays, requestDmEvents } from "./dm-read-auth";
 
 /**
  * A DM relay that demands NIP-42 before serving your inbox is the normal case,
@@ -115,3 +115,55 @@ describe("authenticateDmRelays", () => {
 
 // Referenced so the mock's pubkey capture is not dead code to the linter.
 export { SELF_PUBKEY };
+
+describe("requestDmEvents", () => {
+  it("waits for the challenge to be answered and reads again after a refusal", async () => {
+    // `CLOSED auth-required:` settles the outcome-aware read at once; the
+    // re-read after the responder authenticates is what gets the mail.
+    const pubkey = await PrivateKeySigner.fromKey(SELF).getPublicKey();
+    const r = await relay({ kind: "nip42-gated", events: [wrapFor(pubkey)] });
+    const auth = authenticateDmRelays([r.url]);
+    try {
+      const outcome = await requestDmEvents(
+        [r.url],
+        [{ kinds: [kinds.GiftWrap], authors: [pubkey] }],
+        { timeout: 8000 },
+      );
+      expect(outcome.relays).toEqual({ [`${r.url}/`]: "eose" });
+      expect(outcome.events).toHaveLength(1);
+    } finally {
+      auth.unsubscribe();
+    }
+  });
+
+  it("gets the mail a relay held back behind a bare EOSE", async () => {
+    const r = await relay({
+      kind: "challenge-then-empty",
+      events: [wrapFor(SELF_PUBKEY)],
+    });
+    const auth = authenticateDmRelays([r.url]);
+    try {
+      const outcome = await requestDmEvents(
+        [r.url],
+        [{ kinds: [kinds.GiftWrap], "#p": [SELF_PUBKEY] }],
+        { timeout: 8000 },
+      );
+      expect(outcome.relays).toEqual({ [`${r.url}/`]: "eose" });
+      expect(outcome.events).toHaveLength(1);
+    } finally {
+      auth.unsubscribe();
+    }
+  });
+
+  it("reports the refusal when nobody can authenticate", async () => {
+    const pubkey = await PrivateKeySigner.fromKey(SELF).getPublicKey();
+    const r = await relay({ kind: "nip42-gated", events: [wrapFor(pubkey)] });
+    const outcome = await requestDmEvents(
+      [r.url],
+      [{ kinds: [kinds.GiftWrap], authors: [pubkey] }],
+      { timeout: 600 },
+    );
+    expect(outcome.relays).toEqual({ [`${r.url}/`]: "auth-required" });
+    expect(outcome.events).toEqual([]);
+  });
+});
