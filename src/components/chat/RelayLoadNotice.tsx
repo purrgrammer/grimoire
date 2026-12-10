@@ -26,7 +26,7 @@ export function RelayLoadNotice({ state }: { state?: RelayLoadState }) {
             <RelayLink url={url} showInboxOutbox={false} />
             <span>
               {result === "auth-required" ? (
-                <AuthRequired url={url} />
+                <RelayAuthRequired url={url} />
               ) : result === "timeout" ? (
                 "Timed out waiting for stored messages."
               ) : (
@@ -49,7 +49,7 @@ export function RelayLoadNotice({ state }: { state?: RelayLoadState }) {
  * on request: applesauce is still holding the refused REQ and replays it once
  * the relay confirms.
  */
-function AuthRequired({ url }: { url: string }) {
+export function RelayAuthRequired({ url }: { url: string }) {
   const status = use$(() => pool.relays.get(url)?.status$, [url]);
   const { canSign } = useAccount();
   const { authenticateRelay } = useRelayState();

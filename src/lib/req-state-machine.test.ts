@@ -6,6 +6,7 @@ import {
   getStatusColor,
   shouldAnimate,
   getRelayStateBadge,
+  isRelaySettled,
 } from "./req-state-machine";
 import type { ReqRelayState } from "@/types/req-state";
 
@@ -215,6 +216,41 @@ describe("deriveOverallState", () => {
       ]);
       const state = deriveOverallState(relays, true, true, queryStartedAt);
       expect(state.status).toBe("offline");
+    });
+  });
+
+  describe("relays that require authentication", () => {
+    const relays = () =>
+      new Map<string, ReqRelayState>([
+        [
+          "wss://open.example",
+          {
+            url: "wss://open.example",
+            connectionState: "connected",
+            subscriptionState: "eose",
+            eventCount: 0,
+          },
+        ],
+        [
+          "wss://gated.example",
+          {
+            url: "wss://gated.example",
+            connectionState: "connected",
+            // Still open, waiting for authentication.
+            subscriptionState: "waiting",
+            eventCount: 0,
+            errorType: "auth",
+          },
+        ],
+      ]);
+
+    it("counts an auth refusal as settled", () => {
+      expect([...relays().values()].every(isRelaySettled)).toBe(true);
+    });
+
+    it("reports PARTIAL, not CLOSED, when a relay refused", () => {
+      const state = deriveOverallState(relays(), true, false, queryStartedAt);
+      expect(state.status).toBe("partial");
     });
   });
 
