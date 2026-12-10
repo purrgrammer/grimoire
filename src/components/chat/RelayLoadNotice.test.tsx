@@ -14,11 +14,11 @@ describe("RelayLoadNotice", () => {
       />,
     );
     expect(html).toContain('role="status"');
-    expect(html).toContain("Authentication required");
-    expect(html).toContain("sent no AUTH challenge");
+    // Collapsed by default: one line, the detail opens on demand
+    // (RelayNoticeDisclosure.test.tsx expands it).
+    expect(html).toContain("1 relay needs auth · history may be incomplete");
+    expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain(">Authenticate<");
-    // Rendered through RelayLink, not as a raw URL.
-    expect(html).toContain('title="auth.example"');
     expect(html).not.toContain("No messages yet");
   });
 
@@ -31,8 +31,8 @@ describe("RelayLoadNotice", () => {
         }}
       />,
     );
-    expect(html).toContain("Timed out");
-    expect(html).not.toContain("Authentication required");
+    expect(html).toContain("1 relay did not finish");
+    expect(html).not.toContain("needs auth");
   });
 
   it("disappears when the same read recovers", () => {

@@ -3,23 +3,32 @@ import { use$ } from "applesauce-react/hooks";
 import { toast } from "sonner";
 import type { RelayLoadState } from "@/lib/relay-subscription";
 import { RelayLink } from "@/components/nostr/RelayLink";
+import { RelayNoticeDisclosure } from "@/components/RelayNoticeDisclosure";
 import { Button } from "@/components/ui/button";
 import { useAccount } from "@/hooks/useAccount";
 import { useRelayState } from "@/hooks/useRelayState";
 import pool from "@/services/relay-pool";
 
-/** Keep available history visible, but never describe an incomplete read as empty. */
+/**
+ * Keep available history visible, but never describe an incomplete read as
+ * empty. One collapsed line; the per-relay reasons and Authenticate buttons
+ * open on demand.
+ */
 export function RelayLoadNotice({ state }: { state?: RelayLoadState }) {
   if (state?.status !== "partial") return null;
   const failed = Object.entries(state.relays).filter(
     ([, result]) => result !== "pending" && result !== "eose",
   );
+  const allAuth = failed.every(([, result]) => result === "auth-required");
+  const plural = failed.length !== 1;
   return (
-    <div
-      role="status"
-      className="border-b px-3 py-2 text-xs text-muted-foreground"
+    <RelayNoticeDisclosure
+      kind={allAuth ? "auth" : "issue"}
+      // The count first, so it survives truncation in a narrow pane.
+      summary={`${failed.length} relay${plural ? "s" : ""} ${
+        allAuth ? `need${plural ? "" : "s"} auth` : "did not finish"
+      } · history may be incomplete`}
     >
-      <p>Message history may be incomplete.</p>
       <ul>
         {failed.map(([url, result]) => (
           <li key={url} className="flex flex-wrap items-center gap-1">
@@ -36,7 +45,23 @@ export function RelayLoadNotice({ state }: { state?: RelayLoadState }) {
           </li>
         ))}
       </ul>
-    </div>
+    </RelayNoticeDisclosure>
+  );
+}
+
+/** Each relay, and what the reader can do about its auth refusal. */
+export function RelayAuthList({ relays }: { relays: string[] }) {
+  return (
+    <ul>
+      {relays.map((url) => (
+        <li key={url} className="flex flex-wrap items-center gap-1">
+          <RelayLink url={url} showInboxOutbox={false} />
+          <span>
+            <RelayAuthRequired url={url} />
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

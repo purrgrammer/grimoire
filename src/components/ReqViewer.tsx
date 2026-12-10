@@ -68,7 +68,7 @@ import {
   AccordionTrigger,
 } from "./ui/accordion";
 import { RelayLink } from "./nostr/RelayLink";
-import { RelayAuthRequired } from "./chat/RelayLoadNotice";
+import { ReqAuthNotice } from "./ReqAuthNotice";
 import { Label } from "./ui/label";
 import { isRelayBlocked } from "@/services/blocked-relays";
 import type { BlockedRelayExclusion } from "@/types/relay-selection";
@@ -175,44 +175,6 @@ interface QueryDropdownProps {
   domainPTags?: string[];
   relayFilterMap?: Record<string, Filter[]>;
   relayReasoning?: RelaySelectionReasoning[];
-}
-
-/**
- * Relays that answered this REQ with `auth-required`, and what the reader can
- * do about each. The REQ is still open on them: authenticating replays it.
- */
-function ReqAuthNotice({
-  relays,
-  allRefused,
-  empty,
-}: {
-  relays: string[];
-  allRefused: boolean;
-  empty: boolean;
-}) {
-  const plural = relays.length !== 1;
-  return (
-    <div
-      role="status"
-      className="border-b px-3 py-2 text-xs text-muted-foreground"
-    >
-      <p className="font-mono">
-        {empty && allRefused
-          ? "No events: authentication required."
-          : `${empty ? "No events from the relays that answered." : "Results may be incomplete."} ${relays.length} relay${plural ? "s" : ""} require${plural ? "" : "s"} authentication:`}
-      </p>
-      <ul>
-        {relays.map((url) => (
-          <li key={url} className="flex flex-wrap items-center gap-1">
-            <RelayLink url={url} showInboxOutbox={false} />
-            <span>
-              <RelayAuthRequired url={url} />
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
 }
 
 function QueryDropdown({
