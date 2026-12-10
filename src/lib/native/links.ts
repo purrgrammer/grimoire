@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 import { GrimoireNative, pluginErrorCode } from "./grimoire-native";
-import { classifyNavigation, isNativeApp } from "./platform";
+import { EXTERNAL_SCHEMES, classifyNavigation, isNativeApp } from "./platform";
 
 /**
  * Open a URL outside the app: the browser for web links, the wallet for
@@ -12,6 +12,10 @@ import { classifyNavigation, isNativeApp } from "./platform";
  */
 export async function openExternal(url: string): Promise<boolean> {
   if (!isNativeApp()) {
+    // The same scheme allowlist the app enforces: window.open runs whatever
+    // it is handed, `javascript:` included, in this origin.
+    if (!hasExternalScheme(url)) return false;
+    // eslint-disable-next-line no-restricted-properties -- scheme checked above
     window.open(url, "_blank", "noopener,noreferrer");
     return true;
   }
@@ -36,6 +40,14 @@ export async function openExternal(url: string): Promise<boolean> {
         : "Link not opened",
       { description: target.url.slice(0, 120) },
     );
+    return false;
+  }
+}
+
+function hasExternalScheme(url: string): boolean {
+  try {
+    return EXTERNAL_SCHEMES.has(new URL(url).protocol);
+  } catch {
     return false;
   }
 }

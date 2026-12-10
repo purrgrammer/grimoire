@@ -328,6 +328,7 @@ export function ZapComposer({
   };
 
   const openInWallet = (bolt11: string) => {
+    // eslint-disable-next-line no-restricted-properties -- scheme fixed to lightning:
     window.open(`lightning:${bolt11}`, "_blank");
   };
 

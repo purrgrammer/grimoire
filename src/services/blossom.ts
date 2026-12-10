@@ -104,12 +104,16 @@ const mirrorAuth = (signer: Signer) => (_server: unknown, sha256: string) =>
 const serverRoot = (serverUrl: string) => new URL("/", serverUrl);
 
 /**
- * Get user's Blossom servers from their kind 10063 event
+ * Get user's Blossom servers from their kind 10063 event.
+ *
+ * The SDK accepts any scheme `new URL()` parses; a Blossom server is always
+ * http(s), and these strings reach `window.open`, upload targets and fetches,
+ * so anything else is dropped here.
  */
 export function getServersFromEvent(event: { tags: string[][] }): string[] {
-  // SDK returns URL objects, convert to strings
-  const urls = getServersFromServerListEvent(event);
-  return urls.map((url) => url.toString());
+  return getServersFromServerListEvent(event)
+    .filter((url) => url.protocol === "https:" || url.protocol === "http:")
+    .map((url) => url.toString());
 }
 
 /**

@@ -1965,6 +1965,7 @@ export function ChatViewer({
       // Concord is not a NIP, so there is no `nip` window to open — the badge
       // goes to the spec itself. Without this branch the button rendered
       // hover styles and a pointer cursor and did nothing at all.
+      // eslint-disable-next-line no-restricted-properties -- constant URL
       window.open(CONCORD_URL, "_blank", "noopener,noreferrer");
     }
   }, [conversation?.protocol, addWindow]);

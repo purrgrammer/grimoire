@@ -28,6 +28,7 @@ import { RelayLink } from "../RelayLink";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import type { NostrEvent } from "@/types/nostr";
+import { openHttpUrl } from "@/lib/safe-url";
 
 function NsiteIcon({
   faviconUrl,
@@ -271,7 +272,7 @@ function NsiteDetailView({
                   className="size-6 opacity-0 group-hover:opacity-100 transition-opacity"
                   onClick={(e) => {
                     e.stopPropagation();
-                    window.open(url, "_blank");
+                    openHttpUrl(url);
                   }}
                 >
                   <ExternalLink className="size-3" />

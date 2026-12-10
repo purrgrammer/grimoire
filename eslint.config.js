@@ -293,5 +293,25 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // URLs from events, relays, profiles and napplets reach window.open, and
+    // React guards only `href`: a non-http(s) scheme opened there runs in
+    // grimoire's origin. Go through openHttpUrl (src/lib/safe-url.ts) or
+    // openExternal; a constant or locally built URL carries a disable that
+    // says so.
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["**/*.test.{ts,tsx}", "src/test/**"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "window",
+          property: "open",
+          message:
+            "Use openHttpUrl() from @/lib/safe-url (or openExternal) — window.open runs any URL scheme.",
+        },
+      ],
+    },
+  },
   prettierConfig,
 );

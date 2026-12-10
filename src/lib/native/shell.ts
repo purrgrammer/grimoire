@@ -165,6 +165,7 @@ function interceptLinks(router: ShellRouter): void {
 
   // window.open has 12 call sites; route them all here rather than editing
   // each. Nothing in the app reads the returned window.
+  // eslint-disable-next-line no-restricted-properties -- installs the native router; every target is classified
   window.open = ((url?: string | URL) => {
     if (!url) return null;
     const href = String(url);
