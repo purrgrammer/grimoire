@@ -1,6 +1,8 @@
 import {
   catchError,
+  concat,
   defer,
+  filter as rxFilter,
   from,
   map,
   merge,
@@ -71,8 +73,9 @@ function isAskingForAuth(relay: Relay): boolean {
  * Emits `auth-required` as soon as the relay refuses the COUNT with
  * `CLOSED auth-required:`. That is not final: the COUNT stays open, waiting
  * for authentication (applesauce suspends the timeout meanwhile), and once
- * the reader authenticates it is re-sent and the count follows. Unsubscribe to
- * stop waiting.
+ * the reader authenticates it is re-sent and the count follows. An
+ * auth-required that IS final (see below) also counts again once the socket
+ * authenticates. Unsubscribe to stop waiting.
  *
  * `nip11` and `timeout` are injectable for tests.
  */
@@ -108,12 +111,14 @@ export function countFromRelay(
         });
       }
 
-      return defer(() => {
-        // COUNT is inherently per-relay; guarded by the isRelayBlocked() check above.
-        // eslint-disable-next-line no-restricted-syntax
-        const relay = pool.relay(url);
-        const refused = new Subject<RelayCountResult>();
+      // COUNT is inherently per-relay; guarded by the isRelayBlocked() check above.
+      // eslint-disable-next-line no-restricted-syntax
+      const relay = pool.relay(url);
 
+      const attempt = (
+        retryAfterAuth: boolean,
+      ): Observable<RelayCountResult> => {
+        const refused = new Subject<RelayCountResult>();
         const count = relay
           .count(filter as Filter, undefined, {
             // applesauce's own clock, not an outer rxjs timeout: it is
@@ -167,8 +172,34 @@ export function countFromRelay(
 
         // The final answer completes the stream and ends the provisional one.
         const final = count.pipe(share());
-        return merge(refused.pipe(takeUntil(final)), final);
-      });
+        return merge(
+          refused.pipe(takeUntil(final)),
+          final.pipe(
+            switchMap((result) =>
+              // A FINAL auth-required — no answer from a relay asking for
+              // auth, or refused again — has no COUNT left open for
+              // authentication to resume. Count once more when the socket
+              // authenticates, so the Authenticate button still leads
+              // somewhere. Once: a relay that refuses an authenticated reader
+              // is not asked again.
+              result.status === "auth-required" &&
+              retryAfterAuth &&
+              !relay.authenticated
+                ? concat(
+                    of(result),
+                    relay.authenticated$.pipe(
+                      rxFilter(Boolean),
+                      take(1),
+                      switchMap(() => attempt(false)),
+                    ),
+                  )
+                : of(result),
+            ),
+          ),
+        );
+      };
+
+      return defer(() => attempt(true));
     }),
     catchError((err) =>
       of<RelayCountResult>({

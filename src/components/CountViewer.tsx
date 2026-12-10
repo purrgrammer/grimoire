@@ -161,8 +161,8 @@ function RelayResultRow({ result }: { result: RelayCountResult }) {
 }
 
 /**
- * A relay that will not count for us until we authenticate. The COUNT is
- * still open: authenticating re-sends it and the number replaces this.
+ * A relay that will not count for us until we authenticate. Authenticating
+ * counts again (`countFromRelay` waits for it) and the number replaces this.
  */
 function CountAuthRequired({ result }: { result: RelayCountResult }) {
   return (

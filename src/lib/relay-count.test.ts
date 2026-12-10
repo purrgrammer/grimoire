@@ -8,12 +8,20 @@
  * are a few lines of `ws` each.
  */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { generateSecretKey } from "nostr-tools/pure";
+import { PrivateKeySigner } from "applesauce-signers";
 import { WebSocketServer } from "ws";
 import { firstValueFrom, toArray } from "rxjs";
 import pool from "@/services/relay-pool";
 import { countFromRelay } from "./relay-count";
 
+/**
+ * `refuse`: CLOSED auth-required until the socket authenticates, then answer.
+ * `ignore`: never answer a COUNT from an unauthenticated socket.
+ * Any AUTH event is accepted — the client's handling is under test, not the
+ * relay's verification.
+ */
 type CountMode = "refuse" | "answer" | "ignore";
 
 const servers: WebSocketServer[] = [];
@@ -37,11 +45,20 @@ async function countRelay(mode: CountMode, challenge: boolean) {
   servers.push(server);
   await new Promise<void>((resolve) => server.once("listening", resolve));
   server.on("connection", (socket) => {
+    let authed = false;
     if (challenge) socket.send(JSON.stringify(["AUTH", "challenge-123"]));
     socket.on("message", (raw) => {
       const message = JSON.parse(raw.toString());
-      if (!Array.isArray(message) || message[0] !== "COUNT") return;
-      if (mode === "refuse") {
+      if (!Array.isArray(message)) return;
+      if (message[0] === "AUTH") {
+        authed = true;
+        socket.send(JSON.stringify(["OK", message[1].id, true, ""]));
+        return;
+      }
+      if (message[0] !== "COUNT") return;
+      if (authed) {
+        socket.send(JSON.stringify(["COUNT", message[1], { count: 7 }]));
+      } else if (mode === "refuse") {
         socket.send(
           JSON.stringify(["CLOSED", message[1], "auth-required: sign in"]),
         );
@@ -101,16 +118,41 @@ describe("countFromRelay", () => {
 
   it("blames the unanswered AUTH challenge when a COUNT times out", async () => {
     const url = await countRelay("ignore", true);
-    const results = await firstValueFrom(
+    const first = await firstValueFrom(
       countFromRelay(
         url,
         { kinds: [1] },
         { nip11: unknownNip11, timeout: 300 },
-      ).pipe(toArray()),
+      ),
     );
-    expect(results).toEqual([
-      { url, status: "auth-required", unanswered: true },
-    ]);
+    expect(first).toEqual({ url, status: "auth-required", unanswered: true });
+  });
+
+  it.each([
+    ["refused", "refuse" as const],
+    ["unanswered", "ignore" as const],
+  ])("counts once the reader authenticates (%s)", async (_, mode) => {
+    const url = await countRelay(mode, true);
+    const results: unknown[] = [];
+    const done = new Promise<void>((resolve) =>
+      countFromRelay(
+        url,
+        { kinds: [1] },
+        { nip11: unknownNip11, timeout: 300 },
+      ).subscribe({
+        next: (value) => results.push(value),
+        complete: resolve,
+      }),
+    );
+    await vi.waitFor(() => expect(results).toHaveLength(1));
+
+    // eslint-disable-next-line no-restricted-syntax -- test: the counted relay
+    await pool
+      .relay(url)
+      .authenticate(new PrivateKeySigner(generateSecretKey()));
+    await done;
+
+    expect(results.at(-1)).toEqual({ url, status: "success", count: 7 });
   });
 
   it("still reports a plain timeout for a relay that asks for nothing", async () => {
