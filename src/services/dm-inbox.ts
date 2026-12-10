@@ -37,9 +37,9 @@ import {
 } from "applesauce-common/helpers/gift-wrap";
 import type { Rumor } from "applesauce-common/helpers/gift-wrap";
 import type { EncryptedContentSigner } from "applesauce-core/helpers/encrypted-content";
-import { requestEvents } from "@/lib/relay-subscription";
+import { normalizeURL } from "applesauce-core/helpers";
 import { ownDmReadRelays } from "@/lib/dm/relays";
-import { authenticateDmRelays } from "./dm-read-auth";
+import { authenticateDmRelays, requestDmEvents } from "./dm-read-auth";
 import pool from "./relay-pool";
 import {
   forgetFailedWraps,
@@ -68,6 +68,20 @@ export const DECRYPT_WAVE = 4;
 
 /** Wraps per backfill page. */
 export const BACKFILL_PAGE = 200;
+
+/**
+ * Stored wraps the live watch asks for when its REQ is (re)issued.
+ *
+ * Every reconnect re-sends the watch's REQ, and without a `limit` each one
+ * replays whatever window the relay chooses — the whole inbox on a relay with
+ * no cap. A `since` cursor cannot bound it: NIP-59 backdates `created_at` by up
+ * to two days, so a wrap that arrived during the outage sorts anywhere in the
+ * last two days. A limit is the only bound, and it has to cover that window:
+ * the newest {@link BACKFILL_PAGE} wraps is the same window the catch-up sync
+ * reads (`syncDmInbox`), about a hundred messages each way over two days.
+ * Anything beyond that during one outage is what the next sync is for.
+ */
+export const LIVE_REPLAY_LIMIT = BACKFILL_PAGE;
 
 const consentKey = (viewer: string) => `${viewer}:consent`;
 const cursorKey = (viewer: string) => `${viewer}:cursor`;
@@ -178,7 +192,11 @@ const RELAY_READ_TIMEOUT_MS = 25_000;
 interface RelayPage {
   relay: string;
   events: NostrEvent[];
-  /** The relay answered. False means it threw, timed out, or refused. */
+  /**
+   * The relay reached a real EOSE. False means it errored, timed out, refused
+   * the read, or answered with an empty EOSE while holding an AUTH challenge
+   * nobody answered — none of which says anything about what it holds.
+   */
   answered: boolean;
 }
 
@@ -187,6 +205,12 @@ export interface WrapPage {
   pages: RelayPage[];
   /** Any relay answered at all. False means the read told us nothing. */
   answered: boolean;
+  /**
+   * Every relay answered. Only a complete read can show that the history has
+   * ended: one relay answering "nothing" says nothing about the one that
+   * refused.
+   */
+  complete: boolean;
   /**
    * The oldest timestamp it is safe to walk back to, or undefined.
    *
@@ -212,11 +236,15 @@ async function readWrapsPerRelay(
   const pages = await Promise.all(
     relays.map(async (relay): Promise<RelayPage> => {
       try {
-        const events = await requestEvents([relay], [filter as never], {
-          eventStore: null,
+        const outcome = await requestDmEvents([relay], [filter as never], {
           timeout: RELAY_READ_TIMEOUT_MS,
         });
-        return { relay, events, answered: true };
+        const result = outcome.relays[normalizeURL(relay)];
+        // A blocked relay is dropped from the read entirely; it holds nothing
+        // we may ask for, so it counts as answered rather than pending forever.
+        const answered = result === undefined || result === "eose";
+        if (!answered) console.info(`[dm] ${relay} did not answer: ${result}`);
+        return { relay, events: outcome.events, answered };
       } catch (error) {
         console.warn(`[dm] ${relay} failed:`, error);
         return { relay, events: [], answered: false };
@@ -248,6 +276,7 @@ async function readWrapsPerRelay(
     wraps: [...merged.values()],
     pages,
     answered: pages.some((p) => p.answered),
+    complete: pages.every((p) => p.answered),
     ...(nextUntil !== undefined ? { nextUntil } : {}),
   };
 }
@@ -666,7 +695,10 @@ export async function backfillDmHistory(
       }
 
       if (page.wraps.length === 0) {
-        progress.exhausted = true;
+        // Empty is the end only if every relay said so.
+        if (!page.complete)
+          console.info("[dm] backfill paused: not every relay answered");
+        else progress.exhausted = true;
         break;
       }
 
@@ -675,8 +707,9 @@ export async function backfillDmHistory(
 
       if (fresh.length === 0) {
         if (steppedPast || until === undefined) {
-          // Stepping past the boundary changed nothing: there is nothing older.
-          progress.exhausted = true;
+          // Stepping past the boundary changed nothing: there is nothing older
+          // — on the relays that answered.
+          if (page.complete) progress.exhausted = true;
           break;
         }
         // Everything in this page was already seen. Either the relay is ignoring
@@ -703,7 +736,7 @@ export async function backfillDmHistory(
       // means every relay returned a short page: they are all spent.
       const pageOldest = page.nextUntil;
       if (pageOldest === undefined) {
-        progress.exhausted = true;
+        if (page.complete) progress.exhausted = true;
         break;
       }
 
@@ -744,9 +777,9 @@ export async function backfillDmHistory(
 /**
  * Watch for new wraps until unsubscribed.
  *
- * No `since`: the standing REQ opens with the relay's own recent window, and
- * the seen-wrap memo makes a replayed wrap free. Trying to be clever with a
- * cursor here is what the backdating defeats.
+ * No `since`: the standing REQ opens with the newest {@link LIVE_REPLAY_LIMIT}
+ * wraps, and the seen-wrap memo makes a replayed wrap free. Trying to be
+ * clever with a cursor here is what the backdating defeats.
  *
  * A stream that ends is reported rather than swallowed. Nothing here reopens
  * it — this owns one subscription and says when it is gone; reopening is the
@@ -767,7 +800,11 @@ export function watchDmInbox(
   // ones already inside the signer — see `openAndStore`.
   const stop = new AbortController();
   const subscription = pool
-    .subscription(relays, [inboxFilter(viewer)], { eventStore: null })
+    .subscription(
+      relays,
+      [{ ...inboxFilter(viewer), limit: LIVE_REPLAY_LIMIT }],
+      { eventStore: null },
+    )
     .subscribe({
       next: (wrap) => {
         // Caught: this is a fire-and-forget call out of a subscription, and a

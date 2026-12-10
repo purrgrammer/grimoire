@@ -22,8 +22,14 @@
  * authenticated for that socket, not marked `always` behind the user's back.
  */
 
-import { Subscription } from "rxjs";
+import { filter, firstValueFrom, map, of, Subscription, timeout } from "rxjs";
+import type { Filter, NostrEvent } from "nostr-tools";
+import {
+  requestEventsWithOutcome,
+  type RequestOutcome,
+} from "@/lib/relay-subscription";
 import pool from "./relay-pool";
+import type eventStore from "./event-store";
 import { isRelayBlocked } from "./blocked-relays";
 import { normalizeRelayURL } from "@/lib/relay-url";
 
@@ -86,4 +92,95 @@ export function authenticateDmRelays(relays: string[]): Subscription {
     });
 
   return subscription;
+}
+
+/** Test seam: see `_capDmReadTimeoutForTests`. */
+let timeoutCap = Number.POSITIVE_INFINITY;
+
+/**
+ * Test seam: cap every DM read's bound. An auth-gated relay with nobody to
+ * answer its challenge is waited on for the whole 25s bound, which a test
+ * cannot afford. `Infinity` restores the callers' own bounds.
+ */
+export function _capDmReadTimeoutForTests(ms: number): void {
+  timeoutCap = ms;
+}
+
+/**
+ * Wait until a relay that challenged us is authenticated, or `ms` elapses.
+ * False at once for a relay that sent no challenge: nothing can be signed.
+ */
+function whenAuthenticated(url: string, ms: number): Promise<boolean> {
+  const relay = pool.relays.get(url);
+  if (!relay) return Promise.resolve(false);
+  if (relay.authenticated) return Promise.resolve(true);
+  if (!relay.challenge || ms <= 0) return Promise.resolve(false);
+  return firstValueFrom(
+    relay.authenticated$.pipe(
+      filter(Boolean),
+      map(() => true),
+      timeout({ first: ms, with: () => of(false) }),
+    ),
+    { defaultValue: false },
+  );
+}
+
+/**
+ * A DM read that says, per relay, whether it was really answered.
+ *
+ * `requestEvents` cannot: it resolves with whatever arrived and never throws,
+ * so a relay that refused the read, or one still mid-NIP-42 handshake, looks
+ * exactly like a relay with no mail — and a history walk concludes it has
+ * reached the beginning. Built on `requestEventsWithOutcome`, where only a
+ * real EOSE (not one held back by an unanswered challenge) reads as "eose".
+ *
+ * That read settles an auth-gated relay at once instead of waiting, so the
+ * waiting happens here: a relay that came back `auth-required` while holding a
+ * challenge is given until `timeout` to be authenticated — by the responder
+ * `authenticateDmRelays` installs — and is then asked again. Its second answer
+ * replaces the first.
+ */
+export async function requestDmEvents(
+  relays: string[],
+  filters: Filter[],
+  options: {
+    timeout: number;
+    /** Where events are added. Default none: wraps stay out of the store. */
+    store?: typeof eventStore | null;
+  },
+): Promise<RequestOutcome> {
+  const store = options.store ?? null;
+  const bound = Math.min(options.timeout, timeoutCap);
+  const deadline = Date.now() + bound;
+  const first = await requestEventsWithOutcome(relays, filters, {
+    store,
+    timeout: bound,
+  });
+
+  const refused = Object.entries(first.relays)
+    .filter(([, result]) => result === "auth-required")
+    .map(([url]) => url);
+  if (refused.length === 0) return first;
+
+  const authenticated = (
+    await Promise.all(
+      refused.map(async (url) =>
+        (await whenAuthenticated(url, deadline - Date.now())) ? url : null,
+      ),
+    )
+  ).filter((url): url is string => url !== null);
+  const remaining = deadline - Date.now();
+  if (authenticated.length === 0 || remaining <= 0) return first;
+
+  const retry = await requestEventsWithOutcome(authenticated, filters, {
+    store,
+    timeout: remaining,
+  });
+  const events = new Map<string, NostrEvent>();
+  for (const event of [...first.events, ...retry.events])
+    events.set(event.id, event);
+  return {
+    events: [...events.values()],
+    relays: { ...first.relays, ...retry.relays },
+  };
 }

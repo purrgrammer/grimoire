@@ -32,10 +32,9 @@
 import { kinds } from "nostr-tools";
 import type { NostrEvent } from "nostr-tools";
 import { getSeenRelays } from "applesauce-core/helpers/relays";
-import { requestEvents } from "@/lib/relay-subscription";
 import eventStore from "./event-store";
 import { ownDmReadRelays } from "@/lib/dm/relays";
-import { authenticateDmRelays } from "./dm-read-auth";
+import { authenticateDmRelays, requestDmEvents } from "./dm-read-auth";
 import type { DmRumorRow } from "./db";
 import {
   markWrapsSeen,
@@ -249,8 +248,9 @@ export async function importLegacyDms(
       }
 
       let events: NostrEvent[];
+      let complete: boolean;
       try {
-        events = await requestEvents(
+        const outcome = await requestDmEvents(
           relays,
           [
             {
@@ -259,8 +259,12 @@ export async function importLegacyDms(
               ...(until !== undefined ? { until } : {}),
             },
           ],
-          { eventStore, timeout: 25_000 },
+          { store: eventStore, timeout: 25_000 },
         );
+        events = outcome.events;
+        // Only a real EOSE from every relay can show the import is done; a
+        // refused or timed-out read looks exactly like an empty one.
+        complete = Object.values(outcome.relays).every((r) => r === "eose");
       } catch (error) {
         console.warn(`[dm] legacy ${direction.label} page failed:`, error);
         allExhausted = false;
@@ -269,7 +273,10 @@ export async function importLegacyDms(
 
       const fresh = events.filter((e) => !seenThisWalk.has(e.id));
       for (const event of events) seenThisWalk.add(event.id);
-      if (fresh.length === 0) break;
+      if (fresh.length === 0) {
+        if (!complete) allExhausted = false;
+        break;
+      }
 
       const outcome = await ingestLegacyDms(viewer, signer, fresh);
       progress.fetched += fresh.length;
