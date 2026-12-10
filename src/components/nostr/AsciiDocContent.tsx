@@ -15,6 +15,10 @@ import {
 import { MediaEmbed } from "./MediaEmbed";
 import { CodeBlock } from "./MarkdownContent";
 import { Mention } from "./RichText/Mention";
+import { safeHref } from "@/lib/safe-url";
+
+// mailto: is a link a reader follows on purpose; everything else is http(s).
+const LINK_SCHEMES = ["https:", "http:", "mailto:"];
 
 /**
  * Renders AsciiDoc content — NKBIP-01 publication sections (kind 30041) and,
@@ -173,7 +177,7 @@ function InlineNode({ node }: { node: AsciiDocInline }) {
     case "link":
       return (
         <a
-          href={node.url}
+          href={safeHref(node.url, LINK_SCHEMES)}
           target="_blank"
           rel="noopener noreferrer"
           className="text-accent underline decoration-dotted break-all"

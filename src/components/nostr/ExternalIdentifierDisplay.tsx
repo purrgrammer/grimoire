@@ -15,6 +15,7 @@ import {
 } from "@/lib/nip73-helpers";
 import { ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Inline external identifier — icon + label, optionally linked.
@@ -53,7 +54,7 @@ export function ExternalIdentifierInline({
   if (href) {
     return (
       <a
-        href={href}
+        href={safeHref(href)}
         target="_blank"
         rel="noopener noreferrer"
         className={cn(
@@ -119,7 +120,7 @@ export function ExternalIdentifierBlock({
 
   if (isLink) {
     return (
-      <a href={href} target="_blank" rel="noopener noreferrer">
+      <a href={safeHref(href)} target="_blank" rel="noopener noreferrer">
         {inner}
       </a>
     );

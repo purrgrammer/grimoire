@@ -49,6 +49,18 @@ const navigationSyntaxRules = [
     message:
       "Assigning a location runs any URL scheme — check it with safeHttpUrl() or use the router.",
   },
+  {
+    // React refuses only `javascript:` in href; data:, vbscript:, file: and
+    // blob: reach the DOM. A bare variable in an <a href> is how event data
+    // got there, so it must be a call — safeHref(), or a builder with a fixed
+    // scheme — a literal, or a template. Cheap, not complete: it cannot see
+    // through a call or a spread, which is why builders validate their output.
+    // `?.`, `??`, `||`, a ternary, `as` and `!` are the same bare value.
+    selector:
+      "JSXOpeningElement[name.name='a'] > JSXAttribute[name.name='href'] > JSXExpressionContainer > :matches(Identifier, MemberExpression, ChainExpression, LogicalExpression, ConditionalExpression, TSAsExpression, TSNonNullExpression)",
+    message:
+      "Pass an <a href> through safeHref() from @/lib/safe-url — React blocks only javascript:, not data:/vbscript:.",
+  },
 ];
 
 const viewportHeightSyntaxRules = [

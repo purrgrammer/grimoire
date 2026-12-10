@@ -31,6 +31,7 @@ import {
   type PublicationOrigin,
 } from "@/lib/nkbip01-helpers";
 import type { NostrEvent } from "@/types/nostr";
+import { safeHref } from "@/lib/safe-url";
 
 /** Nested indices are legal; this bounds an accidental deep chain. */
 const MAX_TOC_DEPTH = 5;
@@ -127,7 +128,7 @@ export function PublicationIndexDetailRenderer({
 
         {source && (
           <a
-            href={source}
+            href={safeHref(source)}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-1.5 text-xs text-muted-foreground underline decoration-dotted hover:text-foreground w-fit"

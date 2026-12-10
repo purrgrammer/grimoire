@@ -10,6 +10,7 @@ import { MediaEmbed } from "../MediaEmbed";
 import { MarkdownContent } from "../MarkdownContent";
 import { formatTimestamp } from "@/hooks/useLocale";
 import type { NostrEvent } from "@/types/nostr";
+import { resolveHttpUrl } from "@/lib/safe-url";
 
 /**
  * Detail renderer for Kind 30023 - Long-form Article
@@ -31,18 +32,10 @@ export function Kind30023DetailRenderer({ event }: { event: NostrEvent }) {
   const publishedDate = published ? formatTimestamp(published, "long") : null;
 
   // Resolve article image URL
-  const resolvedImageUrl = useMemo(() => {
-    if (!imageUrl) return null;
-    if (imageUrl.match(/^https?:\/\//)) return imageUrl;
-    if (canonicalUrl) {
-      try {
-        return new URL(imageUrl, canonicalUrl).toString();
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }, [imageUrl, canonicalUrl]);
+  const resolvedImageUrl = useMemo(
+    () => resolveHttpUrl(imageUrl, canonicalUrl) ?? null,
+    [imageUrl, canonicalUrl],
+  );
 
   return (
     <div dir="auto" className="flex flex-col gap-6 p-6 max-w-3xl mx-auto">

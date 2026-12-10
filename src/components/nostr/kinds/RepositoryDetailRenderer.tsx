@@ -21,6 +21,7 @@ import {
   getMaintainers,
   getRepositoryRelays,
 } from "@/lib/nip34-helpers";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Detail renderer for Kind 30617 - Repository
@@ -158,7 +159,7 @@ function UrlItem({ url }: { url: string }) {
   return (
     <li className="flex items-center gap-2 p-2 bg-muted/30 group">
       <a
-        href={url}
+        href={safeHref(url)}
         target="_blank"
         rel="noopener noreferrer"
         className="flex-1 text-sm text-muted-foreground hover:underline hover:decoration-dotted cursor-crosshair line-clamp-1 break-all"

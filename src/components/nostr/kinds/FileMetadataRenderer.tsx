@@ -9,6 +9,7 @@ import {
   formatFileSize,
 } from "@/lib/imeta";
 import { FileText, Download } from "lucide-react";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Renderer for Kind 1063 - File Metadata (NIP-94)
@@ -115,7 +116,7 @@ export function Kind1063Renderer({ event }: BaseEventProps) {
         {/* Download button */}
         {metadata.url && (
           <a
-            href={metadata.url}
+            href={safeHref(metadata.url)}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-primary border border-primary/20 rounded-lg hover:bg-primary/10 transition-colors"

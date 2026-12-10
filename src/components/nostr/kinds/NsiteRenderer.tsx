@@ -17,6 +17,7 @@ import {
   BaseEventContainer,
   ClickableEventTitle,
 } from "./BaseEventRenderer";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Shows favicon with Globe fallback on error or when unavailable
@@ -127,7 +128,7 @@ function NsiteRendererInner({
             </div>
           )}
           <a
-            href={gatewayUrl}
+            href={safeHref(gatewayUrl)}
             target="_blank"
             rel="noopener noreferrer"
             className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap hover:text-foreground"

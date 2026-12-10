@@ -1,5 +1,6 @@
 import { Link, ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { safeHref } from "@/lib/safe-url";
 
 interface UrlListPreviewProps {
   urls: string[];
@@ -68,7 +69,7 @@ export function UrlItem({ url, compact }: UrlItemProps) {
 
   return (
     <a
-      href={url}
+      href={safeHref(url)}
       target="_blank"
       rel="noopener noreferrer"
       className={cn(

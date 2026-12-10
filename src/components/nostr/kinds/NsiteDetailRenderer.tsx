@@ -28,7 +28,7 @@ import { RelayLink } from "../RelayLink";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import type { NostrEvent } from "@/types/nostr";
-import { openHttpUrl } from "@/lib/safe-url";
+import { openHttpUrl, safeHref } from "@/lib/safe-url";
 
 function NsiteIcon({
   faviconUrl,
@@ -211,14 +211,22 @@ function NsiteDetailView({
       {/* Actions */}
       <div className="flex items-center gap-2">
         <Button variant="outline" size="sm" asChild>
-          <a href={gatewayUrl} target="_blank" rel="noopener noreferrer">
+          <a
+            href={safeHref(gatewayUrl)}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             <ExternalLink className="size-3.5" />
             View Site
           </a>
         </Button>
         {source && (
           <Button variant="ghost" size="sm" asChild>
-            <a href={source} target="_blank" rel="noopener noreferrer">
+            <a
+              href={safeHref(source)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
               <Code className="size-3.5" />
               Source
             </a>

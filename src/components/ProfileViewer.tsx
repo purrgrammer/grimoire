@@ -41,6 +41,7 @@ import blossomServerCache from "@/services/blossom-server-cache";
 import { useWindowKeyActions } from "@/hooks/useWindowKeyActions";
 import { EventJsonDialog } from "./EventJsonDialog";
 import { toast } from "sonner";
+import { safeHref } from "@/lib/safe-url";
 
 export interface ProfileViewerProps {
   pubkey: string;
@@ -495,7 +496,7 @@ export function ProfileViewer({ pubkey }: ProfileViewerProps) {
                   Website
                 </div>
                 <a
-                  href={profile.website}
+                  href={safeHref(profile.website)}
                   target="_blank"
                   rel="noopener noreferrer"
                   // A profile URL can be a single unbreakable token — an nsite

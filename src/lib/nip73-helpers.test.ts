@@ -141,3 +141,30 @@ describe("bitcoin transaction identifiers", () => {
     expect(getExternalTypeLabel("bitcoin:tx")).toBe("Transaction");
   });
 });
+
+describe("getExternalIdentifierHref hint scheme", () => {
+  it.each([
+    "data:text/html,<script>alert(1)</script>",
+    "vbscript:msgbox(1)",
+    "JaVaScRiPt:alert(1)",
+    "java\tscript:alert(1)",
+    "file:///etc/passwd",
+  ])("never returns the hint %s", (hint) => {
+    expect(
+      getExternalIdentifierHref("isbn:9780000000000", hint),
+    ).toBeUndefined();
+    // Falls back to what the identifier itself can link to.
+    expect(getExternalIdentifierHref("https://a.example/x", hint)).toBe(
+      "https://a.example/x",
+    );
+  });
+
+  it("keeps an http(s) hint", () => {
+    expect(
+      getExternalIdentifierHref(
+        "isbn:9780000000000",
+        "https://books.example/1",
+      ),
+    ).toBe("https://books.example/1");
+  });
+});

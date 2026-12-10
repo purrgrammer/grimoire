@@ -12,7 +12,7 @@ describe("NoCommunitiesEmpty", () => {
   it("sends the reader to Armada in a new tab, safely", () => {
     render(<NoCommunitiesEmpty />);
     const link = screen.getByText("Open Armada").closest("a");
-    expect(link?.getAttribute("href")).toBe(ARMADA_URL);
+    expect(link?.getAttribute("href")).toBe(new URL(ARMADA_URL).href);
     expect(link?.getAttribute("rel")).toContain("noopener");
   });
 
@@ -51,6 +51,6 @@ describe("StrandedBanner", () => {
     render(<StrandedBanner />);
     expect(
       screen.getByText("Open Armada").closest("a")?.getAttribute("href"),
-    ).toBe(ARMADA_URL);
+    ).toBe(new URL(ARMADA_URL).href);
   });
 });

@@ -21,6 +21,7 @@ import {
   getRepositoryIdentifier,
 } from "@/lib/nip34-helpers";
 import { Label } from "@/components/ui/label";
+import { safeHref } from "@/lib/safe-url";
 
 interface Kind1337DetailRendererProps {
   event: NostrEvent;
@@ -138,7 +139,7 @@ export function Kind1337DetailRenderer({ event }: Kind1337DetailRendererProps) {
             <h3 className="text-muted-foreground">Repository</h3>
             {repo.type === "url" ? (
               <a
-                href={repo.value}
+                href={safeHref(repo.value)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-primary hover:underline"

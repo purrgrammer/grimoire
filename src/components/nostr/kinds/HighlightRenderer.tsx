@@ -16,6 +16,7 @@ import { useAddWindow } from "@/core/state";
 import { RichText } from "../RichText";
 import { getArticleTitle } from "applesauce-common/helpers/article";
 import { KindBadge } from "@/components/KindBadge";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Renderer for Kind 9802 - Highlight
@@ -121,7 +122,7 @@ export function Kind9802Renderer({ event }: BaseEventProps) {
         {/* Source URL - Show for external websites (non-Nostr sources) */}
         {sourceUrl && !eventPointer && !addressPointer && (
           <a
-            href={sourceUrl}
+            href={safeHref(sourceUrl)}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-1 text-xs text-muted-foreground underline decoration-dotted"

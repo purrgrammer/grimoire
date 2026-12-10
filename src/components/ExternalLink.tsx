@@ -1,5 +1,6 @@
 import { ExternalLink as ExternalLinkIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { safeHref } from "@/lib/safe-url";
 
 interface ExternalLinkProps {
   href: string;
@@ -43,7 +44,7 @@ export function ExternalLink({
 
   return (
     <a
-      href={href}
+      href={safeHref(href)}
       target="_blank"
       rel="noopener noreferrer"
       className={cn(
