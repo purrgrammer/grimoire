@@ -276,6 +276,8 @@ export interface RelayLoadState {
  * Pool subscriptions do not emit `"EOSE"` (gone since v6), so this opens one
  * `relay.subscription()` per relay, which does. A relay counts as settled on
  * EOSE, CLOSED, an error or an auth wait — a refused REQ must not stall the batch.
+ * An empty EOSE from a relay holding an unanswered NIP-42 challenge counts as
+ * an auth wait, not an EOSE, and its REQ is re-issued once it authenticates.
  * A timeout backstop bounds relays that go silent. onStatus distinguishes a
  * real EOSE from these incomplete outcomes; onEose remains a loading gate.
  *
@@ -349,6 +351,14 @@ export function streamWithEose(
       targets.map((url) => [url, createResumeCursor(filters)]),
     );
 
+    // Events each relay has delivered on its current REQ.
+    const delivered = new Map<string, number>();
+    // Relays whose REQ was answered by a bare EOSE while a NIP-42 challenge
+    // stood unanswered. NIP-42 lets a relay withhold events from an
+    // unauthenticated client without saying so (no CLOSED), so "empty" is not
+    // established until it is asked again after AUTH.
+    const gatedEmpty = new Set<string>();
+
     let eoseTimer: ReturnType<typeof setTimeout> | undefined;
     let lastStatus = "";
 
@@ -404,6 +414,10 @@ export function streamWithEose(
     // authenticated relay is not blocking reads, so a later REQ on the same
     // connection must wait for its real EOSE instead of releasing the chat
     // gate at once as "auth-required".
+    //
+    // A relay that challenged and answered with a bare EOSE (see `gatedEmpty`)
+    // never set that flag, so authenticating it is the only way to learn what
+    // it holds: its REQ is re-issued then.
     const authSub = new Subscription();
     for (const relay of relays) {
       authSub.add(
@@ -420,6 +434,9 @@ export function streamWithEose(
           } else if (!blocked && result === "auth-required") {
             results.set(relay.url, "pending");
             report();
+            if (authenticated && gatedEmpty.delete(relay.url)) {
+              start(relay);
+            }
           }
         }),
       );
@@ -451,7 +468,6 @@ export function streamWithEose(
     };
 
     const handleEvent = (url: string, incoming: NostrEvent) => {
-      cursors.get(url)?.seen(incoming);
       // Mirrors what pool.subscription({ eventStore }) did via
       // mapEventsToStore: add every copy, emit the instance the store
       // retained, and drop what the store rejects.
@@ -463,6 +479,11 @@ export function streamWithEose(
       // for an unsigned event to reach a subscriber. The store's own check
       // reuses this verdict, so nothing is verified twice.
       if (!isEventValid(event)) return;
+
+      // Only after the check: a forged event stamped in the future must not
+      // move this relay's resume point past events it has yet to deliver.
+      cursors.get(url)?.seen(incoming);
+      delivered.set(url, (delivered.get(url) ?? 0) + 1);
 
       if (store) {
         let retained: NostrEvent | null;
@@ -516,17 +537,25 @@ export function streamWithEose(
       finished();
     }
 
-    for (const relay of relays) {
+    const streams = new Map<string, Subscription>();
+    const start = (relay: (typeof relays)[number]) => {
       const url = relay.url;
-      const stream = defer(() =>
-        relay.subscription(() => cursors.get(url)?.filters ?? filters, {
+      const previous = streams.get(url);
+      if (previous) {
+        sub.remove(previous);
+        previous.unsubscribe();
+      }
+      const stream = defer(() => {
+        // Counted per REQ: whether THIS answer was empty is what matters.
+        delivered.set(url, 0);
+        return relay.subscription(() => cursors.get(url)?.filters ?? filters, {
           reconnect,
           resubscribe: false,
           // v6 waited for authentication indefinitely; v7 gives up after
           // 30s. Late authentication must still be able to repair a read.
           authTimeout: false,
-        }),
-      ).pipe(
+        });
+      }).pipe(
         repeat({
           delay: () => {
             settle(url, "closed");
@@ -535,34 +564,49 @@ export function streamWithEose(
         }),
       );
 
-      sub.add(
-        stream.subscribe({
-          next: (response) => {
-            if (response === "EOSE") {
-              cursors.get(url)?.eose();
-              settle(url, "eose");
-            } else {
-              handleEvent(url, response);
+      const subscription = stream.subscribe({
+        next: (response) => {
+          if (response === "EOSE") {
+            if (
+              delivered.get(url) === 0 &&
+              relay.challenge !== null &&
+              !relay.authenticated
+            ) {
+              // Challenged, unauthenticated and empty: the relay may be
+              // withholding everything until we AUTH, and nothing in a bare
+              // EOSE says otherwise. Reported as the refusal it may be, and
+              // not recorded as delivery, so the retry after AUTH asks for
+              // the full window.
+              gatedEmpty.add(url);
+              settle(url, "auth-required");
+              return;
             }
-          },
-          error: (error: unknown) => {
-            // A prefixed CLOSED (`error:`, `blocked:`, …) or a connection that
-            // ran out of retries. An auth phase that ended without access is
-            // reported as what it is.
-            settle(
-              url,
-              error instanceof AuthRequiredError ||
-                error instanceof AuthTimeoutError ||
-                error instanceof AuthHandlerError
-                ? "auth-required"
-                : "error",
-            );
-            finished();
-          },
-          complete: finished,
-        }),
-      );
-    }
+            cursors.get(url)?.eose();
+            settle(url, "eose");
+          } else {
+            handleEvent(url, response);
+          }
+        },
+        error: (error: unknown) => {
+          // A prefixed CLOSED (`error:`, `blocked:`, …) or a connection that
+          // ran out of retries. An auth phase that ended without access is
+          // reported as what it is.
+          settle(
+            url,
+            error instanceof AuthRequiredError ||
+              error instanceof AuthTimeoutError ||
+              error instanceof AuthHandlerError
+              ? "auth-required"
+              : "error",
+          );
+          finished();
+        },
+        complete: finished,
+      });
+      streams.set(url, subscription);
+      sub.add(subscription);
+    };
+    for (const relay of relays) start(relay);
 
     return () => {
       clearTimeout(eoseTimer);
