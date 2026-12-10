@@ -118,8 +118,12 @@ navigation (including self-initiated ones) while an unfetched `srcdoc` still
 loads. That policy cannot go on grimoire's page: `NsiteViewer` embeds real
 cross-origin frames on purpose, and an allowlist for the nsite origin would let
 a napplet navigate to a confederate nsite instead. So the napplet frame is
-created *inside* a same-origin, script-free `srcdoc` shield whose `<meta>` CSP
-is exactly `frame-src 'none'` (`napplet-frame-shield.ts`). The hello lands on
+created *inside* a same-origin, script-free shield whose `<meta>` CSP is
+exactly `frame-src 'none'` (`napplet-frame-shield.ts`). The shield is the
+fetched file `public/napplet-shield.html` (`buildShieldDocument()` written out,
+held to it by a test), never a `srcdoc`: a `srcdoc` inherits its parent's CSP,
+and grimoire's own policy (`src/lib/app-csp.ts`) refuses the inline script a
+napplet is made of. The hello lands on
 the shield window, which is where the host listens. The viewer asserts the
 loaded shield carries the policy and refuses to create the napplet frame
 otherwise; `hasNappletFramePolicy` is Kehto's own check, so its once-per-page

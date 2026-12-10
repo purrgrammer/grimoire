@@ -37,7 +37,7 @@ import {
 } from "@/services/napplet-acl";
 import { getGrantedOrigins } from "@/services/napplet-origins";
 import {
-  buildShieldDocument,
+  loadShield,
   assertFramePolicy,
   FramePolicyError,
 } from "@/lib/napplet-frame-shield";
@@ -462,7 +462,7 @@ function NappletFrame({
       // web page carries.
       shield.setAttribute("allow", "clipboard-write");
       shield.title = title;
-      shield.srcdoc = buildShieldDocument();
+      loadShield(shield);
 
       shield.addEventListener(
         "load",

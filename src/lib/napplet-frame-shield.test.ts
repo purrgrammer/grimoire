@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   buildShieldDocument,
+  loadShield,
+  NAPPLET_SHIELD_URL,
   assertFramePolicy,
   FramePolicyError,
   NAPPLET_FRAME_POLICY,
@@ -83,5 +87,28 @@ describe("assertFramePolicy", () => {
     // shield, whose markup we author, and the shield test above pins the meta
     // to head. If Kehto's check tightens this expectation flips to toThrow.
     expect(hasNappletFramePolicy(doc)).toBe(true);
+  });
+});
+
+/**
+ * The shield is served as a file, not built into a `srcdoc`: a `srcdoc` would
+ * inherit grimoire's CSP, which refuses inline script, and pass that refusal
+ * on to the napplet inside it. The file is `buildShieldDocument()` written out;
+ * if this fails, regenerate it from that function rather than editing either.
+ */
+describe("the served napplet shield", () => {
+  it("is buildShieldDocument(), byte for byte", () => {
+    const served = readFileSync(
+      resolve(process.cwd(), "public", NAPPLET_SHIELD_URL.slice(1)),
+      "utf8",
+    );
+    expect(served).toBe(buildShieldDocument());
+  });
+
+  it("is loaded by URL, never as srcdoc", () => {
+    const frame = document.createElement("iframe");
+    loadShield(frame);
+    expect(frame.getAttribute("src")).toBe(NAPPLET_SHIELD_URL);
+    expect(frame.hasAttribute("srcdoc")).toBe(false);
   });
 });
