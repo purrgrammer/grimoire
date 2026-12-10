@@ -476,6 +476,13 @@ merge blockers.
   `publicUrl()` for links people share (never `location.origin`),
   `openExternal()` for links that leave the app, `saveBlob()` for downloads.
   Build, release contract and owner gates: `docs/android-zapstore.md`.
+- **Production builds carry a Content-Security-Policy** (`src/lib/app-csp.ts`,
+  injected as a `<meta>` by `vite.config.ts`; dev has none). Script runs from
+  grimoire's origin only — no inline handlers, `javascript:` URLs, `eval` or
+  CDN scripts; inline `<script>`s in `index.html` are hashed automatically. A
+  `srcdoc`/`blob:`/`about:blank` frame inherits the policy, which is why the
+  napplet shield is a fetched file. Check a production build's console for
+  violations after touching scripts, workers, frames or external hosts.
 - **The service worker registers in production only** (`src/main.tsx`). In dev it
   caches Vite's hashed module URLs, which die on the next dependency change and
   break dynamic imports. Don't make registration unconditional.

@@ -1,8 +1,9 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { withAppCsp } from "./src/lib/app-csp.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -31,9 +32,35 @@ const ORIGIN_KEYED = { "Origin-Agent-Cluster": "?1" };
  */
 const VERCEL_BUILD = process.env.VERCEL === "1";
 
+/*
+ * The Content-Security-Policy, as a <meta> in the built index.html — the one
+ * form Vercel, the nsite and the Android app all honour. Build only: Vite's
+ * dev server injects an inline HMR client that a policy would refuse. The
+ * policy and why it says what it says live in src/lib/app-csp.ts.
+ */
+function appCsp(): Plugin {
+  let nsiteOrigin: string | undefined;
+  return {
+    name: "grimoire-app-csp",
+    apply: "build",
+    configResolved(config) {
+      nsiteOrigin = config.env.VITE_NSITE_ORIGIN as string | undefined;
+    },
+    transformIndexHtml: {
+      // After every other transform, so the hashes cover the final scripts.
+      order: "post",
+      handler: (html) =>
+        withAppCsp(html, {
+          nsiteOrigin,
+          vercelPreview: process.env.VERCEL_ENV === "preview",
+        }),
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), appCsp()],
   define: {
     __VERCEL_BUILD__: JSON.stringify(VERCEL_BUILD),
   },

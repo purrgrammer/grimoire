@@ -10,6 +10,8 @@ const PRECACHE_URLS = [
   "/favicon.ico",
   "/favicon-192x192.png",
   "/favicon-512x512.png",
+  // The napplet shield, so a napplet launched offline still gets it.
+  "/napplet-shield.html",
 ];
 
 // Install event - precache core assets
@@ -82,8 +84,13 @@ self.addEventListener("fetch", (event) => {
             return cachedResponse;
           }
 
-          // If no cache, return offline page for navigation requests
-          if (event.request.mode === "navigate") {
+          // If no cache, return offline page for navigation requests — but
+          // never in place of the napplet shield: index.html there would boot
+          // a second grimoire inside the napplet's parent frame.
+          if (
+            event.request.mode === "navigate" &&
+            pathname !== "/napplet-shield.html"
+          ) {
             return caches.match("/index.html");
           }
 

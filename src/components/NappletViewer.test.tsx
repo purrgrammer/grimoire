@@ -55,8 +55,12 @@ vi.mock("@/lib/napplet-frame-shield", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/napplet-frame-shield")>();
   return {
     ...actual,
-    buildShieldDocument: () =>
-      fixture.shieldDocument ?? actual.buildShieldDocument(),
+    // In the app the shield is a fetched file (public/napplet-shield.html,
+    // held to buildShieldDocument() by napplet-frame-shield.test.ts); happy-dom
+    // has no server to fetch it from, so the same document goes in as srcdoc.
+    loadShield: (frame: HTMLIFrameElement) => {
+      frame.srcdoc = fixture.shieldDocument ?? actual.buildShieldDocument();
+    },
   };
 });
 vi.mock("@/components/NappletMessageDrawer", () => ({

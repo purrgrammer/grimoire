@@ -21,14 +21,24 @@
  * an allowlist for the nsite origin would let a napplet navigate to a
  * confederate nsite instead, which is the same exfiltration with one more step.
  *
- * So the policy goes on an intermediate document. The shield is a `srcdoc`
- * frame with no `sandbox`, so it is same-origin with grimoire and the host can
- * reach inside it; it has no script and nothing but a `<meta>` CSP, a referrer
- * policy and a stylesheet. The napplet frame is created *inside* the shield,
+ * So the policy goes on an intermediate document. The shield is a frame with
+ * no `sandbox` loading `/napplet-shield.html`, so it is same-origin with
+ * grimoire and the host can reach inside it; it has no script of its own and
+ * nothing but a `<meta>` CSP, a referrer policy and a stylesheet. (On Android,
+ * Capacitor's server injects its bridge script into every `.html` it serves,
+ * this one included; the bridge registers no message listener, and the
+ * WebView exposes its JS interfaces to every frame regardless.) The napplet frame is created *inside* the shield,
  * registered against its `contentWindow`, and its `napplet.hello` arrives at
  * the shield window (`window.parent` from the napplet's point of view), where
- * the host listens. A `srcdoc` document inherits its parent's policies, so the
- * shield also inherits anything grimoire's page says — it can only add.
+ * the host listens.
+ *
+ * Why a fetched file and not a `srcdoc`. A `srcdoc` (or `blob:`, or
+ * `about:blank`) document inherits its parent's policy container, and the
+ * napplet's `srcdoc` inherits the shield's. Grimoire's own CSP refuses inline
+ * script (src/lib/app-csp.ts) and a napplet is inline script — its prelude and,
+ * usually, its code — so a `srcdoc` shield would hand that refusal down to
+ * every napplet. A fetched document gets only the policy it carries itself,
+ * which is exactly the frame policy below.
  */
 
 import {
@@ -47,6 +57,18 @@ export class FramePolicyError extends Error {
 }
 
 export { NAPPLET_FRAME_POLICY };
+
+/**
+ * Where the shield is served: `public/napplet-shield.html`, which is
+ * `buildShieldDocument()` written out and held byte-for-byte to it by
+ * napplet-frame-shield.test.ts.
+ */
+export const NAPPLET_SHIELD_URL = "/napplet-shield.html";
+
+/** Point a (not yet attached) shield frame at the shield document. */
+export function loadShield(frame: HTMLIFrameElement): void {
+  frame.src = NAPPLET_SHIELD_URL;
+}
 
 /**
  * The shield's HTML. Static and script-free; the napplet frame is appended by
