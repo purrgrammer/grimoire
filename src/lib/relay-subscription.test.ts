@@ -17,7 +17,11 @@ import {
   type MockRelay,
 } from "@/test/mock-relay";
 import { setBlockedRelays } from "@/services/blocked-relays";
-import { authRequiredForRead$ } from "@/services/relay-auth-required";
+import {
+  authRequiredForRead$,
+  setAuthPossible,
+} from "@/services/relay-auth-required";
+import { RESUME_OVERLAP_SECONDS } from "./resume-cursor";
 
 const OWNER = "a".repeat(64);
 
@@ -620,5 +624,183 @@ describe("read paths verify events without a store", () => {
     expect(assertReadComplete(outcome).map((e) => e.content)).toEqual([
       "genuine",
     ]);
+  });
+});
+
+describe("a challenge followed by an empty EOSE is not an empty read", () => {
+  // A relay that challenges and then answers an unauthenticated REQ with a
+  // bare EOSE — no CLOSED, no `auth-required:` — has said nothing about
+  // whether the data exists. Inbox relays serving kind 1059 only to its
+  // recipient commonly gate this way.
+  const sign = (key: Uint8Array) => ({
+    signEvent: async (template: Parameters<typeof finalizeEvent>[0]) =>
+      finalizeEvent(template, key),
+  });
+
+  it("settles the relay as auth-required, not eose", async () => {
+    const r = await relay({
+      kind: "challenge-then-empty",
+      events: [signedEvent()],
+    });
+    const states: RelayLoadState[] = [];
+    const onEose = vi.fn();
+    const sub = streamWithEose([r.url], [{ kinds: [1] }], {
+      pool: pool(),
+      store: null,
+      eoseTimeout: 10_000,
+      onEose,
+      onStatus: (state) => states.push(state),
+    }).subscribe();
+    try {
+      await vi.waitFor(() => expect(states.at(-1)?.status).not.toBe("loading"));
+      expect(states.at(-1)).toEqual({
+        status: "partial",
+        relays: { [`${r.url}/`]: "auth-required" },
+      });
+      // The loading gate still opens: a refused read must not stall the batch.
+      expect(onEose).toHaveBeenCalledTimes(1);
+    } finally {
+      sub.unsubscribe();
+    }
+  });
+
+  it("re-issues the REQ once the relay is authenticated, and then it is eose", async () => {
+    const event = signedEvent();
+    const r = await relay({ kind: "challenge-then-empty", events: [event] });
+    const p = pool();
+    const states: RelayLoadState[] = [];
+    const events: string[] = [];
+    const sub = streamWithEose([r.url], [{ kinds: [1] }], {
+      pool: p,
+      store: null,
+      eoseTimeout: 10_000,
+      onStatus: (state) => states.push(state),
+    }).subscribe((e) => events.push(e.id));
+    try {
+      await vi.waitFor(() =>
+        expect(states.at(-1)?.relays[`${r.url}/`]).toBe("auth-required"),
+      );
+      expect(events).toEqual([]);
+      await p.relays.get(`${r.url}/`)!.authenticate(sign(generateSecretKey()));
+      await vi.waitFor(() =>
+        expect(states.at(-1)).toEqual({
+          status: "complete",
+          relays: { [`${r.url}/`]: "eose" },
+        }),
+      );
+      expect(events).toEqual([event.id]);
+      expect(r.reqCount()).toBe(2);
+      // The empty answer did not count as delivery: the retry is not resumed.
+      expect(r.reqFilters()[1]).toEqual({ kinds: [1] });
+    } finally {
+      sub.unsubscribe();
+    }
+  });
+
+  it("is an incomplete read for requestEventsWithOutcome", async () => {
+    const r = await relay({ kind: "challenge-then-empty" });
+    const outcome = await requestEventsWithOutcome([r.url], [{ kinds: [1] }], {
+      pool: pool(),
+      store: null,
+      authGraceMs: 50,
+    });
+    expect(outcome.relays).toEqual({ [`${r.url}/`]: "auth-required" });
+    expect(() => assertReadComplete(outcome)).toThrow(IncompleteRelayReadError);
+  });
+
+  it("does not flag an empty EOSE on an already-authenticated socket", async () => {
+    const r = await relay({ kind: "challenge-then-empty" });
+    const p = pool();
+    // Connect and authenticate first, as the auth manager would.
+    const first = await requestEventsWithOutcome([r.url], [{ kinds: [1] }], {
+      pool: p,
+      store: null,
+      authGraceMs: 0,
+    });
+    expect(first.relays[`${r.url}/`]).toBe("auth-required");
+    await p.relays.get(`${r.url}/`)!.authenticate(sign(generateSecretKey()));
+
+    const outcome = await requestEventsWithOutcome([r.url], [{ kinds: [1] }], {
+      pool: p,
+      store: null,
+    });
+    expect(outcome.relays).toEqual({ [`${r.url}/`]: "eose" });
+    expect(assertReadComplete(outcome)).toEqual([]);
+  });
+
+  it("lets a one-shot wait for an authentication already under way", async () => {
+    // The challenge arrives with the socket and the empty EOSE milliseconds
+    // later; signing takes longer. Settling at once would report a refusal
+    // that the auth manager is about to repair.
+    const event = signedEvent();
+    const r = await relay({ kind: "challenge-then-empty", events: [event] });
+    const p = pool();
+    const key = generateSecretKey();
+    const pending = requestEventsWithOutcome([r.url], [{ kinds: [1] }], {
+      pool: p,
+      store: null,
+      authGraceMs: 5_000,
+    });
+    const target = await vi.waitFor(() => {
+      const found = p.relays.get(`${r.url}/`);
+      if (!found?.challenge) throw new Error("no challenge yet");
+      return found;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await target.authenticate(sign(key));
+    const outcome = await pending;
+    expect(outcome.relays).toEqual({ [`${r.url}/`]: "eose" });
+    expect(outcome.events.map((e) => e.id)).toEqual([event.id]);
+  });
+
+  it("reads it as empty when this client could not authenticate anyway", async () => {
+    // No signer, or the relay set to "never": nothing can repair the read,
+    // and a standing "authentication required" would be worse than "empty".
+    setAuthPossible(() => false);
+    try {
+      const r = await relay({ kind: "challenge-then-empty" });
+      const outcome = await requestEventsWithOutcome(
+        [r.url],
+        [{ kinds: [1] }],
+        { pool: pool(), store: null },
+      );
+      expect(outcome.relays).toEqual({ [`${r.url}/`]: "eose" });
+    } finally {
+      setAuthPossible(() => true);
+    }
+  });
+
+  it("still reads an empty EOSE without a challenge as a real empty", async () => {
+    const r = await relay({ kind: "normal" });
+    const outcome = await requestEventsWithOutcome([r.url], [{ kinds: [1] }], {
+      pool: pool(),
+      store: null,
+    });
+    expect(outcome.relays).toEqual({ [`${r.url}/`]: "eose" });
+  });
+});
+
+describe("the resume cursor only moves for events that verify", () => {
+  it("does not let a forged event push the resume point forward", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const genuine = signedEvent({ created_at: now - 100_000 });
+    // Signed, then altered: the id and signature no longer match.
+    const forged = { ...signedEvent({ created_at: now }), content: "forged" };
+    const r = await relay({
+      kind: "close-after-eose",
+      events: [genuine, forged],
+    });
+    const sub = streamWithEose([r.url], [{ kinds: [1] }], {
+      pool: pool(),
+      store: null,
+      resubscribe: { delay: 20 },
+    }).subscribe();
+    try {
+      await vi.waitFor(() => expect(r.reqCount()).toBeGreaterThanOrEqual(2));
+      const resumed = r.reqFilters()[1];
+      expect(resumed.since).toBe(genuine.created_at - RESUME_OVERLAP_SECONDS);
+    } finally {
+      sub.unsubscribe();
+    }
   });
 });

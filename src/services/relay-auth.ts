@@ -6,6 +6,7 @@ import { normalizeRelayURL } from "@/lib/relay-url";
 import pool from "./relay-pool";
 import accountManager from "./accounts";
 import db from "./db";
+import { setAuthPossible } from "./relay-auth-required";
 
 const STORAGE_KEY = "relay-auth-preferences";
 
@@ -74,6 +75,14 @@ const relayAuthManager = new RelayAuthManager({
   // to ensure preference keys match relay URLs consistently.
   normalizeUrl: normalizeRelayURL,
 });
+
+// What the read path asks before reading an empty answer from a challenging
+// relay as a refusal (relay-subscription.ts): only if we could authenticate.
+setAuthPossible(
+  (url) =>
+    relayAuthManager.hasSignerAvailable() &&
+    relayAuthManager.getPreference(url) !== "never",
+);
 
 // Run one-time migration from Dexie → localStorage
 migrateFromDexie();

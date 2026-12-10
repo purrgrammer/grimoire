@@ -41,6 +41,17 @@ export type MockRelayBehaviour =
    */
   | { kind: "nip42-gated"; events?: NostrEvent[] }
   /**
+   * NIP-42 gating that never says so: challenges on connect and answers a REQ
+   * from an unauthenticated socket with a bare EOSE — no events, no CLOSED,
+   * no `auth-required:` anywhere. After any pubkey authenticates on the
+   * socket, a REQ is served `events` and EOSE.
+   *
+   * This is how inbox-style relays commonly gate (kind 1059 served only to
+   * its recipient): to a client that ignores the challenge, the read looks
+   * exactly like an empty one.
+   */
+  | { kind: "challenge-then-empty"; events?: NostrEvent[] }
+  /**
    * Serves `events` through REAL filter semantics — `ids`, `authors`, `kinds`,
    * `since`, `until` (inclusive), newest-first, capped at `limit` and at the
    * relay's own `pageLimit`.
@@ -138,7 +149,7 @@ export interface MockRelay {
   reqFilters: () => Array<Record<string, unknown>>;
   /**
    * Pubkeys that have authenticated, unioned across connections
-   * (`nip42-gated` only). Gating itself is per-connection; this is a union
+   * (`nip42-gated` and `challenge-then-empty`). Gating itself is per-connection; this is a union
    * because tests use one socket and asserting on it is simpler.
    */
   authedPubkeys: () => string[];
@@ -209,7 +220,10 @@ export async function startMockRelay(
     // still authenticate without a reconnect.
     const challenge = `challenge-${Math.random().toString(36).slice(2)}`;
     const authed = new Set<string>();
-    if (behaviour.kind === "nip42-gated") {
+    if (
+      behaviour.kind === "nip42-gated" ||
+      behaviour.kind === "challenge-then-empty"
+    ) {
       socket.send(JSON.stringify(["AUTH", challenge]));
     }
 
@@ -227,7 +241,11 @@ export async function startMockRelay(
       }
       if (!Array.isArray(message)) return;
 
-      if (message[0] === "AUTH" && behaviour.kind === "nip42-gated") {
+      if (
+        message[0] === "AUTH" &&
+        (behaviour.kind === "nip42-gated" ||
+          behaviour.kind === "challenge-then-empty")
+      ) {
         const event = message[1] as NostrEvent | undefined;
         const ok =
           !!event &&
@@ -379,6 +397,14 @@ export async function startMockRelay(
           return;
         }
         for (const event of behaviour.events ?? []) {
+          socket.send(JSON.stringify(["EVENT", subId, event]));
+        }
+        socket.send(JSON.stringify(["EOSE", subId]));
+        return;
+      }
+
+      if (behaviour.kind === "challenge-then-empty") {
+        for (const event of authed.size > 0 ? (behaviour.events ?? []) : []) {
           socket.send(JSON.stringify(["EVENT", subId, event]));
         }
         socket.send(JSON.stringify(["EOSE", subId]));

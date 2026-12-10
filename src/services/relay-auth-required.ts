@@ -112,3 +112,22 @@ export function authRequiredForRead$(relay: Relay): Observable<boolean> {
 export function authRequiredForPublish$(relay: Relay): Observable<boolean> {
   return stateFor(relay).publish$;
 }
+
+/**
+ * Whether this client could answer a relay's NIP-42 challenge right now — a
+ * signer is available and the relay is not set to "never".
+ *
+ * Installed by `relay-auth.ts`, which owns the signer and the preferences;
+ * kept here, behind a setter, so the read path does not import the auth
+ * manager's localStorage and Dexie wiring. Until it is installed (tests, or
+ * code that never loads the manager) every relay counts as authenticable.
+ */
+let authPossible: (url: string) => boolean = () => true;
+
+export function setAuthPossible(predicate: (url: string) => boolean): void {
+  authPossible = predicate;
+}
+
+export function canAuthenticate(url: string): boolean {
+  return authPossible(url);
+}
