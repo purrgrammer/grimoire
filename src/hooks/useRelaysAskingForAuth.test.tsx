@@ -28,12 +28,17 @@ async function relay(...args: Parameters<typeof startMockRelay>) {
   return r;
 }
 
-/** Open a REQ on the relay, as the event loader would. */
+/**
+ * Open a REQ on the relay, as the event loader would. The loader reports
+ * errors rather than throwing them, and so does this: a REQ refused again
+ * after authenticating ends in AuthRequiredError, which an error-less
+ * subscribe() would turn into an unhandled exception that fails the run.
+ */
 function ask(url: string, filter: Filter = { kinds: [1] }) {
   return pool
     .relay(url)
     .subscription(filter, { authTimeout: false })
-    .subscribe();
+    .subscribe({ error: () => {} });
 }
 
 describe("useRelaysAskingForAuth", () => {
