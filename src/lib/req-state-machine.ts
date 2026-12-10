@@ -5,6 +5,20 @@ import type {
 } from "@/types/req-state";
 
 /**
+ * Whether a relay has answered this REQ, one way or another, and the window
+ * should stop waiting on it: EOSE, a refusal that needs authentication, or a
+ * connection that is gone.
+ */
+export function isRelaySettled(s: ReqRelayState): boolean {
+  return (
+    s.subscriptionState === "eose" ||
+    s.errorType === "auth" ||
+    s.connectionState === "error" ||
+    s.connectionState === "disconnected"
+  );
+}
+
+/**
  * Derive overall query status from individual relay states
  *
  * This function implements the core state machine logic that determines
@@ -43,6 +57,9 @@ export function deriveOverallState(
   // deadline. They stay connectionState "connected", so without counting them
   // a relay that returned nothing would be reported as a healthy completion.
   const eoseTimedOutCount = states.filter((s) => s.eoseTimedOut).length;
+  // Relays that refused the REQ until the reader authenticates. Connected and
+  // settled, but what they hold is not in the results.
+  const authRequiredCount = states.filter((s) => s.errorType === "auth").length;
 
   // Calculate flags
   const hasReceivedEvents = states.some((s) => s.eventCount > 0);
@@ -60,12 +77,7 @@ export function deriveOverallState(
   const allEoseAt = overallEoseReceived ? Date.now() : undefined;
 
   // Check if all relays are in terminal states (won't make further progress)
-  const allRelaysTerminal = states.every(
-    (s) =>
-      s.subscriptionState === "eose" ||
-      s.connectionState === "error" ||
-      s.connectionState === "disconnected",
-  );
+  const allRelaysTerminal = states.every(isRelaySettled);
 
   // Derive status based on relay states and flags
   const status: ReqOverallStatus = (() => {
@@ -121,7 +133,10 @@ export function deriveOverallState(
     // EOSE received, but some relays have issues (check this before "live")
     if (
       overallEoseReceived &&
-      (errorCount > 0 || disconnectedCount > 0 || eoseTimedOutCount > 0)
+      (errorCount > 0 ||
+        disconnectedCount > 0 ||
+        eoseTimedOutCount > 0 ||
+        authRequiredCount > 0)
     ) {
       if (hasActiveRelays) {
         return "partial"; // Some working, some not

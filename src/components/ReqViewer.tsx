@@ -68,6 +68,7 @@ import {
   AccordionTrigger,
 } from "./ui/accordion";
 import { RelayLink } from "./nostr/RelayLink";
+import { RelayAuthRequired } from "./chat/RelayLoadNotice";
 import { Label } from "./ui/label";
 import { isRelayBlocked } from "@/services/blocked-relays";
 import type { BlockedRelayExclusion } from "@/types/relay-selection";
@@ -174,6 +175,44 @@ interface QueryDropdownProps {
   domainPTags?: string[];
   relayFilterMap?: Record<string, Filter[]>;
   relayReasoning?: RelaySelectionReasoning[];
+}
+
+/**
+ * Relays that answered this REQ with `auth-required`, and what the reader can
+ * do about each. The REQ is still open on them: authenticating replays it.
+ */
+function ReqAuthNotice({
+  relays,
+  allRefused,
+  empty,
+}: {
+  relays: string[];
+  allRefused: boolean;
+  empty: boolean;
+}) {
+  const plural = relays.length !== 1;
+  return (
+    <div
+      role="status"
+      className="border-b px-3 py-2 text-xs text-muted-foreground"
+    >
+      <p className="font-mono">
+        {empty && allRefused
+          ? "No events: authentication required."
+          : `${empty ? "No events from the relays that answered." : "Results may be incomplete."} ${relays.length} relay${plural ? "s" : ""} require${plural ? "" : "s"} authentication:`}
+      </p>
+      <ul>
+        {relays.map((url) => (
+          <li key={url} className="flex flex-wrap items-center gap-1">
+            <RelayLink url={url} showInboxOutbox={false} />
+            <span>
+              <RelayAuthRequired url={url} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function QueryDropdown({
@@ -1060,6 +1099,14 @@ export default function ReqViewer({
     },
   );
 
+  const authRefusedRelays = useMemo(
+    () =>
+      Array.from(reqRelayStates.values())
+        .filter((s) => s.errorType === "auth")
+        .map((s) => s.url),
+    [reqRelayStates],
+  );
+
   const [validateEvents, setValidateEvents] = useState(validate);
   const invalidCount = useMemo(
     () => events.reduce((n, e) => (isEventValid(e) ? n : n + 1), 0),
@@ -1799,6 +1846,17 @@ export default function ReqViewer({
         </div>
       )}
 
+      {/* Relays that refused the REQ until the reader authenticates: their
+          events are missing, whatever the others returned. Outside the
+          scroller, so it stays put while the results scroll. */}
+      {(!needsAccount || accountPubkey) && authRefusedRelays.length > 0 && (
+        <ReqAuthNotice
+          relays={authRefusedRelays}
+          allRefused={authRefusedRelays.length === reqRelayStates.size}
+          empty={eoseReceived && events.length === 0}
+        />
+      )}
+
       {/* Results */}
       {(!needsAccount || accountPubkey) && (
         <div
@@ -1837,12 +1895,17 @@ export default function ReqViewer({
               </div>
             )}
 
-          {/* EOSE received, no events, not streaming */}
-          {eoseReceived && events.length === 0 && !stream && !error && (
-            <div className="text-center text-muted-foreground font-mono text-sm p-4">
-              No events found matching filter
-            </div>
-          )}
+          {/* EOSE received, no events, not streaming. Not when a relay
+              refused: "nothing matched" is not what it said. */}
+          {eoseReceived &&
+            events.length === 0 &&
+            !stream &&
+            !error &&
+            authRefusedRelays.length === 0 && (
+              <div className="text-center text-muted-foreground font-mono text-sm p-4">
+                No events found matching filter
+              </div>
+            )}
 
           {/* EOSE received, no events, streaming (live mode) */}
           {eoseReceived && events.length === 0 && stream && (

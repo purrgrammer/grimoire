@@ -15,7 +15,7 @@ import {
 import { useRelayState } from "./useRelayState";
 import type { ReqRelayState, ReqOverallState } from "@/types/req-state";
 import type { RelayState } from "@/types/relay-state";
-import { deriveOverallState } from "@/lib/req-state-machine";
+import { deriveOverallState, isRelaySettled } from "@/lib/req-state-machine";
 import { LIVE_RECONNECT } from "@/lib/relay-reconnect";
 import { createResumeCursor } from "@/lib/resume-cursor";
 
@@ -269,7 +269,18 @@ export function useReqTimelineEnhanced(
     setRequestedFor({ queryKey, relays: stableActiveRelays });
     // A different query is a different question: the events already collected
     // answer something else.
-    if (queryChanged) setEventsMap(new Map());
+    if (queryChanged) {
+      setEventsMap(new Map());
+      // An auth refusal answered the previous query; the new REQ has to be
+      // refused on its own before the row says so again.
+      setRelayStates((prev) => {
+        if (![...prev.values()].some((s) => s.errorType === "auth"))
+          return prev;
+        const next = new Map(prev);
+        for (const [url, s] of prev) next.set(url, withoutAuthRefusal(s));
+        return next;
+      });
+    }
     if (queryChanged || stableActiveRelays.some((url) => !previous.has(url))) {
       setEoseReceived(false);
       setLoading(true);
@@ -317,6 +328,35 @@ export function useReqTimelineEnhanced(
       subscriptionsRef.current.delete(url);
     }
 
+    // Settle the window once every relay has answered, one way or another.
+    // Called from inside a state updater with the map it is about to return.
+    const settleIfAllSettled = (next: Map<string, ReqRelayState>) => {
+      const allSettled = Array.from(next.values()).every(isRelaySettled);
+      if (allSettled && !eoseReceivedRef.current) {
+        setEoseReceived(true);
+        if (!stream) setLoading(false);
+      }
+    };
+
+    const markAuthRequired = (url: string) => {
+      setRelayStates((prev) => {
+        const state = prev.get(url);
+        if (!state || state.errorType === "auth") return prev;
+        const next = new Map(prev);
+        // The REQ stays open, waiting for authentication: when the reader
+        // authenticates applesauce replays it and the row moves on. Until
+        // then it is an answer — "not without authentication" — not a relay
+        // that is still loading.
+        next.set(url, {
+          ...state,
+          errorType: "auth",
+          errorMessage: "auth-required",
+        });
+        settleIfAllSettled(next);
+        return next;
+      });
+    };
+
     const openSubscription = (url: string) => {
       // deliberate per-relay subscription for per-relay EOSE; list filtered above.
       // eslint-disable-next-line no-restricted-syntax
@@ -345,6 +385,14 @@ export function useReqTimelineEnhanced(
           // v6 waited for authentication indefinitely; v7 fails the REQ after
           // 30s. A user answering the NIP-42 prompt later must still get data.
           authTimeout: false,
+          // Called for THIS REQ only, each time the relay answers it with
+          // `CLOSED auth-required:`. applesauce then holds the REQ until the
+          // socket authenticates, so the subscription below sees neither an
+          // event, an EOSE nor an error: without this the row sat "waiting"
+          // until the 15s deadline and then read as a relay with nothing to
+          // say. The relay-wide `authRequiredForRead$` flag would also fire
+          // for another window's refused REQ on the same socket.
+          onAuthRequired: () => markAuthRequired(url),
         })
         .subscribe(
           (response) => {
@@ -354,38 +402,28 @@ export function useReqTimelineEnhanced(
               // Mark THIS specific relay as having received EOSE
               setRelayStates((prev) => {
                 const state = prev.get(url);
-                if (!state || state.subscriptionState === "eose") {
+                if (
+                  !state ||
+                  (state.subscriptionState === "eose" &&
+                    state.errorType !== "auth")
+                ) {
                   return prev; // No change needed
                 }
 
+                // An EOSE after an auth refusal means the relay accepted the
+                // authentication and answered: the refusal is over.
                 const next = new Map(prev);
                 next.set(url, {
-                  ...state,
+                  ...withoutAuthRefusal(state),
                   subscriptionState: "eose",
                   eoseAt: Date.now(),
                 });
-
-                // Check if ALL relays have reached EOSE
-                const allEose = Array.from(next.values()).every(
-                  (s) =>
-                    s.subscriptionState === "eose" ||
-                    s.connectionState === "error" ||
-                    s.connectionState === "disconnected",
-                );
-
-                if (allEose && !eoseReceivedRef.current) {
-                  setEoseReceived(true);
-                  if (!stream) {
-                    setLoading(false);
-                  }
-                }
-
+                settleIfAllSettled(next);
                 return next;
               });
             } else if (isNostrEvent(response)) {
               // Event received - store and track per relay
               const event = response as NostrEvent & { _relay?: string };
-              cursor.seen(event);
 
               // This hook renders the relay's own copy, not what the store
               // retained, so the store refusing a forged event (add() returns
@@ -395,6 +433,11 @@ export function useReqTimelineEnhanced(
               // the verdict is cached, and the store's own check below reuses
               // the same memoized Schnorr result.
               const valid = isEventValid(event);
+
+              // Only a verified event says how far this relay has delivered.
+              // A forged one stamped "now" would otherwise move the resume
+              // cursor past everything genuine published during an outage.
+              if (valid) cursor.seen(event);
 
               // Never offer the store an event known to be invalid. A valid
               // one is added as before; whether the store keeps it (it also
@@ -443,7 +486,10 @@ export function useReqTimelineEnhanced(
                 // Only create new Map when subscription state actually transitions
                 // (waiting → receiving). Counter-only updates are applied in-place
                 // and become visible on the next state transition.
-                if (state.subscriptionState === newSubState) {
+                if (
+                  state.subscriptionState === newSubState &&
+                  state.errorType !== "auth"
+                ) {
                   state.eventCount += 1;
                   state.lastEventAt = now;
                   return prev; // No re-render for counter-only updates
@@ -452,7 +498,8 @@ export function useReqTimelineEnhanced(
                 // State transition — create new Map
                 const next = new Map(prev);
                 next.set(url, {
-                  ...state,
+                  // Events after an auth refusal: authentication went through.
+                  ...withoutAuthRefusal(state),
                   subscriptionState: newSubState,
                   eventCount: state.eventCount + 1,
                   firstEventAt: state.firstEventAt ?? now,
@@ -480,7 +527,10 @@ export function useReqTimelineEnhanced(
                 ...state,
                 subscriptionState: "error",
                 errorMessage: err.message,
-                errorType: "connection",
+                // applesauce gives up with an AuthRequiredError when the relay
+                // refuses again after authenticating.
+                errorType:
+                  err.name === "AuthRequiredError" ? "auth" : "connection",
               });
               return next;
             });
@@ -515,7 +565,9 @@ export function useReqTimelineEnhanced(
         for (const [url, state] of prev) {
           if (
             state.subscriptionState === "eose" ||
-            state.subscriptionState === "error"
+            state.subscriptionState === "error" ||
+            // Answered with an auth refusal; it did not time out.
+            state.errorType === "auth"
           ) {
             continue;
           }
@@ -574,6 +626,12 @@ export function useReqTimelineEnhanced(
     relayStates,
     overallState,
   };
+}
+
+/** A row with an auth refusal cleared, for a relay that has since answered. */
+function withoutAuthRefusal(state: ReqRelayState): ReqRelayState {
+  if (state.errorType !== "auth") return state;
+  return { ...state, errorType: undefined, errorMessage: undefined };
 }
 
 /**

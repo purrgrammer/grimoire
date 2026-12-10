@@ -27,6 +27,7 @@ import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 import { setBlockedRelays } from "@/services/blocked-relays";
 import pool from "@/services/relay-pool";
 import { getEventValidity } from "@/lib/event-validity";
+import { RESUME_OVERLAP_SECONDS } from "@/lib/resume-cursor";
 import {
   finalizeEvent,
   generateSecretKey,
@@ -338,5 +339,122 @@ describe("test isolation from the shared relay pool", () => {
     );
     await waitFor(() => expect(result.current.eoseReceived).toBe(true));
     expect(second.reqCount()).toBe(1);
+  });
+});
+
+describe("useReqTimelineEnhanced and relays that demand authentication", () => {
+  // `nip42-gated` sends an AUTH challenge on connect and refuses any REQ whose
+  // `authors` are not authenticated on the socket with `CLOSED auth-required:`.
+  // applesauce keeps that REQ open waiting for authentication (authTimeout:
+  // false), so nothing reaches the error callback: the row used to sit in
+  // "waiting" until the 15s deadline and then read as an empty, healthy relay.
+  const author = "a".repeat(64);
+
+  it("marks a relay that refused the REQ as needing authentication", async () => {
+    const gated = await relay({ kind: "nip42-gated" });
+    const { result } = renderHook(
+      () =>
+        useReqTimelineEnhanced("auth-1", { kinds: [1], authors: [author] }, [
+          gated.url,
+        ]),
+      { wrapper: wrapper(new EventStore()) },
+    );
+
+    // Well inside the 15s deadline: an auth refusal is an answer.
+    await waitFor(() => expect(result.current.eoseReceived).toBe(true), {
+      timeout: 3_000,
+    });
+    const row = result.current.relayStates.get(gated.url);
+    expect(row?.errorType).toBe("auth");
+    expect(row?.eoseTimedOut).toBeFalsy();
+    expect(result.current.loading).toBe(false);
+    // Not a clean, complete answer.
+    expect(result.current.overallState.status).not.toBe("closed");
+  });
+
+  it("marks a relay that refused without a challenge the same way", async () => {
+    const refusing = await relay({ kind: "auth-required" });
+    const { result } = renderHook(
+      () => useReqTimelineEnhanced("auth-2", { kinds: [1] }, [refusing.url]),
+      { wrapper: wrapper(new EventStore()) },
+    );
+
+    await waitFor(
+      () =>
+        expect(result.current.relayStates.get(refusing.url)?.errorType).toBe(
+          "auth",
+        ),
+      { timeout: 3_000 },
+    );
+    expect(result.current.eoseReceived).toBe(true);
+  });
+
+  it("does not flag a relay that answered normally", async () => {
+    const open = await relay({ kind: "normal" });
+    const { result } = renderHook(
+      () => useReqTimelineEnhanced("auth-3", { kinds: [1] }, [open.url]),
+      { wrapper: wrapper(new EventStore()) },
+    );
+    await waitFor(() => expect(result.current.eoseReceived).toBe(true));
+    expect(result.current.relayStates.get(open.url)?.errorType).toBeUndefined();
+  });
+});
+
+describe("useReqTimelineEnhanced resume after a reconnect", () => {
+  const now = Math.floor(Date.now() / 1000);
+
+  function noteAt(created_at: number, content: string): NostrEvent {
+    return finalizeEvent(
+      { kind: 1, created_at, tags: [], content },
+      generateSecretKey(),
+    );
+  }
+
+  it("re-asks a dropped relay only for what came after what it delivered", async () => {
+    const delivered = noteAt(now - 3_600, "delivered");
+    const r = await relay({ kind: "normal", events: [delivered] });
+    const { result } = renderHook(
+      () =>
+        useReqTimelineEnhanced("resume-1", { kinds: [1] }, [r.url], {
+          stream: true,
+        }),
+      { wrapper: wrapper(new EventStore()) },
+    );
+    await waitFor(() => expect(result.current.eoseReceived).toBe(true));
+
+    r.drop();
+    await waitFor(() => expect(r.reqFilters()).toHaveLength(2), {
+      timeout: 5_000,
+    });
+
+    const [first, second] = r.reqFilters();
+    expect(first.since).toBeUndefined();
+    expect(second.since).toBe(delivered.created_at - RESUME_OVERLAP_SECONDS);
+  });
+
+  it("does not let an event that fails verification move the cursor", async () => {
+    // A forged event stamped "now" would otherwise push `since` past every
+    // genuine event this relay published during the outage.
+    const genuine = noteAt(now - 3_600, "genuine");
+    const forged = { ...noteAt(now, "x"), content: "forged" };
+    const r = await relay({ kind: "normal", events: [genuine, forged] });
+    const { result } = renderHook(
+      () =>
+        useReqTimelineEnhanced("resume-2", { kinds: [1] }, [r.url], {
+          stream: true,
+        }),
+      { wrapper: wrapper(new EventStore()) },
+    );
+    await waitFor(() => expect(result.current.eoseReceived).toBe(true));
+    expect(result.current.events.map((e) => e.content)).toEqual(["genuine"]);
+
+    r.drop();
+    await waitFor(() => expect(r.reqFilters()).toHaveLength(2), {
+      timeout: 5_000,
+    });
+
+    expect(r.reqFilters()[1].since).toBe(
+      genuine.created_at - RESUME_OVERLAP_SECONDS,
+    );
   });
 });
