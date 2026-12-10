@@ -24,9 +24,10 @@ export function RelayLoadNotice({ state }: { state?: RelayLoadState }) {
   return (
     <RelayNoticeDisclosure
       kind={allAuth ? "auth" : "issue"}
-      summary={`History may be incomplete · ${failed.length} relay${plural ? "s" : ""} ${
+      // The count first, so it survives truncation in a narrow pane.
+      summary={`${failed.length} relay${plural ? "s" : ""} ${
         allAuth ? `need${plural ? "" : "s"} auth` : "did not finish"
-      }`}
+      } · history may be incomplete`}
     >
       <ul>
         {failed.map(([url, result]) => (

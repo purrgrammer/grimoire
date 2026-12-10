@@ -16,7 +16,7 @@ describe("RelayLoadNotice", () => {
     expect(html).toContain('role="status"');
     // Collapsed by default: one line, the detail opens on demand
     // (RelayNoticeDisclosure.test.tsx expands it).
-    expect(html).toContain("History may be incomplete · 1 relay needs auth");
+    expect(html).toContain("1 relay needs auth · history may be incomplete");
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain(">Authenticate<");
     expect(html).not.toContain("No messages yet");

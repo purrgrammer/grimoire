@@ -2,6 +2,8 @@ import { RelayNoticeDisclosure } from "./RelayNoticeDisclosure";
 import { RelayAuthList } from "./chat/RelayLoadNotice";
 
 /**
+ * What matters comes first, so it survives truncation in a narrow pane.
+ *
  * Relays that answered this REQ with `auth-required`, as one collapsed line.
  * The REQ is still open on them: authenticating (inside the disclosure)
  * replays it.
@@ -25,8 +27,8 @@ export function ReqAuthNotice({
     empty && allRefused
       ? "No events: authentication required"
       : empty
-        ? `No events from the relays that answered · ${needAuth}`
-        : `Results may be incomplete · ${needAuth}`;
+        ? `${needAuth} · no events from the others`
+        : `${needAuth} · results may be incomplete`;
   return (
     <RelayNoticeDisclosure summary={summary}>
       <RelayAuthList relays={relays} />

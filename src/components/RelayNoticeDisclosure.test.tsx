@@ -55,7 +55,7 @@ describe("ReqAuthNotice", () => {
     );
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
     expect(toggle().textContent).toContain(
-      "Results may be incomplete · 1 relay needs auth",
+      "1 relay needs auth · results may be incomplete",
     );
     expect(screen.queryByText("wss://gated.example/")).toBeNull();
     expect(screen.queryByRole("button", { name: "Authenticate" })).toBeNull();
@@ -136,7 +136,7 @@ describe("RelayLoadNotice (chat)", () => {
     );
     const button = toggle();
     expect(button.textContent).toContain(
-      "History may be incomplete · 2 relays did not finish",
+      "2 relays did not finish · history may be incomplete",
     );
     expect(screen.queryByText(/Timed out/)).toBeNull();
 
