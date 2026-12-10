@@ -269,7 +269,18 @@ export function useReqTimelineEnhanced(
     setRequestedFor({ queryKey, relays: stableActiveRelays });
     // A different query is a different question: the events already collected
     // answer something else.
-    if (queryChanged) setEventsMap(new Map());
+    if (queryChanged) {
+      setEventsMap(new Map());
+      // An auth refusal answered the previous query; the new REQ has to be
+      // refused on its own before the row says so again.
+      setRelayStates((prev) => {
+        if (![...prev.values()].some((s) => s.errorType === "auth"))
+          return prev;
+        const next = new Map(prev);
+        for (const [url, s] of prev) next.set(url, withoutAuthRefusal(s));
+        return next;
+      });
+    }
     if (queryChanged || stableActiveRelays.some((url) => !previous.has(url))) {
       setEoseReceived(false);
       setLoading(true);
@@ -475,7 +486,10 @@ export function useReqTimelineEnhanced(
                 // Only create new Map when subscription state actually transitions
                 // (waiting → receiving). Counter-only updates are applied in-place
                 // and become visible on the next state transition.
-                if (state.subscriptionState === newSubState) {
+                if (
+                  state.subscriptionState === newSubState &&
+                  state.errorType !== "auth"
+                ) {
                   state.eventCount += 1;
                   state.lastEventAt = now;
                   return prev; // No re-render for counter-only updates
