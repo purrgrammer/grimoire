@@ -87,6 +87,18 @@ const consentKey = (viewer: string) => `${viewer}:consent`;
 const cursorKey = (viewer: string) => `${viewer}:cursor`;
 const exhaustedKey = (viewer: string) => `${viewer}:exhausted`;
 const walkedRelaysKey = (viewer: string) => `${viewer}:walked-relays`;
+const incompleteWalksKey = (viewer: string) => `${viewer}:incomplete-walks`;
+
+/**
+ * Walks that reached the end of what the answering relays hold while some
+ * relay did not answer, before the end is recorded anyway.
+ *
+ * Not recording it at once is the point: a refusal or a timeout says nothing
+ * about the history. Never recording it would re-walk to the frontier on every
+ * load for a reader with one permanently dead relay in their list, so the
+ * benefit of the doubt is bounded.
+ */
+export const MAX_INCOMPLETE_WALKS = 3;
 
 /** A relay set, in a form two of them can be compared by. */
 const relaySignature = (relays: string[]) => [...relays].sort().join(" ");
@@ -149,6 +161,7 @@ export async function resetHistoryWalk(viewer: string): Promise<void> {
   await writeDmKv(exhaustedKey(viewer), false);
   await writeDmKv(cursorKey(viewer), undefined);
   await writeDmKv(walkedRelaysKey(viewer), undefined);
+  await writeDmKv(incompleteWalksKey(viewer), undefined);
   const forgotten = await forgetFailedWraps(viewer);
   if (forgotten > 0)
     console.info(`[dm] will try ${forgotten} unopened wrap(s) again`);
@@ -632,6 +645,11 @@ export async function backfillDmHistory(
   };
   if (relays.length === 0) return progress;
 
+  // Whether the walk ran out of history, and whether any page along the way
+  // was missing a relay's answer.
+  let reachedEnd = false;
+  let incomplete = false;
+
   // Same as the page sync: the auth has to outlive each individual read,
   // because the challenge arrives on the socket the read opened.
   const auth = authenticateDmRelays(relays);
@@ -652,6 +670,7 @@ export async function backfillDmHistory(
     if (!sameRelays) {
       await writeDmKv(cursorKey(viewer), undefined);
       await writeDmKv(walkedRelaysKey(viewer), signature);
+      await writeDmKv(incompleteWalksKey(viewer), undefined);
     }
     // Ids this walk has already been handed. A relay that ignores `until` — or
     // one whose page cap is filled by the boundary wrap alone — would otherwise
@@ -684,6 +703,7 @@ export async function backfillDmHistory(
       );
 
       progress.pages += 1;
+      if (!page.complete) incomplete = true;
 
       // A read where NOTHING answered says nothing about the history. Treating
       // it as the end is how a walk latches `exhausted` on a cold start where
@@ -696,9 +716,7 @@ export async function backfillDmHistory(
 
       if (page.wraps.length === 0) {
         // Empty is the end only if every relay said so.
-        if (!page.complete)
-          console.info("[dm] backfill paused: not every relay answered");
-        else progress.exhausted = true;
+        reachedEnd = true;
         break;
       }
 
@@ -709,7 +727,7 @@ export async function backfillDmHistory(
         if (steppedPast || until === undefined) {
           // Stepping past the boundary changed nothing: there is nothing older
           // — on the relays that answered.
-          if (page.complete) progress.exhausted = true;
+          reachedEnd = true;
           break;
         }
         // Everything in this page was already seen. Either the relay is ignoring
@@ -736,7 +754,7 @@ export async function backfillDmHistory(
       // means every relay returned a short page: they are all spent.
       const pageOldest = page.nextUntil;
       if (pageOldest === undefined) {
-        if (page.complete) progress.exhausted = true;
+        reachedEnd = true;
         break;
       }
 
@@ -764,6 +782,24 @@ export async function backfillDmHistory(
   // The signature was recorded when the walk STARTED, so this only has to say
   // that it reached the end. Never for a walk that was stopped: a page that was
   // cut short is not an ending.
+  // The end of what answered is the end of the history only if every relay
+  // answered on every page — see MAX_INCOMPLETE_WALKS.
+  if (reachedEnd && !options.signal?.aborted) {
+    if (!incomplete) progress.exhausted = true;
+    else {
+      const runs =
+        ((await readDmKv<number>(incompleteWalksKey(viewer))) ?? 0) + 1;
+      await writeDmKv(incompleteWalksKey(viewer), runs);
+      if (runs >= MAX_INCOMPLETE_WALKS) {
+        console.warn(
+          `[dm] backfill: recording the end after ${runs} walks with a relay that never answered`,
+        );
+        progress.exhausted = true;
+      } else {
+        console.info("[dm] backfill paused: not every relay answered");
+      }
+    }
+  }
   if (progress.exhausted && !options.signal?.aborted)
     await writeDmKv(exhaustedKey(viewer), true);
   options.onProgress?.({ ...progress });

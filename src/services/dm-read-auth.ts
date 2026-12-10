@@ -22,7 +22,15 @@
  * authenticated for that socket, not marked `always` behind the user's back.
  */
 
-import { filter, firstValueFrom, map, of, Subscription, timeout } from "rxjs";
+import {
+  filter,
+  firstValueFrom,
+  map,
+  merge,
+  of,
+  Subscription,
+  timeout,
+} from "rxjs";
 import type { Filter, NostrEvent } from "nostr-tools";
 import {
   requestEventsWithOutcome,
@@ -31,6 +39,7 @@ import {
 import pool from "./relay-pool";
 import type eventStore from "./event-store";
 import { isRelayBlocked } from "./blocked-relays";
+import { canAuthenticate } from "./relay-auth-required";
 import { normalizeRelayURL } from "@/lib/relay-url";
 
 /**
@@ -108,19 +117,28 @@ export function _capDmReadTimeoutForTests(ms: number): void {
 
 /**
  * Wait until a relay that challenged us is authenticated, or `ms` elapses.
- * False at once for a relay that sent no challenge: nothing can be signed.
+ * False at once for a relay that sent no challenge, or when this client could
+ * not authenticate (no signer, relay set to "never"); false as soon as the
+ * relay refuses the AUTH.
  */
 function whenAuthenticated(url: string, ms: number): Promise<boolean> {
   const relay = pool.relays.get(url);
   if (!relay) return Promise.resolve(false);
   if (relay.authenticated) return Promise.resolve(true);
-  if (!relay.challenge || ms <= 0) return Promise.resolve(false);
+  if (!relay.challenge || ms <= 0 || !canAuthenticate(url))
+    return Promise.resolve(false);
   return firstValueFrom(
-    relay.authenticated$.pipe(
-      filter(Boolean),
-      map(() => true),
-      timeout({ first: ms, with: () => of(false) }),
-    ),
+    merge(
+      relay.authenticated$.pipe(
+        filter(Boolean),
+        map(() => true),
+      ),
+      // A refused AUTH is final for this read: nothing more will happen.
+      relay.authenticationResponse$.pipe(
+        filter((response) => response !== null && !response.ok),
+        map(() => false),
+      ),
+    ).pipe(timeout({ first: ms, with: () => of(false) })),
     { defaultValue: false },
   );
 }

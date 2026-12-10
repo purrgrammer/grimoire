@@ -22,6 +22,7 @@ import {
   hasImportedLegacyDms,
   importLegacyDms,
   ingestLegacyDms,
+  MAX_INCOMPLETE_IMPORTS,
   legacyCounterparty,
 } from "./dm-legacy-inbox";
 import { _capDmReadTimeoutForTests } from "./dm-read-auth";
@@ -246,6 +247,20 @@ describe("importLegacyDms", () => {
     });
     expect(progress.exhausted).toBe(false);
     expect(await hasImportedLegacyDms(ALICE)).toBe(false);
+  });
+
+  it("records it done after a bounded number of incomplete runs", async () => {
+    // No cursor here: without a bound, one dead relay re-runs the whole
+    // import on every load.
+    _capDmReadTimeoutForTests(300);
+    const r = await startMockRelay({ kind: "challenge-then-empty" });
+    mocks.push(r);
+    for (let run = 1; run < MAX_INCOMPLETE_IMPORTS; run++) {
+      await importLegacyDms(ALICE, alice, { follows: [BOB], relays: [r.url] });
+      expect(await hasImportedLegacyDms(ALICE)).toBe(false);
+    }
+    await importLegacyDms(ALICE, alice, { follows: [BOB], relays: [r.url] });
+    expect(await hasImportedLegacyDms(ALICE)).toBe(true);
   });
 
   it("does mark it done when every relay really had nothing", async () => {

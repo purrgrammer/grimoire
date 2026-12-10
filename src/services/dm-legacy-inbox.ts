@@ -53,6 +53,14 @@ export const LEGACY_PAGE = 200;
 const DECRYPT_WAVE = 4;
 
 const importedKey = (viewer: string) => `${viewer}:legacy-imported`;
+const incompleteKey = (viewer: string) => `${viewer}:legacy-incomplete`;
+
+/**
+ * Imports that ran dry while some relay did not answer, before the import is
+ * recorded as done anyway. The legacy walk keeps no cursor, so without a bound
+ * one dead relay would re-run the whole import on every load.
+ */
+export const MAX_INCOMPLETE_IMPORTS = 3;
 
 /** A signer that can open a legacy message. Absent `nip04` means it cannot. */
 export interface LegacySigner {
@@ -69,6 +77,7 @@ export async function hasImportedLegacyDms(viewer: string): Promise<boolean> {
 /** Run it again — the escape hatch, alongside the gift-wrap rescan. */
 export async function resetLegacyImport(viewer: string): Promise<void> {
   await writeDmKv(importedKey(viewer), undefined);
+  await writeDmKv(incompleteKey(viewer), undefined);
 }
 
 /** The other party to a kind 4: its author, or its first `p` tag if we wrote it. */
@@ -236,6 +245,8 @@ export async function importLegacyDms(
     });
 
   let allExhausted = true;
+  // Ran dry somewhere while a relay had not answered.
+  let incomplete = false;
 
   for (const direction of directions) {
     let until: number | undefined;
@@ -273,10 +284,8 @@ export async function importLegacyDms(
 
       const fresh = events.filter((e) => !seenThisWalk.has(e.id));
       for (const event of events) seenThisWalk.add(event.id);
-      if (fresh.length === 0) {
-        if (!complete) allExhausted = false;
-        break;
-      }
+      if (!complete) incomplete = true;
+      if (fresh.length === 0) break;
 
       const outcome = await ingestLegacyDms(viewer, signer, fresh);
       progress.fetched += fresh.length;
@@ -301,6 +310,18 @@ export async function importLegacyDms(
   }
 
   auth.unsubscribe();
+  if (allExhausted && incomplete && !options.signal?.aborted) {
+    const runs = ((await readDmKv<number>(incompleteKey(viewer))) ?? 0) + 1;
+    await writeDmKv(incompleteKey(viewer), runs);
+    if (runs < MAX_INCOMPLETE_IMPORTS) {
+      console.info("[dm] legacy import paused: not every relay answered");
+      allExhausted = false;
+    } else {
+      console.warn(
+        `[dm] legacy import: recording it done after ${runs} runs with a relay that never answered`,
+      );
+    }
+  }
   progress.exhausted = allExhausted;
   if (allExhausted) await writeDmKv(importedKey(viewer), true);
 

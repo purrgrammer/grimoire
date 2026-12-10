@@ -21,6 +21,7 @@ import {
   unlockWraps,
   WRAP_BACKDATE_SECS,
   BACKFILL_PAGE,
+  MAX_INCOMPLETE_WALKS,
   watchDmInbox,
 } from "./dm-inbox";
 import { _capDmReadTimeoutForTests } from "./dm-read-auth";
@@ -630,6 +631,26 @@ describe("coverage the walk must not lose", () => {
       expect(await isHistoryExhausted(ALICE, [empty.url, gated.url])).toBe(
         false,
       );
+    } finally {
+      _capDmReadTimeoutForTests(Number.POSITIVE_INFINITY);
+    }
+  });
+
+  it("records the end after a bounded number of incomplete walks", async () => {
+    // A relay that never answers must not cost a re-walk on every load
+    // forever: the benefit of the doubt runs out.
+    _capDmReadTimeoutForTests(300);
+    try {
+      const empty = await relay({ kind: "normal", events: [] });
+      const gated = await relay({ kind: "challenge-then-empty" });
+      const set = [empty.url, gated.url];
+      for (let run = 1; run < MAX_INCOMPLETE_WALKS; run++) {
+        await backfillDmHistory(ALICE, alice, { relays: set });
+        expect(await isHistoryExhausted(ALICE, set)).toBe(false);
+      }
+      const last = await backfillDmHistory(ALICE, alice, { relays: set });
+      expect(last.exhausted).toBe(true);
+      expect(await isHistoryExhausted(ALICE, set)).toBe(true);
     } finally {
       _capDmReadTimeoutForTests(Number.POSITIVE_INFINITY);
     }
