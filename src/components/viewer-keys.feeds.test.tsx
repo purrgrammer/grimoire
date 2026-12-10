@@ -32,6 +32,10 @@ const hoisted = vi.hoisted(() => ({
 
 vi.mock("@/hooks/useNostrEvent", () => ({
   useNostrEvent: () => hoisted.event,
+  useNostrEventState: () => ({
+    event: hoisted.event,
+    status: hoisted.event ? "found" : "loading",
+  }),
 }));
 vi.mock("@/hooks/useReqTimelineEnhanced", () => ({
   useReqTimelineEnhanced: (id: string) => {

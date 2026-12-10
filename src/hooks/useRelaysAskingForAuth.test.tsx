@@ -7,6 +7,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import type { Filter } from "nostr-tools";
 import pool from "@/services/relay-pool";
 import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 import { useRelaysAskingForAuth } from "./useRelaysAskingForAuth";
@@ -26,8 +27,7 @@ async function relay(...args: Parameters<typeof startMockRelay>) {
 }
 
 /** Open a REQ on the relay, as the event loader would. */
-function ask(url: string, filter: Record<string, unknown> = { kinds: [1] }) {
-  // eslint-disable-next-line no-restricted-syntax -- test: one relay on purpose
+function ask(url: string, filter: Filter = { kinds: [1] }) {
   return pool
     .relay(url)
     .subscription(filter, { authTimeout: false })
@@ -56,7 +56,6 @@ describe("useRelaysAskingForAuth", () => {
   it("does not list a relay that serves reads", async () => {
     const open = await relay({ kind: "normal" });
     const sub = ask(open.url);
-    // eslint-disable-next-line no-restricted-syntax -- test: one relay on purpose
     await waitFor(() => expect(pool.relay(open.url).connected).toBe(true));
 
     const { result } = renderHook(() => useRelaysAskingForAuth([open.url]));
