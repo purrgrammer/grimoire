@@ -29,6 +29,7 @@ export async function saveBlob(
   if (!isNativeApp()) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
+    // eslint-disable-next-line no-restricted-syntax -- a blob: URL created here
     a.href = url;
     a.download = filename;
     document.body.appendChild(a);

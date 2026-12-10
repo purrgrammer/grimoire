@@ -108,6 +108,7 @@ export function WindowToolbar({
     // Get command string (existing or reconstructed)
     const commandString = window.commandString || reconstructCommand(window);
 
+    // eslint-disable-next-line no-restricted-syntax -- popOutUrl builds a local /run path
     globalThis.window.open(popOutUrl(commandString), "_blank");
   };
 

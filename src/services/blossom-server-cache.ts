@@ -59,7 +59,9 @@ class BlossomServerCache {
 
       // Check if stale (>24 hours)
       if (cached && Date.now() - cached.updatedAt < CACHE_TTL) {
-        return cached;
+        // Re-derive from the stored event: entries written before
+        // getServersFromEvent dropped non-http(s) servers may still hold them.
+        return { ...cached, servers: getServersFromEvent(cached.event) };
       }
 
       // Stale or not found
