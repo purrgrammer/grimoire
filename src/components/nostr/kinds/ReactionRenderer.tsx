@@ -8,6 +8,12 @@ import { EventCardSkeleton } from "@/components/ui/skeleton";
 import { EventNotFound } from "../EventNotFound";
 import { parseReplaceableAddress } from "applesauce-core/helpers/pointers";
 import { EMOJI_SHORTCODE_REGEX } from "@/lib/emoji-helpers";
+import { useSettings } from "@/hooks/useSettings";
+import { RichText } from "../RichText";
+import { getEventEmojiOnlyTier } from "../RichText/event-emoji-only-tier";
+
+/** NIP-25 like ("+" or empty) and dislike ("-"): always the icon, never text. */
+const LIKE_DISLIKE = new Set(["", "+", "-"]);
 
 /**
  * Renderer for Kind 7 - Reactions
@@ -47,6 +53,20 @@ export function Kind7Renderer({ event }: BaseEventProps) {
       emoji: reaction,
     };
   }, [reaction, customEmojis]);
+
+  // With "Big emoji" on, an emoji-only reaction renders through RichText at
+  // the size an emoji-only note body would — same detection, same tiers, and
+  // the same refusal of a custom emoji whose URL cannot load. Anything else
+  // (like/dislike, text, a wall of emoji) keeps the indicator below.
+  const { settings } = useSettings();
+  const bigEmojiSetting = settings?.appearance?.bigEmoji ?? true;
+  const bigEmoji = useMemo(
+    () =>
+      bigEmojiSetting &&
+      !LIKE_DISLIKE.has(event.content.trim()) &&
+      getEventEmojiOnlyTier(event) !== null,
+    [bigEmojiSetting, event],
+  );
 
   // Get the event being reacted to (e tag for regular events)
   const eTag = event.tags.find((tag) => tag[0] === "e");
@@ -121,7 +141,16 @@ export function Kind7Renderer({ event }: BaseEventProps) {
       <div className="flex flex-col gap-2">
         {/* Reaction indicator */}
         <div className="flex items-center gap-2">
-          {parsedReaction.type === "custom" ? (
+          {bigEmoji ? (
+            <RichText
+              event={event}
+              options={{
+                bigEmoji: true,
+                showMedia: false,
+                showEventEmbeds: false,
+              }}
+            />
+          ) : parsedReaction.type === "custom" ? (
             <img
               src={parsedReaction.url}
               alt={`:${parsedReaction.shortcode}:`}
