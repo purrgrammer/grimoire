@@ -10,13 +10,12 @@ import {
   Code,
   ChevronDown,
   Ban,
+  ShieldAlert,
 } from "lucide-react";
-import { firstValueFrom, timeout, catchError, of } from "rxjs";
 import { useGrimoire } from "@/core/state";
 import { useNostrEvent } from "@/hooks/useNostrEvent";
-import pool from "@/services/relay-pool";
-import { isRelayBlocked } from "@/services/blocked-relays";
-import { getRelayInfo } from "@/lib/nip11";
+import { countFromRelay, type RelayCountResult } from "@/lib/relay-count";
+import { RelayAuthRequired } from "./chat/RelayLoadNotice";
 import { RelayLink } from "./nostr/RelayLink";
 import { FilterSummaryBadges } from "./nostr/FilterSummaryBadges";
 import { KindBadge } from "./KindBadge";
@@ -45,117 +44,11 @@ import { toast } from "sonner";
 import { useAddWindow } from "@/core/state";
 import type { NostrFilter } from "@/types/nostr";
 import { resolveFilterAliases, getTagValues } from "@/lib/nostr-utils";
-import type { Filter } from "nostr-tools";
 
 interface CountViewerProps {
   filter: NostrFilter;
   relays: string[]; // Required - at least one relay
   needsAccount?: boolean;
-}
-
-type CountStatus = "pending" | "loading" | "success" | "error" | "unsupported";
-
-interface RelayCountResult {
-  url: string;
-  status: CountStatus;
-  count?: number;
-  error?: string;
-}
-
-const COUNT_TIMEOUT = 30000; // 30 second timeout per relay
-
-/**
- * Check if relay supports NIP-45 via NIP-11 relay info
- * Returns: true = supported, false = not supported, null = unknown (couldn't fetch info)
- */
-async function checkNip45Support(url: string): Promise<boolean | null> {
-  try {
-    const info = await getRelayInfo(url);
-    if (!info) return null; // Couldn't fetch relay info
-    if (!info.supported_nips) return null; // No NIP support info available
-    return info.supported_nips.includes("45");
-  } catch {
-    return null; // Error fetching info
-  }
-}
-
-/**
- * Perform a COUNT request to a single relay with timeout
- * First checks NIP-45 support via NIP-11, then makes the request
- */
-async function countFromRelay(
-  url: string,
-  filter: NostrFilter,
-): Promise<RelayCountResult> {
-  // Before the NIP-11 lookup, not after: a blocked relay should get no traffic
-  // at all, not even the HTTP info fetch.
-  if (isRelayBlocked(url)) {
-    return {
-      url,
-      status: "error",
-      error: "On your blocked relays list (kind 10006)",
-    };
-  }
-
-  try {
-    // Check NIP-45 support first (uses cached relay info when available)
-    const nip45Supported = await checkNip45Support(url);
-
-    // If we know for sure the relay doesn't support NIP-45, return early
-    if (nip45Supported === false) {
-      return {
-        url,
-        status: "unsupported",
-        error: "NIP-45 not supported (per relay info)",
-      };
-    }
-
-    // Try the COUNT request
-    // COUNT is inherently per-relay; guarded by the isRelayBlocked() check above.
-    // eslint-disable-next-line no-restricted-syntax
-    const relay = pool.relay(url);
-    const result = await firstValueFrom(
-      relay.count(filter as Filter).pipe(
-        timeout(COUNT_TIMEOUT),
-        catchError((err) => {
-          // Timeout or connection error
-          if (err.name === "TimeoutError") {
-            // If we couldn't check NIP-11, the timeout might mean no NIP-45 support
-            const errorMsg =
-              nip45Supported === null
-                ? "Timeout - relay may not support NIP-45"
-                : "Timeout - relay did not respond";
-            return of({ count: -1, _error: errorMsg });
-          }
-          return of({
-            count: -1,
-            _error: err?.message || "Connection error",
-          });
-        }),
-      ),
-    );
-
-    // Check if this was an error result
-    if ("_error" in result) {
-      return {
-        url,
-        status: "error",
-        error: (result as { _error: string })._error,
-      };
-    }
-
-    return {
-      url,
-      status: "success",
-      count: result.count,
-    };
-  } catch (err) {
-    return {
-      url,
-      status: "error",
-      error: err instanceof Error ? err.message : "Unknown error",
-    };
-  }
 }
 
 /**
@@ -177,19 +70,18 @@ function useCount(filter: NostrFilter, relays: string[]) {
   }>({ run: null, results: new Map() });
 
   useEffect(() => {
-    let cancelled = false;
-    for (const url of run.relays) {
-      void countFromRelay(url, run.filter).then((result) => {
-        if (cancelled) return;
+    // Unsubscribing is what stops a COUNT still waiting for authentication.
+    const subs = run.relays.map((url) =>
+      countFromRelay(url, run.filter).subscribe((result) => {
         setSettled((prev) => {
           const next = new Map(prev.run === run ? prev.results : undefined);
           next.set(url, result);
           return { run, results: next };
         });
-      });
-    }
+      }),
+    );
     return () => {
-      cancelled = true;
+      for (const sub of subs) sub.unsubscribe();
     };
   }, [run]);
 
@@ -220,6 +112,8 @@ function RelayResultRow({ result }: { result: RelayCountResult }) {
         return <Ban className="size-4 text-yellow-500" />;
       case "error":
         return <AlertCircle className="size-4 text-destructive" />;
+      case "auth-required":
+        return <ShieldAlert className="size-4 text-yellow-500" />;
       default:
         return null;
     }
@@ -256,8 +150,26 @@ function RelayResultRow({ result }: { result: RelayCountResult }) {
         {result.status === "loading" && (
           <span className="text-sm text-muted-foreground">counting...</span>
         )}
+        {result.status === "auth-required" && (
+          <span className="text-sm text-muted-foreground">
+            <CountAuthRequired result={result} />
+          </span>
+        )}
       </div>
     </div>
+  );
+}
+
+/**
+ * A relay that will not count for us until we authenticate. Authenticating
+ * counts again (`countFromRelay` waits for it) and the number replaces this.
+ */
+function CountAuthRequired({ result }: { result: RelayCountResult }) {
+  return (
+    <>
+      {result.unanswered && "No answer. "}
+      <RelayAuthRequired url={result.url} />
+    </>
   );
 }
 
@@ -277,6 +189,17 @@ function SingleRelayResult({ result }: { result: RelayCountResult }) {
         <Ban className="size-5 text-yellow-500" />
         <p className="text-sm text-yellow-600 dark:text-yellow-400">
           {result.error}
+        </p>
+      </div>
+    );
+  }
+
+  if (result.status === "auth-required") {
+    return (
+      <div className="flex flex-col items-center justify-center py-6 gap-2 px-4 text-center">
+        <ShieldAlert className="size-5 text-yellow-500" />
+        <p className="text-sm text-muted-foreground">
+          <CountAuthRequired result={result} />
         </p>
       </div>
     );
@@ -532,6 +455,9 @@ export default function CountViewer({
                         {result.status === "error" && (
                           <AlertCircle className="size-3 text-destructive shrink-0" />
                         )}
+                        {result.status === "auth-required" && (
+                          <ShieldAlert className="size-3 text-yellow-500 shrink-0" />
+                        )}
                         {result.status === "pending" && (
                           <div className="size-3 shrink-0" />
                         )}
@@ -546,6 +472,11 @@ export default function CountViewer({
                         {result.status === "unsupported" && (
                           <span className="text-yellow-600 dark:text-yellow-400">
                             N/A
+                          </span>
+                        )}
+                        {result.status === "auth-required" && (
+                          <span className="text-yellow-600 dark:text-yellow-400">
+                            auth
                           </span>
                         )}
                         {result.status === "error" && (
