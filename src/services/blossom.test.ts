@@ -43,8 +43,14 @@ vi.mock("./accounts", () => ({
 vi.mock("./event-store", () => ({ default: {} }));
 vi.mock("./loaders", () => ({ addressLoader: () => ({}) }));
 
-const { uploadBlob, uploadBlobToServers, listBlobs, deleteBlob, mirrorBlob } =
-  await import("./blossom");
+const {
+  uploadBlob,
+  uploadBlobToServers,
+  listBlobs,
+  deleteBlob,
+  mirrorBlob,
+  getServersFromEvent,
+} = await import("./blossom");
 
 interface Stored {
   sha256: string;
@@ -283,5 +289,26 @@ describe("blossom service on blossom-client-sdk 5", () => {
 
   it("surfaces a refusal rather than retrying forever", async () => {
     await expect(deleteBlob(base, "00".repeat(32))).rejects.toThrow();
+  });
+});
+
+describe("getServersFromEvent", () => {
+  // A kind 10063 list is written by whoever signed it, and its entries reach
+  // window.open, uploads and fetches. Blossom servers are http(s) only.
+  it("keeps http(s) servers and drops every other scheme", () => {
+    const servers = getServersFromEvent({
+      tags: [
+        ["server", "javascript:void(0)"],
+        ["server", "JaVaScRiPt:void(0)"],
+        ["server", "java\tscript:void(0)"],
+        ["server", "data:text/html,x"],
+        ["server", "vbscript:x"],
+        ["server", "file:///etc/passwd"],
+        ["server", "ftp://files.example"],
+        ["server", "https://cdn.example"],
+        ["server", "http://localhost:3000"],
+      ],
+    });
+    expect(servers).toEqual(["https://cdn.example/", "http://localhost:3000/"]);
   });
 });

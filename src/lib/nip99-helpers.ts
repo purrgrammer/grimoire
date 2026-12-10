@@ -1,5 +1,9 @@
 import type { NostrEvent } from "@/types/nostr";
 import { getOrComputeCachedValue } from "applesauce-core/helpers";
+import { safeHttpUrl } from "./safe-url";
+
+/** Re-exported: callers and tests import it from here. */
+export { safeHttpUrl };
 
 /**
  * NIP-99 Classified Listings
@@ -78,20 +82,6 @@ function firstText(event: NostrEvent, name: string): string | undefined {
     if (value) return value.slice(0, MAX_TEXT);
   }
   return undefined;
-}
-
-/** Accept only absolute http(s) URLs; `javascript:`, `data:` and relative paths are dropped. */
-export function safeHttpUrl(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  try {
-    const url = new URL(trimmed);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-    return url.toString();
-  } catch {
-    return undefined;
-  }
 }
 
 const AMOUNT = /^\d+(?:\.(\d+))?$/;

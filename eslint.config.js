@@ -15,6 +15,42 @@ import prettierConfig from "eslint-config-prettier";
 // to the whole viewport overflows by the system bars. On the Android app with
 // WebView >= 140 that pushed the tab bar under the navigation bar. h-app is
 // the viewport minus that padding.
+// Navigating the page to an untrusted URL runs any scheme it carries, the
+// same hole as window.open (see the no-restricted-properties block below).
+// Reads of location stay allowed; only writes and assign/replace are caught.
+const navigationSyntaxRules = [
+  {
+    // globalThis.window.open — no-restricted-properties sees only `window.open`.
+    selector:
+      "MemberExpression[property.name='open'][object.property.name='window']",
+    message:
+      "Use openHttpUrl() from @/lib/safe-url (or openExternal) — window.open runs any URL scheme.",
+  },
+  {
+    selector:
+      "CallExpression[callee.property.name=/^(assign|replace)$/][callee.object.name='location']",
+    message:
+      "location.assign/replace runs any URL scheme — check it with safeHttpUrl() or use the router.",
+  },
+  {
+    selector:
+      "CallExpression[callee.property.name=/^(assign|replace)$/][callee.object.property.name='location']",
+    message:
+      "location.assign/replace runs any URL scheme — check it with safeHttpUrl() or use the router.",
+  },
+  {
+    selector:
+      "AssignmentExpression > MemberExpression.left[property.name=/^(location|href)$/]",
+    message:
+      "Assigning a location runs any URL scheme — check it with safeHttpUrl() or use the router.",
+  },
+  {
+    selector: "AssignmentExpression > Identifier.left[name='location']",
+    message:
+      "Assigning a location runs any URL scheme — check it with safeHttpUrl() or use the router.",
+  },
+];
+
 const viewportHeightSyntaxRules = [
   {
     selector: "Literal[value=/(^|\\s)h-(dvh|screen)(\\s|$)/]",
@@ -290,6 +326,47 @@ export default tseslint.config(
         ...relaySyntaxRules,
         ...blockedRelaySyntaxRules,
         ...viewportHeightSyntaxRules,
+        ...navigationSyntaxRules,
+      ],
+    },
+  },
+  {
+    // URLs from events, relays, profiles and napplets reach window.open, and
+    // React guards only `href`: a non-http(s) scheme opened there runs in
+    // grimoire's origin. Go through openHttpUrl (src/lib/safe-url.ts) or
+    // openExternal; a constant or locally built URL carries a disable that
+    // says so.
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["**/*.test.{ts,tsx}", "src/test/**"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "window",
+          property: "open",
+          message:
+            "Use openHttpUrl() from @/lib/safe-url (or openExternal) — window.open runs any URL scheme.",
+        },
+        {
+          object: "globalThis",
+          property: "open",
+          message:
+            "Use openHttpUrl() from @/lib/safe-url (or openExternal) — window.open runs any URL scheme.",
+        },
+        {
+          object: "self",
+          property: "open",
+          message:
+            "Use openHttpUrl() from @/lib/safe-url (or openExternal) — window.open runs any URL scheme.",
+        },
+      ],
+      "no-restricted-globals": [
+        "error",
+        {
+          name: "open",
+          message:
+            "Use openHttpUrl() from @/lib/safe-url (or openExternal) — window.open runs any URL scheme.",
+        },
       ],
     },
   },

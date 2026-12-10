@@ -48,6 +48,7 @@ import {
 import { KeyboardSelectionStatus } from "./KeyboardSelectionStatus";
 import type { BlossomSubcommand } from "@/lib/blossom-parser";
 import { formatDistanceToNow } from "date-fns";
+import { openHttpUrl } from "@/lib/safe-url";
 
 interface BlossomViewerProps {
   subcommand: BlossomSubcommand;
@@ -341,7 +342,7 @@ function ServerRow({
         <Button
           variant="ghost"
           size="icon"
-          onClick={() => window.open(url, "_blank")}
+          onClick={() => void openHttpUrl(url)}
         >
           <ExternalLink className="size-4" />
         </Button>
@@ -430,7 +431,7 @@ function ServerView({ serverUrl }: { serverUrl: string }) {
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={() => window.open(serverUrl, "_blank")}
+                onClick={() => void openHttpUrl(serverUrl)}
               >
                 <ExternalLink className="size-4" />
               </Button>
@@ -480,7 +481,7 @@ function ServerView({ serverUrl }: { serverUrl: string }) {
           <Button
             variant="outline"
             className="flex-1"
-            onClick={() => window.open(serverUrl, "_blank")}
+            onClick={() => void openHttpUrl(serverUrl)}
           >
             <ExternalLink className="size-4 mr-2" />
             Open in Browser
@@ -1211,7 +1212,7 @@ function BlobDetailView({
                 <Button
                   variant="ghost"
                   size="icon"
-                  onClick={() => window.open(blobUrl, "_blank")}
+                  onClick={() => void openHttpUrl(blobUrl)}
                 >
                   <ExternalLink className="size-4" />
                 </Button>

@@ -4,6 +4,7 @@ import { getServersFromEvent } from "@/services/blossom";
 import { useAddWindow } from "@/core/state";
 import { HardDrive, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { openHttpUrl } from "@/lib/safe-url";
 
 /**
  * Kind 10063 Renderer - Blossom User Server List (Feed View)
@@ -52,7 +53,7 @@ export function BlossomServerListRenderer({ event }: BaseEventProps) {
               className="size-6 opacity-0 group-hover:opacity-100 transition-opacity"
               onClick={(e) => {
                 e.stopPropagation();
-                window.open(url, "_blank");
+                openHttpUrl(url);
               }}
             >
               <ExternalLink className="size-3" />
@@ -115,7 +116,7 @@ export function BlossomServerListDetailRenderer({
             className="size-7 opacity-0 group-hover:opacity-100 transition-opacity"
             onClick={(e) => {
               e.stopPropagation();
-              window.open(url, "_blank");
+              openHttpUrl(url);
             }}
           >
             <ExternalLink className="size-4" />

@@ -24,6 +24,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import type { NostrEvent } from "@/types/nostr";
 import { useRunNapplet } from "@/hooks/useRunNapplet";
+import { openHttpUrl } from "@/lib/safe-url";
 
 function NappletFileRow({
   path,
@@ -195,7 +196,7 @@ function NappletDetailView({
                   className="size-6 opacity-0 transition-opacity group-hover:opacity-100"
                   onClick={(e) => {
                     e.stopPropagation();
-                    window.open(url, "_blank");
+                    openHttpUrl(url);
                   }}
                 >
                   <ExternalLink className="size-3" />

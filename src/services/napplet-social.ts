@@ -244,6 +244,7 @@ export function createNappletLinkService() {
         detail: parsed.origin + parsed.pathname,
       });
       if (!allowed) return { status: "denied" };
+      // eslint-disable-next-line no-restricted-properties -- https checked above, after consent
       window.open(parsed.href, "_blank", "noopener,noreferrer");
       return { status: "opened" };
     },
