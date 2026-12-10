@@ -1,12 +1,14 @@
 import { useState } from "react";
 import type { EventPointer, AddressPointer } from "nostr-tools/nip19";
-import { useNostrEvent } from "@/hooks/useNostrEvent";
+import { useNostrEventState } from "@/hooks/useNostrEvent";
+import { useRelaysAskingForAuth } from "@/hooks/useRelaysAskingForAuth";
+import { RelayAuthRequired } from "./chat/RelayLoadNotice";
 import { DetailKindRenderer } from "./nostr/kinds";
 import { EventErrorBoundary } from "./EventErrorBoundary";
 import { EventJsonDialog } from "./EventJsonDialog";
 import { RelayLink } from "./nostr/RelayLink";
 import { EventDetailSkeleton } from "@/components/ui/skeleton";
-import { Copy, CopyCheck, FileJson, Wifi } from "lucide-react";
+import { Copy, CopyCheck, FileJson, SearchX, Wifi } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,6 +26,8 @@ import { encodeEventId } from "@/lib/event-id";
 import { toast } from "sonner";
 import { getConnectionIcon, getAuthIcon } from "@/lib/relay-status-utils";
 
+const NO_RELAYS: string[] = [];
+
 export interface EventDetailViewerProps {
   pointer: EventPointer | AddressPointer;
 }
@@ -33,7 +37,11 @@ export interface EventDetailViewerProps {
  * Shows compact metadata header and rendered content
  */
 export function EventDetailViewer({ pointer }: EventDetailViewerProps) {
-  const event = useNostrEvent(pointer);
+  const { event, status } = useNostrEventState(pointer);
+  // The relays the pointer itself names are where the event is most likely
+  // to be; if they are holding reads back for authentication, that — not
+  // "the event does not exist" — is the likely reason it is missing.
+  const askingForAuth = useRelaysAskingForAuth(pointer.relays ?? NO_RELAYS);
   const [showJson, setShowJson] = useState(false);
   const { copy: copyBech32, copied: copiedBech32 } = useCopy();
   const { relays: relayStates } = useRelayState();
@@ -52,11 +60,51 @@ export function EventDetailViewer({ pointer }: EventDetailViewerProps) {
     },
   });
 
-  // Loading state
   if (!event) {
     return (
-      <div className="flex flex-col h-full p-8">
-        <EventDetailSkeleton />
+      <div className="flex flex-col h-full p-8 gap-4">
+        {/* Every relay asked has answered and none had it. Without this the
+            skeleton below was the final state for an event no relay holds. */}
+        {status === "not-found" && (
+          <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
+            <SearchX className="size-8" />
+            <p className="text-sm font-semibold">Event not found</p>
+            <p className="text-xs font-mono break-all opacity-70">
+              {"id" in pointer
+                ? pointer.id
+                : `${pointer.kind}:${pointer.pubkey}:${pointer.identifier}`}
+            </p>
+            {askingForAuth.length === 0 && (
+              <p className="text-xs">
+                None of the relays asked had it. It may have been deleted, or
+                live on relays this client does not know about.
+              </p>
+            )}
+          </div>
+        )}
+        {askingForAuth.length > 0 && (
+          <div
+            role="status"
+            className="border px-3 py-2 text-xs text-muted-foreground"
+          >
+            <p>
+              {status === "not-found"
+                ? "Relays named in the link want authentication and may hold it:"
+                : "Relays named in the link want authentication:"}
+            </p>
+            <ul>
+              {askingForAuth.map((url) => (
+                <li key={url} className="flex flex-wrap items-center gap-1">
+                  <RelayLink url={url} showInboxOutbox={false} />
+                  <span>
+                    <RelayAuthRequired url={url} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {status === "loading" && <EventDetailSkeleton />}
       </div>
     );
   }
