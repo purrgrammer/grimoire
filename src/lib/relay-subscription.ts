@@ -30,7 +30,10 @@ import {
 } from "@/services/blocked-relays";
 import defaultPool from "@/services/relay-pool";
 import defaultEventStore from "@/services/event-store";
-import { authRequiredForRead$ } from "@/services/relay-auth-required";
+import {
+  authRequiredForRead$,
+  canAuthenticate,
+} from "@/services/relay-auth-required";
 import { LIVE_RECONNECT } from "./relay-reconnect";
 import { createResumeCursor } from "./resume-cursor";
 
@@ -73,6 +76,14 @@ const RESUBSCRIBE_DELAY_MS = 5_000;
  * caller is waiting on an answer and its own deadline ends the attempt.
  */
 const ONE_SHOT_RECONNECT = 5;
+
+/**
+ * How long a one-shot waits on a relay that challenged and answered with an
+ * empty EOSE, for an authentication already under way (an auto-auth relay, a
+ * local signer) to land and the REQ to be re-issued. A prompt nobody answers
+ * still settles as "auth-required" after this.
+ */
+const ONE_SHOT_AUTH_GRACE_MS = 3_000;
 
 /** Upper bound on the per-subscription dedupe set. */
 const MAX_SEEN_IDS = 20_000;
@@ -220,6 +231,8 @@ export function requestEventsWithOutcome(
     pool?: RelayPool;
     store?: typeof defaultEventStore | null;
     timeout?: number;
+    /** See `streamWithEose`. Capped at half of `timeout`. */
+    authGraceMs?: number;
   },
 ): Promise<RequestOutcome> {
   return new Promise<RequestOutcome>((resolve) => {
@@ -244,6 +257,10 @@ export function requestEventsWithOutcome(
         // A one-shot never reopens; it is torn down as soon as it settles.
         resubscribe: false,
         reconnect: ONE_SHOT_RECONNECT,
+        authGraceMs: Math.min(
+          options?.authGraceMs ?? ONE_SHOT_AUTH_GRACE_MS,
+          (options?.timeout ?? REQUEST_TIMEOUT_MS) / 2,
+        ),
         onStatus: (state) => {
           latest = state;
           if (!Object.values(state.relays).includes("pending")) finish();
@@ -310,6 +327,13 @@ export function streamWithEose(
      * that relay had got to rather than replaying its stored events.
      */
     reconnect?: RelaySubscriptionOptions["reconnect"];
+    /**
+     * How long a relay that challenged and answered with an empty EOSE stays
+     * "pending" before it is settled "auth-required", in case the
+     * authentication already under way repairs it first. Default 0: a live
+     * stream reports at once and repairs itself reactively.
+     */
+    authGraceMs?: number;
   },
 ): Observable<NostrEvent> {
   const {
@@ -320,6 +344,7 @@ export function streamWithEose(
     eoseTimeout = 15_000,
     resubscribe = { delay: RESUBSCRIBE_DELAY_MS },
     reconnect = LIVE_RECONNECT,
+    authGraceMs = 0,
   } = options ?? {};
 
   // Blocked relays are dropped by the pool before a socket is opened, so they
@@ -358,6 +383,13 @@ export function streamWithEose(
     // unauthenticated client without saying so (no CLOSED), so "empty" is not
     // established until it is asked again after AUTH.
     const gatedEmpty = new Set<string>();
+    // `authGraceMs` timers, per gated relay.
+    const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const clearGate = (url: string) => {
+      gatedEmpty.delete(url);
+      clearTimeout(graceTimers.get(url));
+      graceTimers.delete(url);
+    };
 
     let eoseTimer: ReturnType<typeof setTimeout> | undefined;
     let lastStatus = "";
@@ -427,6 +459,14 @@ export function streamWithEose(
         ]).subscribe(([refused, authenticated]) => {
           const result = results.get(relay.url);
           if (result === undefined || result === "eose") return;
+          if (authenticated && gatedEmpty.has(relay.url)) {
+            // Covers a relay still inside its grace window ("pending") too.
+            clearGate(relay.url);
+            results.set(relay.url, "pending");
+            report();
+            start(relay);
+            return;
+          }
           const blocked = refused && !authenticated;
           if (blocked && result !== "auth-required") {
             results.set(relay.url, "auth-required");
@@ -434,9 +474,6 @@ export function streamWithEose(
           } else if (!blocked && result === "auth-required") {
             results.set(relay.url, "pending");
             report();
-            if (authenticated && gatedEmpty.delete(relay.url)) {
-              start(relay);
-            }
           }
         }),
       );
@@ -558,6 +595,7 @@ export function streamWithEose(
       }).pipe(
         repeat({
           delay: () => {
+            clearGate(url);
             settle(url, "closed");
             return resubscribe ? timer(resubscribe.delay) : EMPTY;
           },
@@ -570,15 +608,33 @@ export function streamWithEose(
             if (
               delivered.get(url) === 0 &&
               relay.challenge !== null &&
-              !relay.authenticated
+              !relay.authenticated &&
+              canAuthenticate(url)
             ) {
               // Challenged, unauthenticated and empty: the relay may be
               // withholding everything until we AUTH, and nothing in a bare
               // EOSE says otherwise. Reported as the refusal it may be, and
               // not recorded as delivery, so the retry after AUTH asks for
-              // the full window.
+              // the full window. Only when this client could authenticate:
+              // without a signer (or with the relay set to "never") nothing
+              // can repair the read, and a permanent "authentication
+              // required" on every empty result would be worse than the
+              // old answer.
               gatedEmpty.add(url);
-              settle(url, "auth-required");
+              if (authGraceMs > 0) {
+                // A one-shot would otherwise settle before the auth manager
+                // has finished signing the challenge that arrived with it.
+                clearTimeout(graceTimers.get(url));
+                graceTimers.set(
+                  url,
+                  setTimeout(() => {
+                    graceTimers.delete(url);
+                    if (gatedEmpty.has(url)) settle(url, "auth-required");
+                  }, authGraceMs),
+                );
+              } else {
+                settle(url, "auth-required");
+              }
               return;
             }
             cursors.get(url)?.eose();
@@ -599,9 +655,13 @@ export function streamWithEose(
               ? "auth-required"
               : "error",
           );
+          clearGate(url);
           finished();
         },
-        complete: finished,
+        complete: () => {
+          clearGate(url);
+          finished();
+        },
       });
       streams.set(url, subscription);
       sub.add(subscription);
@@ -610,6 +670,7 @@ export function streamWithEose(
 
     return () => {
       clearTimeout(eoseTimer);
+      for (const timer of graceTimers.values()) clearTimeout(timer);
       blockedSub.unsubscribe();
       authSub.unsubscribe();
       sub.unsubscribe();

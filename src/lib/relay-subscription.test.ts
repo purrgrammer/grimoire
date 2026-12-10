@@ -17,7 +17,10 @@ import {
   type MockRelay,
 } from "@/test/mock-relay";
 import { setBlockedRelays } from "@/services/blocked-relays";
-import { authRequiredForRead$ } from "@/services/relay-auth-required";
+import {
+  authRequiredForRead$,
+  setAuthPossible,
+} from "@/services/relay-auth-required";
 import { RESUME_OVERLAP_SECONDS } from "./resume-cursor";
 
 const OWNER = "a".repeat(64);
@@ -699,6 +702,7 @@ describe("a challenge followed by an empty EOSE is not an empty read", () => {
     const outcome = await requestEventsWithOutcome([r.url], [{ kinds: [1] }], {
       pool: pool(),
       store: null,
+      authGraceMs: 50,
     });
     expect(outcome.relays).toEqual({ [`${r.url}/`]: "auth-required" });
     expect(() => assertReadComplete(outcome)).toThrow(IncompleteRelayReadError);
@@ -711,6 +715,7 @@ describe("a challenge followed by an empty EOSE is not an empty read", () => {
     const first = await requestEventsWithOutcome([r.url], [{ kinds: [1] }], {
       pool: p,
       store: null,
+      authGraceMs: 0,
     });
     expect(first.relays[`${r.url}/`]).toBe("auth-required");
     await p.relays.get(`${r.url}/`)!.authenticate(sign(generateSecretKey()));
@@ -721,6 +726,48 @@ describe("a challenge followed by an empty EOSE is not an empty read", () => {
     });
     expect(outcome.relays).toEqual({ [`${r.url}/`]: "eose" });
     expect(assertReadComplete(outcome)).toEqual([]);
+  });
+
+  it("lets a one-shot wait for an authentication already under way", async () => {
+    // The challenge arrives with the socket and the empty EOSE milliseconds
+    // later; signing takes longer. Settling at once would report a refusal
+    // that the auth manager is about to repair.
+    const event = signedEvent();
+    const r = await relay({ kind: "challenge-then-empty", events: [event] });
+    const p = pool();
+    const key = generateSecretKey();
+    const pending = requestEventsWithOutcome([r.url], [{ kinds: [1] }], {
+      pool: p,
+      store: null,
+      authGraceMs: 5_000,
+    });
+    const target = await vi.waitFor(() => {
+      const found = p.relays.get(`${r.url}/`);
+      if (!found?.challenge) throw new Error("no challenge yet");
+      return found;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await target.authenticate(sign(key));
+    const outcome = await pending;
+    expect(outcome.relays).toEqual({ [`${r.url}/`]: "eose" });
+    expect(outcome.events.map((e) => e.id)).toEqual([event.id]);
+  });
+
+  it("reads it as empty when this client could not authenticate anyway", async () => {
+    // No signer, or the relay set to "never": nothing can repair the read,
+    // and a standing "authentication required" would be worse than "empty".
+    setAuthPossible(() => false);
+    try {
+      const r = await relay({ kind: "challenge-then-empty" });
+      const outcome = await requestEventsWithOutcome(
+        [r.url],
+        [{ kinds: [1] }],
+        { pool: pool(), store: null },
+      );
+      expect(outcome.relays).toEqual({ [`${r.url}/`]: "eose" });
+    } finally {
+      setAuthPossible(() => true);
+    }
   });
 
   it("still reads an empty EOSE without a challenge as a real empty", async () => {
