@@ -37,11 +37,19 @@ export interface EventDetailViewerProps {
  * Shows compact metadata header and rendered content
  */
 export function EventDetailViewer({ pointer }: EventDetailViewerProps) {
-  const { event, status } = useNostrEventState(pointer);
   // The relays the pointer itself names are where the event is most likely
   // to be; if they are holding reads back for authentication, that — not
   // "the event does not exist" — is the likely reason it is missing.
-  const askingForAuth = useRelaysAskingForAuth(pointer.relays ?? NO_RELAYS);
+  const { asking: askingForAuth, authenticated } = useRelaysAskingForAuth(
+    pointer.relays ?? NO_RELAYS,
+  );
+  // Authenticating to one of them asks again: the load that was refused has
+  // already finished and has nothing left to replay.
+  const { event, status } = useNostrEventState(
+    pointer,
+    undefined,
+    authenticated.join(" "),
+  );
   const [showJson, setShowJson] = useState(false);
   const { copy: copyBech32, copied: copiedBech32 } = useCopy();
   const { relays: relayStates } = useRelayState();
@@ -74,12 +82,11 @@ export function EventDetailViewer({ pointer }: EventDetailViewerProps) {
                 ? pointer.id
                 : `${pointer.kind}:${pointer.pubkey}:${pointer.identifier}`}
             </p>
-            {askingForAuth.length === 0 && (
-              <p className="text-xs">
-                None of the relays asked had it. It may have been deleted, or
-                live on relays this client does not know about.
-              </p>
-            )}
+            <p className="text-xs">
+              {askingForAuth.length === 0
+                ? "None of the relays asked had it. It may have been deleted, or live on relays this client does not know about."
+                : "None of the relays that answered had it."}
+            </p>
           </div>
         )}
         {askingForAuth.length > 0 && (

@@ -1,36 +1,58 @@
 import { useMemo } from "react";
-import { combineLatest, map, of, switchMap, type Observable } from "rxjs";
+import {
+  combineLatest,
+  distinctUntilChanged,
+  map,
+  of,
+  switchMap,
+  type Observable,
+} from "rxjs";
 import { use$ } from "applesauce-react/hooks";
 import type { Relay } from "applesauce-relay";
+import { normalizeURL } from "applesauce-core/helpers";
 import pool from "@/services/relay-pool";
 import { authRequiredForRead$ } from "@/services/relay-auth-required";
-import { normalizeRelayURL } from "@/lib/relay-url";
 
-/** Whether one relay is holding reads back until we authenticate. */
-function asksForAuth$(relay: Relay): Observable<boolean> {
+export interface RelayAuthState {
+  /** Unauthenticated relays holding reads back for authentication. */
+  asking: string[];
+  /** Relays whose socket is authenticated. */
+  authenticated: string[];
+}
+
+const NONE: RelayAuthState = { asking: [], authenticated: [] };
+
+type Verdict = "asking" | "authenticated" | null;
+
+function verdict$(relay: Relay): Observable<Verdict> {
   return combineLatest([relay.status$, authRequiredForRead$(relay)]).pipe(
-    map(
-      ([status, refused]) =>
-        !status.authenticated && (refused || status.challenge !== null),
-    ),
+    map(([status, refused]): Verdict => {
+      if (status.authenticated) return "authenticated";
+      return refused || status.challenge !== null ? "asking" : null;
+    }),
   );
 }
 
 /**
- * Which of `urls` are asking us to authenticate before they serve reads: a
+ * Which of `urls` are asking us to authenticate before they serve reads — a
  * REQ on the socket was refused `auth-required:`, or the relay sent an AUTH
- * challenge nobody answered — and the socket is not authenticated.
+ * challenge nobody answered, on an unauthenticated socket — and which are
+ * already authenticated.
  *
  * Only relays the pool already holds are considered: a relay nothing has
- * connected to has asked for nothing. Reactive, so a relay drops out of the
- * list as soon as the reader authenticates.
+ * connected to has asked for nothing. Reactive: a relay moves from `asking`
+ * to `authenticated` the moment the reader authenticates, which is what a
+ * caller keys a reload on.
  */
-export function useRelaysAskingForAuth(urls: readonly string[]): string[] {
+export function useRelaysAskingForAuth(
+  urls: readonly string[],
+): RelayAuthState {
   const key = useMemo(() => {
     const normalized = new Set<string>();
     for (const url of urls) {
       try {
-        normalized.add(normalizeRelayURL(url));
+        // The pool's own normalization, so the lookup below hits its keys.
+        normalized.add(normalizeURL(url));
       } catch {
         // A malformed hint names no relay.
       }
@@ -38,25 +60,40 @@ export function useRelaysAskingForAuth(urls: readonly string[]): string[] {
     return [...normalized].sort().join(" ");
   }, [urls]);
 
-  const asking = use$(() => {
+  const state = use$(() => {
     const wanted = key ? key.split(" ") : [];
-    if (wanted.length === 0) return of([] as string[]);
-    // Re-evaluated when relays join the pool: the loader usually creates
-    // them after this window mounts.
+    if (wanted.length === 0) return of(NONE);
     return pool.relays$.pipe(
-      switchMap((relays) => {
-        const present = wanted
+      // Every relay joining the pool emits; only ours matter. The loader
+      // usually creates them after the window mounts.
+      map((relays) =>
+        wanted
           .map((url) => relays.get(url))
-          .filter((relay): relay is Relay => !!relay);
-        if (present.length === 0) return of([] as string[]);
-        return combineLatest(present.map(asksForAuth$)).pipe(
-          map((flags) =>
-            present.filter((_, i) => flags[i]).map((relay) => relay.url),
-          ),
+          .filter((relay): relay is Relay => !!relay),
+      ),
+      distinctUntilChanged(
+        (a, b) => a.length === b.length && a.every((r, i) => r === b[i]),
+      ),
+      switchMap((present) => {
+        if (present.length === 0) return of(NONE);
+        return combineLatest(present.map(verdict$)).pipe(
+          map((verdicts) => ({
+            asking: present
+              .filter((_, i) => verdicts[i] === "asking")
+              .map((r) => r.url),
+            authenticated: present
+              .filter((_, i) => verdicts[i] === "authenticated")
+              .map((r) => r.url),
+          })),
         );
       }),
+      distinctUntilChanged(
+        (a, b) =>
+          a.asking.join(" ") === b.asking.join(" ") &&
+          a.authenticated.join(" ") === b.authenticated.join(" "),
+      ),
     );
   }, [key]);
 
-  return asking ?? [];
+  return state ?? NONE;
 }

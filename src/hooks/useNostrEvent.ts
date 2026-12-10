@@ -75,6 +75,9 @@ export type NostrEventStatus = "loading" | "found" | "not-found";
  * @param context - Optional context for relay hints:
  *   - string: pubkey of event author (backward compatible)
  *   - NostrEvent: full event with q/r/e/p tags (comprehensive relay selection)
+ * @param reloadKey - Load again whenever this changes. A finished load has
+ *   closed its REQs, so a relay that refused until the reader authenticated
+ *   is never asked again unless the caller says so.
  */
 export function useNostrEventState(
   pointer:
@@ -84,6 +87,7 @@ export function useNostrEventState(
     | { kind: number; pubkey: string; identifier: string }
     | undefined,
   context?: string | NostrEvent,
+  reloadKey?: string,
 ): { event: NostrEvent | undefined; status: NostrEventStatus } {
   const eventStore = useEventStore();
 
@@ -118,9 +122,8 @@ export function useNostrEventState(
   // Trigger event loading with appropriate loader
   // Use JSON.stringify for dependency to handle object changes
   const pointerKey = pointer
-    ? typeof pointer === "string"
-      ? pointer
-      : JSON.stringify(pointer)
+    ? (typeof pointer === "string" ? pointer : JSON.stringify(pointer)) +
+      (reloadKey ? `#${reloadKey}` : "")
     : null;
 
   useEffect(() => {
@@ -144,6 +147,7 @@ export function useNostrEventState(
       setSettledPointer(pointerKey),
     );
     return () => subscription.unsubscribe();
+    // `pointerKey` carries `reloadKey`, so a change of either reloads.
   }, [pointer, pointerKey, context]);
 
   // A settled flag from the PREVIOUS pointer must not be read as this one's

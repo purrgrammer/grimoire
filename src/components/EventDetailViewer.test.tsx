@@ -20,7 +20,7 @@ vi.mock("@/hooks/useNostrEvent", () => ({
   useNostrEventState: () => state,
 }));
 vi.mock("@/hooks/useRelaysAskingForAuth", () => ({
-  useRelaysAskingForAuth: () => asking,
+  useRelaysAskingForAuth: () => ({ asking, authenticated: [] }),
 }));
 
 import { EventDetailViewer } from "./EventDetailViewer";
@@ -52,6 +52,6 @@ describe("EventDetailViewer without the event", () => {
     const { container } = render(<EventDetailViewer pointer={pointer} />);
     expect(container.textContent).toContain("want authentication");
     expect(container.textContent).toContain("Authentication required");
-    expect(container.textContent).not.toContain("None of the relays asked");
+    expect(container.textContent).toContain("None of the relays that answered");
   });
 });

@@ -8,6 +8,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { Filter } from "nostr-tools";
+import { generateSecretKey } from "nostr-tools/pure";
+import { PrivateKeySigner } from "applesauce-signers";
 import pool from "@/services/relay-pool";
 import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 import { useRelaysAskingForAuth } from "./useRelaysAskingForAuth";
@@ -40,7 +42,28 @@ describe("useRelaysAskingForAuth", () => {
     const sub = ask(gated.url, { kinds: [1], authors: ["a".repeat(64)] });
 
     const { result } = renderHook(() => useRelaysAskingForAuth([gated.url]));
-    await waitFor(() => expect(result.current).toEqual([`${gated.url}/`]));
+    await waitFor(() =>
+      expect(result.current.asking).toEqual([`${gated.url}/`]),
+    );
+    sub.unsubscribe();
+  });
+
+  it("moves a relay to authenticated once the reader authenticates", async () => {
+    const gated = await relay({ kind: "nip42-gated" });
+    const sub = ask(gated.url, { kinds: [1], authors: ["a".repeat(64)] });
+    const { result } = renderHook(() => useRelaysAskingForAuth([gated.url]));
+    await waitFor(() => expect(result.current.asking).toHaveLength(1));
+
+    await pool
+      .relay(gated.url)
+      .authenticate(new PrivateKeySigner(generateSecretKey()));
+
+    await waitFor(() =>
+      expect(result.current).toEqual({
+        asking: [],
+        authenticated: [`${gated.url}/`],
+      }),
+    );
     sub.unsubscribe();
   });
 
@@ -49,7 +72,9 @@ describe("useRelaysAskingForAuth", () => {
     const sub = ask(refusing.url);
 
     const { result } = renderHook(() => useRelaysAskingForAuth([refusing.url]));
-    await waitFor(() => expect(result.current).toEqual([`${refusing.url}/`]));
+    await waitFor(() =>
+      expect(result.current.asking).toEqual([`${refusing.url}/`]),
+    );
     sub.unsubscribe();
   });
 
@@ -59,7 +84,7 @@ describe("useRelaysAskingForAuth", () => {
     await waitFor(() => expect(pool.relay(open.url).connected).toBe(true));
 
     const { result } = renderHook(() => useRelaysAskingForAuth([open.url]));
-    expect(result.current).toEqual([]);
+    expect(result.current.asking).toEqual([]);
     sub.unsubscribe();
   });
 
@@ -67,6 +92,6 @@ describe("useRelaysAskingForAuth", () => {
     const { result } = renderHook(() =>
       useRelaysAskingForAuth(["wss://never-asked.example"]),
     );
-    expect(result.current).toEqual([]);
+    expect(result.current).toEqual({ asking: [], authenticated: [] });
   });
 });
