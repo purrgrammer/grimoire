@@ -146,7 +146,6 @@ describe("countFromRelay", () => {
     );
     await vi.waitFor(() => expect(results).toHaveLength(1));
 
-    // eslint-disable-next-line no-restricted-syntax -- test: the counted relay
     await pool
       .relay(url)
       .authenticate(new PrivateKeySigner(generateSecretKey()));
