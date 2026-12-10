@@ -24,7 +24,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import type { NostrEvent } from "@/types/nostr";
 import { useRunNapplet } from "@/hooks/useRunNapplet";
-import { openHttpUrl } from "@/lib/safe-url";
+import { openHttpUrl, safeHref } from "@/lib/safe-url";
 
 function NappletFileRow({
   path,
@@ -115,7 +115,11 @@ function NappletDetailView({
         </Button>
         {source && (
           <Button variant="ghost" size="sm" asChild>
-            <a href={source} target="_blank" rel="noopener noreferrer">
+            <a
+              href={safeHref(source)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
               <Code className="size-3.5" />
               Source
             </a>

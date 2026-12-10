@@ -9,6 +9,7 @@ import { MarkdownContent } from "../MarkdownContent";
 import { CalendarStatusBadge } from "../calendar/CalendarStatusBadge";
 import { Label } from "@/components/ui/label";
 import { MapPin, Users, Hash, ExternalLink } from "lucide-react";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Detail renderer for Kind 31922 - Date-Based Calendar Event
@@ -132,7 +133,7 @@ export function CalendarDateEventDetailRenderer({
               {parsed.references.map((ref, i) => (
                 <li key={i}>
                   <a
-                    href={ref}
+                    href={safeHref(ref)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-accent hover:underline truncate block"

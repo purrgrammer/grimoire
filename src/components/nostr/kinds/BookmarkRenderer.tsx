@@ -5,6 +5,7 @@ import {
 } from "./BaseEventRenderer";
 import { RichText } from "../RichText";
 import { ExternalLink } from "lucide-react";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Renderer for Kind 39701 - Web Bookmarks (NIP-B0)
@@ -37,7 +38,7 @@ export function Kind39701Renderer({ event }: BaseEventProps) {
         {/* URL with external link icon */}
         {url && (
           <a
-            href={url}
+            href={safeHref(url)}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-2 text-muted-foreground hover:underline hover:decoration-dotted"

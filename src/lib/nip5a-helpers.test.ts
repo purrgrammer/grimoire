@@ -6,6 +6,7 @@ import {
   getNsiteOrigin,
   getNsiteGatewayUrl,
   getNsitePaths,
+  getNsiteServers,
 } from "./nip5a-helpers";
 import type { NostrEvent } from "@/types/nostr";
 
@@ -140,6 +141,32 @@ describe("getNsitePaths", () => {
     });
     expect(getNsitePaths(event)).toEqual([
       { path: "/index.html", hash: AGGREGATE },
+    ]);
+  });
+});
+
+describe("getNsiteServers scheme", () => {
+  it("drops servers that are not http(s)", () => {
+    const event = {
+      id: "ab".repeat(32),
+      pubkey: "cd".repeat(32),
+      created_at: 1,
+      kind: 15128,
+      tags: [
+        ["server", "javascript:alert(1)"],
+        ["server", "data:text/html,x"],
+        ["server", "vbscript:msgbox(1)"],
+        ["server", "java\tscript:alert(1)"],
+        ["server", "file:///etc/passwd"],
+        ["server", "https://blossom.example"],
+        ["server", "http://localhost:3000"],
+      ],
+      content: "",
+      sig: "ef".repeat(64),
+    } as NostrEvent;
+    expect(getNsiteServers(event)).toEqual([
+      "https://blossom.example",
+      "http://localhost:3000",
     ]);
   });
 });

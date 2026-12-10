@@ -5,6 +5,7 @@ import { Mic, AlertCircle, Play, RotateCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useBlobFallback } from "@/hooks/useBlobFallback";
 import { useMediaType } from "@/hooks/useMediaType";
+import { safeHref } from "@/lib/safe-url";
 
 interface MediaEmbedProps {
   url: string;
@@ -235,7 +236,7 @@ export function MediaEmbed({
             </button>
           )}
           <a
-            href={url}
+            href={safeHref(url)}
             target="_blank"
             rel="noopener noreferrer"
             className="px-3 py-1 text-xs text-primary underline hover:text-primary/80"
@@ -428,7 +429,7 @@ export function MediaEmbed({
     >
       <p className="text-sm text-muted-foreground">Unsupported media type</p>
       <a
-        href={url}
+        href={safeHref(url)}
         target="_blank"
         rel="noopener noreferrer"
         className="text-xs text-primary underline hover:text-primary/80 break-all"

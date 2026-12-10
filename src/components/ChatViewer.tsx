@@ -155,6 +155,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { cn } from "@/lib/utils";
 import { selectedItemProps } from "@/hooks/useKeyboardSelection";
 import { useChatMessageKeys } from "./chat/useChatMessageKeys";
+import { safeHref } from "@/lib/safe-url";
 
 interface ChatViewerProps {
   protocol: ChatProtocol;
@@ -2899,7 +2900,7 @@ function ExternalRootHeader({
       {icon}
       {href ? (
         <a
-          href={href}
+          href={safeHref(href)}
           target="_blank"
           rel="noopener noreferrer"
           className="text-sm font-medium hover:underline truncate"

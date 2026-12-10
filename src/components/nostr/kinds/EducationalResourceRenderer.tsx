@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { UserName } from "@/components/nostr/UserName";
 import { ExternalLink } from "lucide-react";
 import { formatLanguageName } from "@/lib/locale-utils";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Feed renderer for Kind 30142 - Educational Resource (AMB)
@@ -50,7 +51,7 @@ export function EducationalResourceRenderer({ event }: BaseEventProps) {
         {/* Primary URL */}
         {primaryUrl && (
           <a
-            href={primaryUrl}
+            href={safeHref(primaryUrl)}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-2 text-muted-foreground hover:underline hover:decoration-dotted"

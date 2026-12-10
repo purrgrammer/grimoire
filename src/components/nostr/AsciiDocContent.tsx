@@ -15,6 +15,7 @@ import {
 import { MediaEmbed } from "./MediaEmbed";
 import { CodeBlock } from "./MarkdownContent";
 import { Mention } from "./RichText/Mention";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Renders AsciiDoc content — NKBIP-01 publication sections (kind 30041) and,
@@ -173,7 +174,7 @@ function InlineNode({ node }: { node: AsciiDocInline }) {
     case "link":
       return (
         <a
-          href={node.url}
+          href={safeHref(node.url)}
           target="_blank"
           rel="noopener noreferrer"
           className="text-accent underline decoration-dotted break-all"

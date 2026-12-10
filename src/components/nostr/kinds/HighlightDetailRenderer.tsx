@@ -15,6 +15,7 @@ import { formatTimestamp } from "@/hooks/useLocale";
 import { RichText } from "../RichText";
 import { HighlightedContext } from "../HighlightedContext";
 import { splitHighlightContext } from "@/lib/highlight-context";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Detail renderer for Kind 9802 - Highlight
@@ -111,7 +112,7 @@ export function Kind9802DetailRenderer({ event }: { event: NostrEvent }) {
             Source
           </div>
           <a
-            href={sourceUrl}
+            href={safeHref(sourceUrl)}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-2 text-sm text-accent underline decoration-dotted break-all"

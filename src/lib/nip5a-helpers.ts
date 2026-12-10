@@ -1,6 +1,7 @@
 import type { NostrEvent } from "@/types/nostr";
 import { getTagValue, getOrComputeCachedValue } from "applesauce-core/helpers";
 import { nip19 } from "nostr-tools";
+import { safeHttpUrl } from "@/lib/safe-url";
 
 /**
  * NIP-5A Helper Functions
@@ -80,12 +81,17 @@ export function getNsitePaths(event: NostrEvent): NsitePath[] {
 }
 
 /**
- * Get all blossom server hints from a site manifest event
+ * Get all blossom server hints from a site manifest event.
+ *
+ * A Blossom server is always http(s); these strings reach links, fetches and
+ * `window.open`, so any other scheme is dropped here, at the source.
  */
 export function getNsiteServers(event: NostrEvent): string[] {
   return getOrComputeCachedValue(event, NsiteServersSymbol, () => [
     ...new Set(
-      event.tags.filter((t) => t[0] === "server" && t[1]).map((t) => t[1]),
+      event.tags
+        .filter((t) => t[0] === "server" && safeHttpUrl(t[1]))
+        .map((t) => t[1]),
     ),
   ]);
 }

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { useCopy } from "@/hooks/useCopy";
 import { cn } from "@/lib/utils";
+import { safeHref } from "@/lib/safe-url";
 import {
   buildPaymentUri,
   getPaymentBareAddress,
@@ -181,6 +182,7 @@ export function PaymentTargetDialog({
 
           {uri && (
             <Button asChild variant="outline" className="w-full">
+              {/* eslint-disable-next-line no-restricted-syntax -- buildPaymentUri: a fixed wallet scheme from PAYMENT_TYPES + an encoded address */}
               <a href={uri} target="_blank" rel="noopener noreferrer">
                 <ExternalLink className="size-4" />
                 Open in wallet
@@ -241,7 +243,7 @@ export function PaymentTargetRow({
   if (href) {
     return (
       <a
-        href={href}
+        href={safeHref(href)}
         target="_blank"
         rel="noopener noreferrer"
         title={title}

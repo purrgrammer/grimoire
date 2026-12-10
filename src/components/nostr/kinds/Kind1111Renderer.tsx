@@ -21,6 +21,7 @@ import {
   type CommentScope,
 } from "@/lib/nip22-helpers";
 import { ExternalIdentifierInline } from "../ExternalIdentifierDisplay";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Convert CommentPointer to pointer format for useNostrEvent
@@ -87,7 +88,7 @@ function ScopeRow({
   if (href) {
     return (
       <a
-        href={href}
+        href={safeHref(href)}
         target="_blank"
         rel="noopener noreferrer"
         className={`${base} text-muted-foreground underline decoration-dotted hover:text-foreground transition-colors`}

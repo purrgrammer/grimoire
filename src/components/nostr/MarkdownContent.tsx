@@ -10,6 +10,7 @@ import { CodeCopyButton } from "@/components/CodeCopyButton";
 import { useCopy } from "@/hooks/useCopy";
 import { useAddWindow } from "@/core/state";
 import { parseNostrMentionHref } from "@/lib/nostr-mention-href";
+import { resolveHttpUrl, safeHref } from "@/lib/safe-url";
 import type { NostrEvent } from "@/types/nostr";
 
 /**
@@ -82,7 +83,7 @@ function NostrMention({
 function NostrHrefLink({ href }: { href: string }) {
   return (
     <a
-      href={href}
+      href={safeHref(href, NOSTR_SCHEME)}
       className="text-accent underline decoration-dotted break-all"
       target="_blank"
       rel="noopener noreferrer"
@@ -140,6 +141,10 @@ export interface MarkdownContentProps {
 }
 
 // Stable module-level constants — never recreated between renders
+const NOSTR_SCHEME = ["nostr:"];
+// mailto: is the one non-web scheme react-markdown passes that a reader
+// clicks on purpose; irc/xmpp links render as text.
+const LINK_SCHEMES = ["https:", "http:", "mailto:"];
 const REMARK_PLUGINS = [remarkGfm, remarkNostrMentions];
 
 function urlTransform(url: string) {
@@ -158,27 +163,9 @@ export function MarkdownContent({
 }: MarkdownContentProps) {
   const addWindow = useAddWindow();
 
-  // Helper to resolve relative URLs using canonical URL as base
+  // Resolve relative URLs against the canonical URL; http(s) results only
   const resolveUrl = useCallback(
-    (url: string): string | null => {
-      // If it's already absolute, return as-is
-      if (url.match(/^https?:\/\//)) {
-        return url;
-      }
-
-      // If we have a canonical URL, try to resolve relative URLs
-      if (canonicalUrl) {
-        try {
-          return new URL(url, canonicalUrl).toString();
-        } catch {
-          console.warn("Failed to resolve relative URL:", url);
-          return null;
-        }
-      }
-
-      // No canonical URL and it's relative - can't resolve
-      return null;
-    },
+    (url: string): string | null => resolveHttpUrl(url, canonicalUrl) ?? null,
     [canonicalUrl],
   );
 
@@ -253,10 +240,12 @@ export function MarkdownContent({
           }
         }
 
-        // Regular links with break-all for long URLs
+        // Regular links with break-all for long URLs. react-markdown's own
+        // transform already drops script schemes; this also refuses data:,
+        // and resolves a relative link against the article's site, not ours.
         return (
           <a
-            href={href}
+            href={safeHref(href, LINK_SCHEMES) ?? resolveUrl(href) ?? undefined}
             className="text-accent underline decoration-dotted break-all"
             target="_blank"
             rel="noopener noreferrer"

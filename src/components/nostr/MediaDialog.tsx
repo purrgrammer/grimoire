@@ -8,6 +8,7 @@ import {
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useMediaType } from "@/hooks/useMediaType";
 import type { MediaType } from "@/lib/media-type";
+import { safeHref } from "@/lib/safe-url";
 
 interface MediaDialogProps {
   open: boolean;
@@ -82,7 +83,7 @@ function DialogMedia({
         Unable to preview this media type
       </p>
       <a
-        href={url}
+        href={safeHref(url)}
         target="_blank"
         rel="noopener noreferrer"
         className="text-primary underline text-sm mt-2 inline-block"

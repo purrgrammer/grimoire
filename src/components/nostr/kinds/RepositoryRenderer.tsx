@@ -10,6 +10,7 @@ import {
   getWebUrls,
 } from "@/lib/nip34-helpers";
 import { getReplaceableIdentifier } from "applesauce-core/helpers";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Renderer for Kind 30617 - Repository
@@ -55,7 +56,7 @@ export function RepositoryRenderer({ event }: BaseEventProps) {
             {/* First Web URL */}
             {webUrls.length > 0 && (
               <a
-                href={webUrls[0]}
+                href={safeHref(webUrls[0])}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1 text-muted-foreground underline decoration-dotted cursor-crosshair line-clamp-1"

@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { safeHref } from "@/lib/safe-url";
 
 interface PlainLinkProps {
   url: string;
@@ -17,7 +18,7 @@ export function PlainLink({ url, className }: PlainLinkProps) {
 
   return (
     <a
-      href={url}
+      href={safeHref(url)}
       target="_blank"
       rel="noopener noreferrer"
       className={cn(

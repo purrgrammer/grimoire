@@ -3,6 +3,7 @@ import { useProfile } from "@/hooks/useProfile";
 import { UserName } from "../UserName";
 import Nip05 from "../nip05";
 import { RichText } from "../RichText";
+import { safeHref } from "@/lib/safe-url";
 
 /**
  * Renderer for Kind 0 - Profile Metadata
@@ -47,7 +48,7 @@ export function Kind0Renderer({ event }: BaseEventProps) {
           {/* Website */}
           {website && (
             <a
-              href={website}
+              href={safeHref(website)}
               target="_blank"
               rel="noopener noreferrer"
               className="text-xs text-accent hover:underline break-all"

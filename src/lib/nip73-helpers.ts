@@ -14,6 +14,7 @@
 import type { LucideIcon } from "lucide-react";
 
 import { getMempoolTxUrl, isTxid } from "@/lib/mempool";
+import { safeHref } from "@/lib/safe-url";
 import {
   Globe,
   Podcast,
@@ -178,9 +179,11 @@ export function getExternalIdentifierHref(
     if (isTxid(txid)) return getMempoolTxUrl(txid);
   }
 
-  if (hint) return hint;
+  // The hint is tag text: only an http(s) one may become a link.
+  const safeHint = safeHref(hint);
+  if (safeHint) return safeHint;
   if (iValue.startsWith("http://") || iValue.startsWith("https://"))
-    return iValue;
+    return safeHref(iValue);
 
   // Book catalogues carry no hint of their own but have stable URL schemes
   if (iValue.startsWith("openlibrary:")) {
