@@ -24,6 +24,7 @@ import {
   _forgetGuestbookCursorMemoryForTests,
   _resetGuestbookCursorsForTests,
   _resetPlaneSweepForTests,
+  GUESTBOOK_CURSOR_OVERLAP_SECONDS,
   guestbookScopeKey,
   sweepGuestbook,
 } from "./plane-sync";
@@ -127,7 +128,37 @@ describe("sweepGuestbook", () => {
     const asks = relay.reqFilters();
     expect(asks).toHaveLength(2);
     expect(asks[0].since).toBeUndefined();
-    expect(asks[1].since).toBe(NOW - 300);
+    expect(asks[1].since).toBe(NOW - 300 - GUESTBOOK_CURSOR_OVERLAP_SECONDS);
+  });
+
+  it("reads a late arrival stamped just under the cursor", async () => {
+    // `created_at` is the author's clock, not arrival time: a Join minted a
+    // few seconds before the newest one we read can reach the relay after the
+    // sweep. Resuming at exactly the cursor would never serve it.
+    const events = [await joinWrap(NOW - 300)];
+    relay = await startMockRelay({ kind: "paged", events });
+    pool = new RelayPool();
+    const c = community([relay.url]);
+    await sweepGuestbook(c, { pool });
+
+    events.push(await joinWrap(NOW - 330));
+    const fresh = await sweepGuestbook(c, { pool });
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0].createdAt).toBe(NOW - 330);
+    expect(await queryPlane(c.idHex, "guestbook")).toHaveLength(2);
+  });
+
+  it("does not hand back, or re-open, what the overlap re-serves", async () => {
+    const events = [await joinWrap(NOW - 300)];
+    relay = await startMockRelay({ kind: "paged", events });
+    pool = new RelayPool();
+    const c = community([relay.url]);
+    expect(await sweepGuestbook(c, { pool })).toHaveLength(1);
+
+    const onFresh = vi.fn();
+    const fresh = await sweepGuestbook(c, { pool, onFresh });
+    expect(fresh).toEqual([]);
+    expect(onFresh).not.toHaveBeenCalled();
   });
 
   it("pages PAST the relay's per-filter limit, unlike armada", async () => {
@@ -183,7 +214,9 @@ describe("sweepGuestbook", () => {
     // would never execute.
     _forgetGuestbookCursorMemoryForTests();
     await sweepGuestbook(c, { pool });
-    expect(relay.reqFilters()[1].since).toBe(NOW - 300);
+    expect(relay.reqFilters()[1].since).toBe(
+      NOW - 300 - GUESTBOOK_CURSOR_OVERLAP_SECONDS,
+    );
   });
 
   it("re-baselines on an epoch advance — a cursor from the old read scope cannot gate it", async () => {
@@ -268,7 +301,9 @@ describe("sweepGuestbook", () => {
 
     expect(await sweepGuestbook(c, { pool })).toHaveLength(0);
     await sweepGuestbook(c, { pool });
-    expect(relay.reqFilters()[1].since).toBe(NOW - 200);
+    expect(relay.reqFilters()[1].since).toBe(
+      NOW - 200 - GUESTBOOK_CURSOR_OVERLAP_SECONDS,
+    );
   });
 
   it("re-asks behind the auth gate after a refused read", async () => {

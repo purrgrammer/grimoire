@@ -875,6 +875,23 @@ function loadGuestbookCursors(): Promise<void> {
  * cursor past `now`, and every later REQ opening with `since > now` goes deaf on
  * that relay forever, because the cursor is durable.
  */
+/**
+ * How far behind its cursor a Guestbook sweep re-asks, in seconds — the wire's
+ * `CURSOR_OVERLAP_SECONDS` (concord-wire.ts), for the same reason: `created_at`
+ * is the author's clock, so an entry stamped just under the newest one read can
+ * reach the relay after the sweep, and `since: cursor` would never serve it.
+ * What the overlap re-serves is skipped by wrap id (`guestbookOverlapIds`).
+ */
+export const GUESTBOOK_CURSOR_OVERLAP_SECONDS = 60;
+
+/**
+ * Per scope, the wraps already read inside the overlap window, so a re-served
+ * one is neither decrypted again (this path has no seen-memo) nor handed to
+ * `onFresh` twice. In memory: after a cold launch the window is re-opened once,
+ * which `writeOpened` absorbs (rows are keyed by rumor id).
+ */
+const guestbookOverlapIds = new Map<string, Map<string, number>>();
+
 function advanceGuestbookCursor(scope: string, createdAt: number): void {
   const next = Math.min(createdAt, Math.floor(Date.now() / 1000));
   const prev = guestbookCursors.get(scope) ?? 0;
@@ -900,6 +917,7 @@ export async function _resetGuestbookCursorsForTests(): Promise<void> {
  */
 export function _forgetGuestbookCursorMemoryForTests(): void {
   guestbookCursors.clear();
+  guestbookOverlapIds.clear();
   guestbookCursorsLoaded = undefined;
 }
 
@@ -946,8 +964,11 @@ async function runGuestbookScope(
     kinds: [KIND_WRAP],
     authors: pubkeys,
     limit: paging.pageLimit,
-    ...(since ? { since } : {}),
+    ...(since
+      ? { since: Math.max(0, since - GUESTBOOK_CURSOR_OVERLAP_SECONDS) }
+      : {}),
   };
+  const known = guestbookOverlapIds.get(scope) ?? new Map<string, number>();
 
   // PAGED, unlike armada, which takes page one and stops.
   //
@@ -964,8 +985,15 @@ async function runGuestbookScope(
   let newest = 0;
   let failed = false;
 
-  const ingest = async (batch: NostrEvent[]) => {
-    for (const wrap of batch) newest = Math.max(newest, wrap.created_at);
+  const read = new Map<string, number>();
+  const ingest = async (page: NostrEvent[]) => {
+    for (const wrap of page) {
+      newest = Math.max(newest, wrap.created_at);
+      read.set(wrap.id, wrap.created_at);
+    }
+    // Re-served by the overlap, or by the retry behind the auth gate below.
+    const batch = page.filter((wrap) => !known.has(wrap.id));
+    if (batch.length === 0) return;
     const opened = await openPlaneWraps(batch, groups);
     // A page that decrypted to NOTHING still advances the cursor, as in armada.
     // The guestbook address is member-derivable, so any member can mint wraps
@@ -977,8 +1005,10 @@ async function runGuestbookScope(
     const written = await writeOpened(community.idHex, opened, "guestbook", {
       refounded: community.rootEpoch > 0n,
     });
-    if (written.ok) fresh.push(...opened);
-    else failed = true;
+    if (written.ok) {
+      fresh.push(...opened);
+      for (const wrap of batch) known.set(wrap.id, wrap.created_at);
+    } else failed = true;
   };
 
   let outcome = await pageScope(relayUrl, filter, ingest, opts.pool);
@@ -1004,6 +1034,12 @@ async function runGuestbookScope(
   if (failed || outcome.truncated) return fresh;
 
   advanceGuestbookCursor(scope, newest);
+  // Keep only what the next sweep's overlap can re-serve.
+  const floor =
+    (guestbookCursors.get(scope) ?? newest) - GUESTBOOK_CURSOR_OVERLAP_SECONDS;
+  for (const [id, createdAt] of read) known.set(id, createdAt);
+  for (const [id, createdAt] of known) if (createdAt < floor) known.delete(id);
+  guestbookOverlapIds.set(scope, known);
   if (fresh.length > 0) opts.onFresh?.(fresh);
   return fresh;
 }
