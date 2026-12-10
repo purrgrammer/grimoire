@@ -109,6 +109,25 @@ describe("useNostrEventState", () => {
     await waitFor(() => expect(result.current.status).toBe("found"));
   });
 
+  it("asks again when the reload key changes after not-found", async () => {
+    // A relay that refused until the reader authenticated: the finished load
+    // closed its REQs, so only a new load reaches the relay again.
+    const pointer = { id: "a".repeat(64) };
+    const { result, rerender } = renderHook(
+      ({ key }: { key: string }) => useNostrEventState(pointer, undefined, key),
+      { wrapper, initialProps: { key: "" } },
+    );
+    loaderSubject.complete();
+    await waitFor(() => expect(result.current.status).toBe("not-found"));
+
+    loaderSubject = new Subject<NostrEvent>();
+    rerender({ key: "wss://gated.example/" });
+
+    expect(result.current.status).toBe("loading");
+    loaderSubject.complete();
+    await waitFor(() => expect(result.current.status).toBe("not-found"));
+  });
+
   it("stays loading for no pointer", () => {
     const { result } = renderHook(() => useNostrEventState(undefined), {
       wrapper,
