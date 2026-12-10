@@ -28,7 +28,13 @@ describe("buildAppCsp", () => {
   const d = directives(buildAppCsp());
 
   it("runs script from grimoire's own origin only", () => {
-    expect(d.get("script-src")).toEqual(["'self'", "'wasm-unsafe-eval'"]);
+    expect(d.get("script-src")).toEqual([
+      "'self'",
+      "'wasm-unsafe-eval'",
+      "chrome-extension:",
+      "moz-extension:",
+      "safari-web-extension:",
+    ]);
     expect(d.get("object-src")).toEqual(["'none'"]);
     expect(d.get("base-uri")).toEqual(["'self'"]);
     expect(d.get("default-src")).toEqual(["'self'"]);
@@ -39,7 +45,10 @@ describe("buildAppCsp", () => {
     const src = directives(script).get("script-src")!;
     expect(src).not.toContain("'unsafe-inline'");
     expect(src).not.toContain("'unsafe-eval'");
-    expect(src.filter((s) => !s.startsWith("'"))).toEqual([]);
+    // No web host: only grimoire's origin and installed extensions' files.
+    expect(
+      src.filter((s) => !s.startsWith("'") && !s.endsWith("-extension:")),
+    ).toEqual([]);
     expect(src).not.toContain("https:");
   });
 

@@ -47,6 +47,11 @@ export interface AppCspOptions {
 }
 
 const VERCEL_TOOLBAR = "https://vercel.live";
+const EXTENSION_SCHEMES = [
+  "chrome-extension:",
+  "moz-extension:",
+  "safari-web-extension:",
+];
 
 /** The nsite frame source for `frame-src`, or nothing if it is unusable. */
 function nsiteFrameSource(origin: string | undefined): string[] {
@@ -66,7 +71,17 @@ export function buildAppCsp(options: AppCspOptions = {}): string {
   return [
     "default-src 'self'",
     // WebAssembly: scroll programs and RNNoise. Not 'unsafe-eval'.
-    ["script-src 'self' 'wasm-unsafe-eval'", ...toolbar, ...hashes].join(" "),
+    // NIP-07 signers inject their provider as a <script> whose src is the
+    // extension's own resource. Chrome exempts extensions from page CSP;
+    // Firefox and Safari are not guaranteed to, and a refused provider is a
+    // login that silently never appears. These schemes reach only resources
+    // an installed extension exposes, never anything a page or relay hosts.
+    [
+      "script-src 'self' 'wasm-unsafe-eval'",
+      ...EXTENSION_SCHEMES,
+      ...toolbar,
+      ...hashes,
+    ].join(" "),
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' https: http: data: blob:",
     "media-src 'self' https: http: data: blob:",
