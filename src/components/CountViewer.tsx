@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useId } from "react";
 import {
   Loader2,
   AlertCircle,
@@ -11,6 +11,7 @@ import {
   ChevronDown,
   Ban,
   ShieldAlert,
+  ChevronRight,
 } from "lucide-react";
 import { useGrimoire } from "@/core/state";
 import { useNostrEvent } from "@/hooks/useNostrEvent";
@@ -100,6 +101,10 @@ function useCount(filter: NostrFilter, relays: string[]) {
 }
 
 function RelayResultRow({ result }: { result: RelayCountResult }) {
+  // Auth detail is collapsed to one word per row; the reason and the
+  // Authenticate button open on demand. Not persisted.
+  const [authOpen, setAuthOpen] = useState(false);
+  const authDetailsId = useId();
   const statusIcon = useMemo(() => {
     switch (result.status) {
       case "loading":
@@ -120,42 +125,62 @@ function RelayResultRow({ result }: { result: RelayCountResult }) {
   }, [result.status]);
 
   return (
-    <div className="flex items-center justify-between py-2 px-4 hover:bg-muted/30">
-      <div className="flex items-center gap-2">
-        {statusIcon}
-        <RelayLink url={result.url} className="text-sm" />
-      </div>
+    <div className="py-2 px-4 hover:bg-muted/30">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          {statusIcon}
+          <RelayLink url={result.url} className="text-sm" />
+        </div>
 
-      <div className="flex items-center gap-2">
-        {result.status === "success" && (
-          <span className="font-mono text-lg font-semibold tabular-nums">
-            {result.count?.toLocaleString()}
-          </span>
-        )}
-        {result.status === "unsupported" && (
-          <span className="text-sm text-yellow-600 dark:text-yellow-400">
-            {result.error}
-          </span>
-        )}
-        {result.status === "error" && (
-          <Tooltip>
-            <TooltipTrigger>
-              <span className="text-sm text-destructive truncate max-w-48">
-                {result.error}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>{result.error}</TooltipContent>
-          </Tooltip>
-        )}
-        {result.status === "loading" && (
-          <span className="text-sm text-muted-foreground">counting...</span>
-        )}
-        {result.status === "auth-required" && (
-          <span className="text-sm text-muted-foreground">
-            <CountAuthRequired result={result} />
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {result.status === "success" && (
+            <span className="font-mono text-lg font-semibold tabular-nums">
+              {result.count?.toLocaleString()}
+            </span>
+          )}
+          {result.status === "unsupported" && (
+            <span className="text-sm text-yellow-600 dark:text-yellow-400">
+              {result.error}
+            </span>
+          )}
+          {result.status === "error" && (
+            <Tooltip>
+              <TooltipTrigger>
+                <span className="text-sm text-destructive truncate max-w-48">
+                  {result.error}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>{result.error}</TooltipContent>
+            </Tooltip>
+          )}
+          {result.status === "loading" && (
+            <span className="text-sm text-muted-foreground">counting...</span>
+          )}
+          {result.status === "auth-required" && (
+            <button
+              type="button"
+              aria-expanded={authOpen}
+              aria-controls={authDetailsId}
+              onClick={() => setAuthOpen((open) => !open)}
+              className="flex items-center gap-1 text-sm text-yellow-600 dark:text-yellow-400 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {result.unanswered ? "no answer · needs auth" : "needs auth"}
+              <ChevronRight
+                aria-hidden
+                className={`size-3 transition-transform ${authOpen ? "rotate-90" : ""}`}
+              />
+            </button>
+          )}
+        </div>
       </div>
+      {result.status === "auth-required" && authOpen && (
+        <div
+          id={authDetailsId}
+          className="pt-1 pl-6 text-xs text-muted-foreground"
+        >
+          <CountAuthRequired result={result} />
+        </div>
+      )}
     </div>
   );
 }
