@@ -127,6 +127,8 @@ function whenAuthenticated(url: string, ms: number): Promise<boolean> {
   if (relay.authenticated) return Promise.resolve(true);
   if (!relay.challenge || ms <= 0 || !canAuthenticate(url))
     return Promise.resolve(false);
+  // The subject holds the LAST verdict on this socket; only a new one counts.
+  const before = relay.authenticationResponse;
   return firstValueFrom(
     merge(
       relay.authenticated$.pipe(
@@ -135,7 +137,10 @@ function whenAuthenticated(url: string, ms: number): Promise<boolean> {
       ),
       // A refused AUTH is final for this read: nothing more will happen.
       relay.authenticationResponse$.pipe(
-        filter((response) => response !== null && !response.ok),
+        filter(
+          (response) =>
+            response !== null && response !== before && !response.ok,
+        ),
         map(() => false),
       ),
     ).pipe(timeout({ first: ms, with: () => of(false) })),

@@ -454,6 +454,13 @@ export function streamWithEose(
     // it holds: its REQ is re-issued then.
     const authSub = new Subscription();
     for (const relay of relays) {
+      // A reconnect re-sends the REQ inside applesauce, on a socket that has
+      // not authenticated yet; what was true when the stream started is not.
+      authSub.add(
+        relay.connected$.subscribe((connected) => {
+          if (!connected) authedAtReq.set(relay.url, false);
+        }),
+      );
       authSub.add(
         combineLatest([
           authRequiredForRead$(relay),
