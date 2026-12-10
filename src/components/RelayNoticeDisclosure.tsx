@@ -29,7 +29,6 @@ export function RelayNoticeDisclosure({
 
   return (
     <div
-      role="status"
       className={cn(
         "border-b px-3 py-1 text-xs text-muted-foreground",
         className,
@@ -39,6 +38,8 @@ export function RelayNoticeDisclosure({
         type="button"
         aria-expanded={open}
         aria-controls={detailsId}
+        // The summary truncates in a narrow pane; the full line on hover.
+        title={typeof summary === "string" ? summary : undefined}
         onClick={() => setOpen((value) => !value)}
         className="flex w-full min-w-0 items-center gap-1.5 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
@@ -50,7 +51,11 @@ export function RelayNoticeDisclosure({
           )}
         />
         <Icon aria-hidden className="size-3 shrink-0 text-yellow-500" />
-        <span className="truncate">{summary}</span>
+        {/* Only the summary is a live region: the details inserted on
+            expand were just asked for, and need not be announced again. */}
+        <span role="status" className="truncate">
+          {summary}
+        </span>
       </button>
       {open && (
         <div id={detailsId} className="pb-1 pl-[1.125rem] pt-1">
