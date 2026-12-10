@@ -147,6 +147,11 @@ const NOSTR_SCHEME = ["nostr:"];
 const LINK_SCHEMES = ["https:", "http:", "mailto:"];
 const REMARK_PLUGINS = [remarkGfm, remarkNostrMentions];
 
+/** A link's href: http(s)/mailto as written, or resolved against the base. */
+function linkHref(href: string, base: string | null): string | undefined {
+  return safeHref(href, LINK_SCHEMES) ?? resolveHttpUrl(href, base);
+}
+
 function urlTransform(url: string) {
   if (url.startsWith("nostr:")) return url;
   return defaultUrlTransform(url);
@@ -245,7 +250,7 @@ export function MarkdownContent({
         // and resolves a relative link against the article's site, not ours.
         return (
           <a
-            href={safeHref(href, LINK_SCHEMES) ?? resolveUrl(href) ?? undefined}
+            href={linkHref(href, canonicalUrl)}
             className="text-accent underline decoration-dotted break-all"
             target="_blank"
             rel="noopener noreferrer"
@@ -312,7 +317,7 @@ export function MarkdownContent({
       ),
       hr: () => <hr className="my-4" />,
     }),
-    [resolveUrl, addWindow, sourceEvent],
+    [resolveUrl, canonicalUrl, addWindow, sourceEvent],
   );
 
   return (

@@ -149,10 +149,20 @@ describe("safe URLs still link", () => {
     ]);
   });
 
-  it("keeps an AsciiDoc https link", () => {
+  it("keeps an AsciiDoc https or mailto link", () => {
     const { container } = render(
-      <AsciiDocContent content="See link:https://a.example/doc[here]." />,
+      <AsciiDocContent content="See link:https://a.example/doc[here] or link:mailto:a@b.example[mail]." />,
     );
-    expect(hrefs(container)).toEqual(["https://a.example/doc"]);
+    expect(hrefs(container)).toEqual([
+      "https://a.example/doc",
+      "mailto:a@b.example",
+    ]);
+  });
+
+  it("keeps a markdown link to a nostr: URI that is not an identifier", () => {
+    const { container } = render(
+      <MarkdownContent content="[x](nostr:not-an-identifier)" />,
+    );
+    expect(hrefs(container)).toEqual(["nostr:not-an-identifier"]);
   });
 });
