@@ -119,40 +119,37 @@ interface ListWrite {
   /**
    * What to write instead when {@link list} does not fit in one event.
    *
-   * Only the convergence half of a write is ever optional: carrying the other
-   * generation's memberships across is worth an event, never a refused join.
+   * Only the migration half of a write is ever optional: carrying the retired
+   * List's memberships into the first fragment is worth an event, never a
+   * refused join. They stay readable in the retired List either way.
    */
   ifTooLarge?: CommunityList;
 }
 
 /**
- * Which documents this join rewrites, and what each of them says afterwards.
+ * Which fragment this join rewrites, and what it says afterwards.
  *
- * A member can hold BOTH generations at once — armada writes the retired
- * single-event List, other clients write §8 fragments — and a join that lands
- * in only one of them is invisible in whatever reads the other. Every reader
- * unions across generations, so writing to both is not duplication with a cost:
- * it is how the two documents stop drifting apart.
+ * Grimoire writes only the §8 fragmented List (kind 33302). The retired
+ * single-event List (13302) is still READ and unioned like any other copy, but
+ * never written: the owner retired the write, and a membership that lives only
+ * there reaches the fragments by riding in the joined entry's snapshot (§8: a
+ * writer MUST build its snapshot from what it read).
  *
- * The two are not filled the same way, and that asymmetry is the point:
+ * - **Fragments held:** the page that already holds the membership, else the
+ *   freshest page, takes the joined entry. Its OWN page plus the join and
+ *   nothing else: §8 scopes a one-membership write to one fragment.
+ * - **No fragment held:** fragment `"0"` with `frags: 1`, which a reader needs
+ *   (CORD-02 §8; the reference decoder refuses a fragment without it). When the
+ *   member held a retired List, it migrates whole into that first fragment,
+ *   since a fresh fragment generation has nothing else to lose; if the union
+ *   does not fit one event, the fragment carries the join alone and the
+ *   retired List keeps the rest, still read.
  *
- * - The **retired List** is one document for everything, so it takes the whole
- *   cross-generation union. That is the convergence move — a membership living
- *   only in a fragment reaches armada by riding here.
- * - A **fragment** is §8's answer to one event being too small, so it takes its
- *   OWN page plus the new entry and nothing else. Folding the union into a page
- *   would undo the packing and walk it into the relay's refusal line.
- *
- * A member with no List at all gets the retired kind, which is what the
- * ecosystem reads today; one holding only fragments gets a fragment, because
- * re-minting a generation they have migrated off is not this client's call.
- *
- * Whichever documents are written, the joined membership itself is ONE entry
- * built from every copy read (§8: a writer MUST build its snapshot from what it
- * read — every channel key, every unknown field) plus the bundle, with `rev`
- * stamped against the newest copy ({@link reviseEntry}). The join ranks below
- * every copy read, so at an equal epoch the read snapshot is the base and the
- * bundle only adds to it; a bundle at a fresher epoch still wins outright.
+ * The joined membership itself is ONE entry built from every copy read plus
+ * the bundle, with `rev` stamped against the newest copy ({@link reviseEntry}).
+ * The join ranks below every copy read, so at an equal epoch the read snapshot
+ * is the base and the bundle only adds to it; a bundle at a fresher epoch still
+ * wins outright.
  */
 /** What one List write does to one membership. */
 export type ListChange =
@@ -169,7 +166,9 @@ function planWrites(
   const entry = change.entry;
   const justJoined: CommunityList = { entries: [entry], tombstones: [] };
   if (slots.length === 0) {
-    return [{ kind: KIND_COMMUNITY_LIST_LEGACY, d: "", list: justJoined }];
+    return [
+      { kind: KIND_COMMUNITY_LIST, d: "0", list: { ...justJoined, frags: 1 } },
+    ];
   }
 
   // Fragments outrank the retired generation at equal epoch and revision, as
@@ -197,21 +196,16 @@ function planWrites(
   });
 
   const fragments = slots.filter((slot) => slot.kind === KIND_COMMUNITY_LIST);
-  const legacy = slots.find((slot) => slot.kind === KIND_COMMUNITY_LIST_LEGACY);
-  const writes: ListWrite[] = [];
-
-  if (legacy) {
-    writes.push({
-      kind: KIND_COMMUNITY_LIST_LEGACY,
-      d: "",
-      list: withJoined(mergeCommunityLists(ranked)),
-      // Convergence is what the union buys, and it is worth exactly one event.
-      // A union that outgrows one drops back to this document's own contents
-      // plus the join: the generations stay apart, which is the state we were
-      // already in, rather than the member being unable to join at all.
-      ifTooLarge: withJoined(legacy.list),
-      replaces: legacy,
-    });
+  if (fragments.length === 0) {
+    // Only the retired List was read: open the fragment generation with it.
+    return [
+      {
+        kind: KIND_COMMUNITY_LIST,
+        d: "0",
+        list: { ...withJoined(mergeCommunityLists(ranked)), frags: 1 },
+        ifTooLarge: { entries: [joined], tombstones: [], frags: 1 },
+      },
+    ];
   }
 
   // Re-joining rewrites the page that already holds the membership; otherwise
@@ -232,16 +226,15 @@ function planWrites(
         : best,
     undefined,
   );
-  const fragment = holding ?? newest;
-  if (fragment) {
-    writes.push({
+  const fragment = (holding ?? newest)!;
+  return [
+    {
       kind: KIND_COMMUNITY_LIST,
       d: fragment.d,
       list: withJoined(fragment.list),
       replaces: fragment,
-    });
-  }
-  return writes;
+    },
+  ];
 }
 
 /**
@@ -287,11 +280,15 @@ function planLeave(
     replaces: slot,
     ...(hasEntry(slot) ? { shrinks: true } : {}),
   });
-  const holding = slots.filter(holds);
-  if (holding.length > 0) return holding.map(leave);
-  // Held nowhere the read reached: the tombstone goes to the newest fragment,
-  // or the retired List when the member has no fragments.
+  // Only fragments are written: the retired List (13302) is read, never
+  // written (owner decision). A membership it still holds reads as left once a
+  // fragment carries the tombstone, since every reader unions both
+  // generations and a tombstone outranks an entry it does not predate (§8).
   const fragments = slots.filter((slot) => slot.kind === KIND_COMMUNITY_LIST);
+  const holding = fragments.filter(holds);
+  if (holding.length > 0) return holding.map(leave);
+  // Held in no fragment the read reached: the tombstone goes to the newest
+  // fragment, or opens fragment "0" when the member has none.
   const newest = fragments.reduce<WriteSlot | undefined>(
     (best, slot) =>
       !best ||
@@ -301,22 +298,35 @@ function planLeave(
         : best,
     undefined,
   );
-  const target =
-    newest ?? slots.find((slot) => slot.kind === KIND_COMMUNITY_LIST_LEGACY);
-  return target ? [leave(target)] : [];
+  if (newest) return [leave(newest)];
+  if (slots.length === 0) return [];
+  // Only the retired List was read: open the fragment generation with it, as
+  // a join does, the left membership tombstoned; the tombstone alone if the
+  // union does not fit.
+  return [
+    {
+      kind: KIND_COMMUNITY_LIST,
+      d: "0",
+      list: {
+        ...withLeft(
+          mergeCommunityLists(slots.map((slot) => ({ list: slot.list }))),
+        ),
+        frags: 1,
+      },
+      ifTooLarge: { ...withLeft(EMPTY_LIST), frags: 1 },
+    },
+  ];
 }
 
+const EMPTY_LIST: CommunityList = { entries: [], tombstones: [] };
+
 /**
- * Sign every planned write, size them ALL, then publish.
- *
- * Sizing both documents before either goes out is what keeps a partial join
- * from happening: a fragment that overflows must not be discovered after the
- * retired List has already landed, leaving the member's clients disagreeing
- * about what they hold with no way to tell which is right.
+ * Sign the planned write, size it, then publish.
  *
  * An overflowing write narrows if it can (`ifTooLarge`) and is dropped if it
- * still cannot fit — joining outranks converging. The join only FAILS when
- * nothing fits at all, which is the member genuinely needing a repack.
+ * still cannot fit — joining outranks migrating the retired List. The join
+ * FAILS when nothing fits, which is the member needing a repack (a new
+ * fragment changes `frags`, and §8 forbids that without the complete List).
  *
  * @returns the kinds actually published, in the order they went out.
  */
@@ -330,18 +340,14 @@ export async function writeMembership(
   if (!nip44) throw new JoinError("This signer cannot join: NIP-44 is needed.");
 
   const sign = async (write: ListWrite, list: CommunityList) => {
-    const json = serializeCommunityList(
-      list,
-      // §8 fixes unpadded base64url for the fragmented kind; the retired one
-      // predates that rule and is written in hex by the clients still reading it.
-      write.kind === KIND_COMMUNITY_LIST ? "base64url" : "hex",
-    );
+    // §8 fixes unpadded base64url for the fragmented kind, the only one
+    // grimoire writes.
+    const json = serializeCommunityList(list, "base64url");
     return signer.signEvent({
       kind: write.kind,
       content: await nip44.encrypt(pubkey, json),
-      // The fragmented kind is addressable and keyed by its index; the retired
-      // one is replaceable and carries no identifier at all.
-      tags: write.kind === KIND_COMMUNITY_LIST ? [["d", write.d]] : [],
+      // Addressable, keyed by its fragment index.
+      tags: [["d", write.d]],
       // Relays resolve a replacement on `created_at` alone and break ties on the
       // LOWEST id, so a write sharing a second with the copy it replaces can be
       // silently discarded (CORD-02 §8).
@@ -384,10 +390,8 @@ export async function writeMembership(
       written.push(event.kind);
     } catch (error) {
       // The FIRST failure is the join failing: nothing landed. A later one is
-      // not — the membership is already in a document every reader unions
-      // from, and the generations converge on the next join or repack. Failing
-      // the whole join there would tell the member they are not in a community
-      // they are in.
+      // not (there is one write today; the rule holds for more): the
+      // membership is already in a document every reader unions from.
       if (written.length === 0) {
         throw new JoinError(
           `Your membership could not be saved: ${error instanceof Error ? error.message : String(error)}`,
