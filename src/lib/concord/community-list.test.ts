@@ -377,6 +377,58 @@ describe("rehydrateCommunity", () => {
   });
 });
 
+describe("rehydrateCommunity and the seed (CORD-02 §8, the backfill anchor)", () => {
+  const ch = "ab".repeat(32);
+  const seedKey = "5".repeat(64);
+  function withSeed(cuts?: CommunityListEntry["channel_cuts"]) {
+    const current = makeJoinMaterial({
+      root_epoch: 1,
+      control_pk: "c1".repeat(32),
+      channels: [chan(ch, 2, "6".repeat(64))],
+    });
+    const seed = {
+      ...current,
+      community_root: bytesToHex(random32()),
+      root_epoch: 0,
+      control_pk: "c0".repeat(32),
+      channels: [chan(ch, 1, seedKey)],
+    };
+    return rehydrateCommunity(
+      entryOf(current, { seed, ...(cuts ? { channel_cuts: cuts } : {}) }),
+    )!;
+  }
+
+  it("holds the seed's root with the seed's own control_pk (§2)", () => {
+    const c = withSeed();
+    const epoch0 = c.heldRoots.find((r) => r.epoch === 0n)!;
+    expect(epoch0.controlPk).toBe("c0".repeat(32));
+  });
+
+  it("adds the seed's earlier Private Channel key as a prior", () => {
+    const c = withSeed();
+    expect(
+      c.privateChannels[0].priors?.map((p) => [p.epoch, bytesToHex(p.key)]),
+    ).toEqual([[1n, seedKey]]);
+  });
+
+  it("lets a channel cut revoke the seed's key as it revokes current's", () => {
+    const c = withSeed([{ id: ch, epoch: 2 }]);
+    expect(c.privateChannels[0].priors ?? []).toEqual([]);
+  });
+
+  it("never takes a seed key for a channel current no longer holds", () => {
+    const current = makeJoinMaterial({ root_epoch: 1, channels: [] });
+    const seed = {
+      ...current,
+      root_epoch: 0,
+      community_root: bytesToHex(random32()),
+      channels: [chan(ch, 1, seedKey)],
+    };
+    const c = rehydrateCommunity(entryOf(current, { seed }))!;
+    expect(c.privateChannels).toEqual([]);
+  });
+});
+
 describe("canonical32", () => {
   it("reads both spellings CORD-02 §8 can present, and only those", () => {
     const hex = "ab".repeat(32);

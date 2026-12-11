@@ -27,6 +27,7 @@
  */
 
 import {
+  bytesToHex,
   controlSignerGroupKey,
   hex32,
   verifyCommunityId,
@@ -838,19 +839,34 @@ export function rehydrateCommunity(
         controlRoot = candidate;
       }
     }
-    // Also anchor the seed's root when it's an epoch we don't otherwise hold.
-    if (
-      entry.seed &&
-      entry.seed.community_root &&
-      entry.seed.root_epoch !== jm.root_epoch
-    ) {
+    // The seed is the backfill anchor (CORD-02 §8): "the earliest epoch you
+    // ever held", from which "a member walks forward … and recovers every key
+    // they were ever issued, private Channels included". Its root is held, and
+    // so is its `control_pk`, the split Control address of THAT epoch (§2);
+    // without it the epoch's Control Plane is read at the legacy
+    // member-derived address, where a split Community publishes nothing.
+    const seed = entry.seed;
+    if (seed && seed.community_root && seed.root_epoch !== jm.root_epoch) {
       try {
-        const seedEpoch = BigInt(entry.seed.root_epoch);
-        if (!heldRoots.some((r) => r.epoch === seedEpoch)) {
+        const seedEpoch = BigInt(seed.root_epoch);
+        const seedControlPk = asHex32(seed.control_pk);
+        const seedRefounder = asHex32(seed.refounder);
+        const held = heldRoots.find((r) => r.epoch === seedEpoch);
+        if (!held) {
           heldRoots.push({
             epoch: seedEpoch,
-            key: hex32(entry.seed.community_root),
+            key: hex32(seed.community_root),
+            ...(seedRefounder ? { refounder: seedRefounder } : {}),
+            ...(seedControlPk ? { controlPk: seedControlPk } : {}),
           });
+        } else if (
+          !held.controlPk &&
+          seedControlPk &&
+          bytesToHex(held.key) === seed.community_root.toLowerCase()
+        ) {
+          // A retained root for the same epoch that lost its address: the
+          // seed's, for the same root, fills it.
+          held.controlPk = seedControlPk;
         }
       } catch {
         // skip malformed seed
@@ -860,6 +876,20 @@ export function rehydrateCommunity(
       a.epoch > b.epoch ? -1 : a.epoch < b.epoch ? 1 : 0,
     );
 
+    const seedChannelKeys = new Map<
+      string,
+      { key: Uint8Array; epoch: bigint }
+    >();
+    for (const ch of applyChannelCuts(seed?.channels, entry.channel_cuts)) {
+      try {
+        seedChannelKeys.set(String(ch.id).toLowerCase(), {
+          key: hex32(ch.key),
+          epoch: BigInt(ch.epoch),
+        });
+      } catch {
+        // skip a malformed seed channel; current's keys still stand
+      }
+    }
     const privateChannels: PrivateChannelKey[] = [];
     for (const ch of applyChannelCuts(jm.channels, entry.channel_cuts)) {
       try {
@@ -876,10 +906,24 @@ export function rehydrateCommunity(
             // skip a malformed prior; the current key still stands
           }
         }
+        const epoch = BigInt(ch.epoch);
+        // The seed's key for this Channel, when it is from an earlier channel
+        // epoch than any held here (CORD-02 §8, the backfill anchor). Taken
+        // through the same cuts as `current`, so a floor still revokes it. No
+        // `retiredAt`: the List records no rotation time, so it decodes
+        // uncapped, as a prior retired before cutoffs were recorded does.
+        const seedKey = seedChannelKeys.get(String(ch.id).toLowerCase());
+        if (
+          seedKey &&
+          seedKey.epoch < epoch &&
+          !priors.some((p) => p.epoch === seedKey.epoch)
+        ) {
+          priors.push(seedKey);
+        }
         privateChannels.push({
           id: hex32(ch.id),
           key: hex32(ch.key),
-          epoch: BigInt(ch.epoch),
+          epoch,
           name: typeof ch.name === "string" ? ch.name : "",
           ...(priors.length > 0 ? { priors } : {}),
         });
