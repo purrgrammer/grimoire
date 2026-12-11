@@ -21,13 +21,18 @@ import { use$ } from "applesauce-react/hooks";
 import {
   controlScope,
   emitWireScopes,
+  guestbookScope,
   onWireScope,
 } from "@/lib/concord/wire-bus";
 import { communityKeyStamp } from "@/lib/concord/channels";
 import type { Community, ImagePointer } from "@/lib/concord/types";
 import type { FoldedControl } from "@/lib/concord/control";
 import type { GuestbookFeedEntry } from "@/lib/concord/guestbook";
-import { readGuestbookFeed } from "@/services/concord-members";
+import {
+  readGuestbookFeed,
+  readStoredRoster,
+  selfKicked,
+} from "@/services/concord-members";
 import { readFoldedControl } from "@/services/concord-rumor-store";
 import accountManager from "@/services/accounts";
 import {
@@ -352,6 +357,52 @@ export function useConcordGuestbook(
 }
 
 const EMPTY_FEED: GuestbookFeedEntry[] = [];
+
+/**
+ * Whether an authorized Kick removed this reader (CORD-04 §6). Read from the
+ * stored Guestbook on open and whenever the Control or Guestbook plane moves.
+ */
+export function useSelfKicked(
+  community: Community | undefined,
+  folded: FoldedControl | undefined,
+  self: string | undefined,
+): boolean {
+  const [kicked, setKicked] = useState<{ idHex: string; kicked: boolean }>();
+  const latest = useRef({ community, folded });
+  useEffect(() => {
+    latest.current = { community, folded };
+  });
+  const idHex = community?.idHex;
+  const ready = !!folded;
+  useEffect(() => {
+    if (!idHex || !self || !ready) return;
+    let cancelled = false;
+    const read = () => {
+      const { community: now, folded: f } = latest.current;
+      if (!now || !f) return;
+      void readStoredRoster(now, f)
+        .then((roster) => {
+          if (!cancelled) {
+            setKicked({
+              idHex: now.idHex,
+              kicked: selfKicked(roster, self, f.ownerHex),
+            });
+          }
+        })
+        .catch(() => undefined);
+    };
+    read();
+    const offs = [
+      onWireScope(controlScope(idHex), read),
+      onWireScope(guestbookScope(idHex), read),
+    ];
+    return () => {
+      cancelled = true;
+      offs.forEach((off) => off());
+    };
+  }, [idHex, self, ready]);
+  return kicked?.idHex === idHex && !!kicked?.kicked;
+}
 
 /**
  * Every community's icon pointer, from the MATERIALIZED fold.

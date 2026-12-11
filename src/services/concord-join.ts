@@ -80,8 +80,12 @@ export interface JoinOutcome {
   communityId: string;
   /** Which generations of the List the membership was written into. */
   listKinds: number[];
-  /** The Guestbook is off-consensus: a failure here costs visibility only. */
-  guestbook: "published" | "failed";
+  /**
+   * The Guestbook is off-consensus: a failure here costs visibility only.
+   * `standing`: already a member, so no Join was written (CORD-02 §5: "never
+   * publishes a Join while one of its own stands").
+   */
+  guestbook: "published" | "failed" | "standing";
   guestbookError?: string;
   /**
    * Private Channel grants dropped because this reader's fold does not
@@ -147,11 +151,19 @@ interface ListWrite {
  * every copy read, so at an equal epoch the read snapshot is the base and the
  * bundle only adds to it; a bundle at a fresher epoch still wins outright.
  */
+/** What one List write does to one membership. */
+export type ListChange =
+  | { kind: "join"; entry: CommunityListEntry }
+  /** CORD-02 §8: tombstone the membership and drop the entry it retires. */
+  | { kind: "leave"; removedAt: number };
+
 function planWrites(
   slots: WriteSlot[],
-  entry: CommunityListEntry,
+  change: ListChange,
   communityId: string,
 ): ListWrite[] {
+  if (change.kind === "leave") return planLeave(slots, change, communityId);
+  const entry = change.entry;
   const justJoined: CommunityList = { entries: [entry], tombstones: [] };
   if (slots.length === 0) {
     return [{ kind: KIND_COMMUNITY_LIST_LEGACY, d: "", list: justJoined }];
@@ -230,6 +242,75 @@ function planWrites(
 }
 
 /**
+ * The writes a leave makes (CORD-02 §8): every document holding the
+ * membership, and the newest fragment when none does, gets the tombstone, and
+ * loses the entry it retires ("a client MUST omit an entry whose `added_at`
+ * does not exceed its Community's `removed_at`"). One tombstone per Community:
+ * an earlier one is replaced at the later `removed_at`, its unknown fields
+ * kept. Read-modify-write, like a join: each list is the copy read.
+ */
+function planLeave(
+  slots: WriteSlot[],
+  change: Extract<ListChange, { kind: "leave" }>,
+  communityId: string,
+): ListWrite[] {
+  const same = (id: unknown) =>
+    typeof id === "string" && id.toLowerCase() === communityId;
+  const withLeft = (list: CommunityList): CommunityList => {
+    const prior = list.tombstones.find((t) => same(t?.community_id));
+    return {
+      ...list,
+      entries: list.entries.filter((e) => !same(e.community_id)),
+      tombstones: [
+        ...list.tombstones.filter((t) => !same(t?.community_id)),
+        {
+          ...prior,
+          community_id: communityId,
+          removed_at: Math.max(change.removedAt, prior?.removed_at ?? 0),
+        },
+      ],
+    };
+  };
+  const holds = (slot: WriteSlot) =>
+    slot.list.entries.some((e) => same(e.community_id)) ||
+    slot.list.tombstones.some((t) => same(t?.community_id));
+  const legacy = slots.find((slot) => slot.kind === KIND_COMMUNITY_LIST_LEGACY);
+  const fragments = slots.filter((slot) => slot.kind === KIND_COMMUNITY_LIST);
+  const writes: ListWrite[] = [];
+  if (legacy) {
+    writes.push({
+      kind: KIND_COMMUNITY_LIST_LEGACY,
+      d: "",
+      list: withLeft(legacy.list),
+      replaces: legacy,
+    });
+  }
+  const holding = fragments.filter(holds);
+  const newest = fragments.reduce<WriteSlot | undefined>(
+    (best, slot) =>
+      !best ||
+      slot.createdAt > best.createdAt ||
+      (slot.createdAt === best.createdAt && slot.d < best.d)
+        ? slot
+        : best,
+    undefined,
+  );
+  for (const fragment of holding.length > 0
+    ? holding
+    : newest
+      ? [newest]
+      : []) {
+    writes.push({
+      kind: KIND_COMMUNITY_LIST,
+      d: fragment.d,
+      list: withLeft(fragment.list),
+      replaces: fragment,
+    });
+  }
+  return writes;
+}
+
+/**
  * Sign every planned write, size them ALL, then publish.
  *
  * Sizing both documents before either goes out is what keeps a partial join
@@ -243,9 +324,9 @@ function planWrites(
  *
  * @returns the kinds actually published, in the order they went out.
  */
-async function writeMembership(
+export async function writeMembership(
   slots: WriteSlot[],
-  entry: CommunityListEntry,
+  change: ListChange,
   communityId: string,
   { pubkey, signer }: { pubkey: string; signer: JoinSigner },
 ): Promise<number[]> {
@@ -285,12 +366,14 @@ async function writeMembership(
     utf8.encode(JSON.stringify(event)).length <= LIST_MAX_BYTES;
 
   const signed: NostrEvent[] = [];
-  for (const write of planWrites(slots, entry, communityId)) {
+  for (const write of planWrites(slots, change, communityId)) {
     let event = await sign(write, write.list);
     if (!fits(event) && write.ifTooLarge) {
       event = await sign(write, write.ifTooLarge);
     }
-    if (fits(event)) signed.push(event);
+    // §8: "A write that strictly shrinks a fragment is exempt from the
+    // ceiling": a member over it must still be able to leave.
+    if (fits(event) || change.kind === "leave") signed.push(event);
   }
   if (signed.length === 0) {
     throw new JoinError(
@@ -564,10 +647,15 @@ export async function joinFromInvite(
       "Your Community List could not be read from any relay just now, so nothing was written — joining would have replaced the memberships it holds.",
     );
   }
-  const written = await writeMembership(slots, entry, communityId, {
-    pubkey,
-    signer,
-  });
+  const written = await writeMembership(
+    slots,
+    { kind: "join", entry },
+    communityId,
+    {
+      pubkey,
+      signer,
+    },
+  );
 
   // The vault is what the rest of the client reads, and it is also what proves
   // the write round-trips: re-reading now means the community appears with the
@@ -580,6 +668,11 @@ export async function joinFromInvite(
     guestbook: "published",
     ...(refused > 0 ? { refusedChannels: refused } : {}),
   };
+  if (held) {
+    // A catch-up adds keys to a membership that already stands.
+    outcome.guestbook = "standing";
+    return outcome;
+  }
   try {
     await publishGuestbookJoin(bundle, pubkey, signer);
   } catch (error) {

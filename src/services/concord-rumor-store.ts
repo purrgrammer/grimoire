@@ -1064,8 +1064,7 @@ export async function writeFoldedControl(
  *
  * Not the logout path — that is `clearCommunities`, which takes every table
  * whole. This is the per-community door, for leaving a single community while
- * staying signed in. It has no caller yet; grimoire never leaves a community,
- * because joining and leaving belong to Armada.
+ * staying signed in (`leaveCommunity`).
  */
 export async function clearCommunityRumors(communityId: string): Promise<void> {
   await db.concordRumors.where("communityId").equals(communityId).delete();

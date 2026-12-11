@@ -52,6 +52,21 @@ export interface Roster {
 }
 
 /**
+ * CORD-04 §6 Cooperative Kick: whether the reader's own coalesced state is an
+ * authorized Kick ("a compliant client tears the Community down locally").
+ * Only a Kick the roster honoured counts; the owner is never kicked.
+ */
+export function selfKicked(
+  roster: Pick<Roster, "coalesced">,
+  self: string,
+  owner: string,
+): boolean {
+  const me = self.toLowerCase();
+  if (me === owner.toLowerCase()) return false;
+  return roster.coalesced.get(me)?.state === "kick";
+}
+
+/**
  * The gates a Guestbook fold applies, in one place.
  *
  * Shared by the roster and the feed deliberately: the feed renders "was kicked

@@ -888,6 +888,17 @@ describe("joinFromInvite — authenticating the root (CORD-05 §1, §6)", () => 
     );
     expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
   });
+
+  it("writes no second Join for a membership that already stands (CORD-02 §5)", async () => {
+    // "A client never publishes a Join while one of its own stands."
+    loadStoredCommunities.mockResolvedValue([heldCommunity()]);
+    foldStoredControl.mockResolvedValueOnce(await storedFold());
+    const outcome = await join(
+      bundleOf({ channels: [chan("cd".repeat(32), 1)] }),
+    );
+    expect(outcome.guestbook).toBe("standing");
+    expect(publishWrap).not.toHaveBeenCalled();
+  });
 });
 
 describe("joinFromInvite — whose Channel keys it keeps (CORD-03 §5, CORD-05 §1)", () => {

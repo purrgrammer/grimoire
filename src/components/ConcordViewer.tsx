@@ -52,6 +52,7 @@ import {
   useConcordCommunity,
   useConcordGuestbook,
   useConcordIcons,
+  useSelfKicked,
 } from "@/hooks/useConcord";
 import {
   useConcordUnread,
@@ -123,6 +124,11 @@ import { readJoinedAtMs } from "@/services/concord-communities";
 import { inviteStanding } from "@/lib/concord/invite";
 import { bytesToHex } from "@/lib/concord/derive";
 import { joinFromInvite } from "@/services/concord-join";
+import { leaveCommunity } from "@/services/concord-leave";
+import {
+  KickedBanner,
+  LeaveCommunityDialog,
+} from "@/components/concord/LeaveCommunityDialog";
 import { openInviteLink } from "@/services/concord-invites";
 import type { PendingInvite } from "@/services/concord-invites";
 import { useGrimoire } from "@/core/state";
@@ -407,6 +413,8 @@ export function ConcordViewer({
   // The invite inbox: pulled once per session (and on demand), never pushed —
   // an invite is a giftwrap sitting on a relay, and nothing about it is urgent.
   const { account } = useAccount();
+  // CORD-04 §6: an authorized Kick asks this client to leave.
+  const kicked = useSelfKicked(community, state?.folded, account?.pubkey);
 
   /**
    * When this member joined, which is what makes a ban verdict a verdict: a
@@ -573,6 +581,40 @@ export function ConcordViewer({
    * Accept: keep the keys, save the membership, announce it. The vault re-read
    * is what makes the community appear — the join wrote it, this reads it back.
    */
+  /**
+   * Leave (CORD-02 §5, §8): asked from the community row's menu, confirmed in
+   * a dialog, and only then written. A failure leaves everything as it was and
+   * says why in the dialog.
+   */
+  const [leaveTarget, setLeaveTarget] = useState<
+    { idHex: string; name: string } | undefined
+  >();
+  const [leaveBusy, setLeaveBusy] = useState(false);
+  const [leaveError, setLeaveError] = useState<string>();
+  const askLeave = useCallback(
+    (idHex: string) => {
+      const c = communities.find((x) => x.idHex === idHex);
+      setLeaveError(undefined);
+      setLeaveTarget({ idHex, name: c?.name || idHex.slice(0, 8) });
+    },
+    [communities],
+  );
+  const confirmLeave = useCallback(async () => {
+    if (!leaveTarget || !account?.pubkey || !account.signer) return;
+    setLeaveBusy(true);
+    setLeaveError(undefined);
+    try {
+      await leaveCommunity(leaveTarget.idHex, account.pubkey, account.signer);
+      if (selectedId === leaveTarget.idHex) setSelectedId(undefined);
+      setLeaveTarget(undefined);
+      refreshList();
+    } catch (err) {
+      setLeaveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLeaveBusy(false);
+    }
+  }, [leaveTarget, account, selectedId, refreshList]);
+
   const handleJoin = useCallback(
     async (invite: PendingInvite) => {
       if (!account?.pubkey || !account.signer) return;
@@ -1110,6 +1152,7 @@ export function ConcordViewer({
         openness={openness}
         opennessDetail={opennessDetail}
         onMarkRead={(idHex) => void markCommunityAllRead(idHex)}
+        {...(account?.signer ? { onLeave: askLeave } : {})}
         {...(concordUnreadCount > 0
           ? { onMarkAllRead: () => void markAllCommunitiesAsRead() }
           : {})}
@@ -1440,6 +1483,13 @@ export function ConcordViewer({
   return (
     <div className="flex h-full">
       <KeyboardSelectionStatus status={rowSelection.status} />
+      <LeaveCommunityDialog
+        name={leaveTarget?.name}
+        busy={leaveBusy}
+        error={leaveError}
+        onCancel={() => setLeaveTarget(undefined)}
+        onConfirm={() => void confirmLeave()}
+      />
       <NewConversationDialog
         open={composing}
         onOpenChange={setComposing}
@@ -1478,6 +1528,13 @@ export function ConcordViewer({
         {/* Above the pane, not instead of it: a stranded member can still read
             everything written before the rotation. */}
         {stranded && <StrandedBanner />}
+        {kicked && community && (
+          <KickedBanner
+            {...(account?.signer
+              ? { onLeave: () => askLeave(community.idHex) }
+              : {})}
+          />
+        )}
         <div className="min-h-0 flex-1">
           <WindowIdContext.Provider value={panes.conversationId}>
             {searchActive ? (
@@ -1687,6 +1744,7 @@ function CommunityRow({
   onSelect,
   onMarkRead,
   onMarkAllRead,
+  onLeave,
 }: {
   community: {
     idHex: string;
@@ -1705,6 +1763,7 @@ function CommunityRow({
    * not only unread ones — because the community you right-click need not be
    * the one holding the messages you want gone. */
   onMarkAllRead?: () => void;
+  onLeave?: (idHex: string) => void;
 }) {
   const icon = useConcordImage(community.icon);
   const label = community.name || community.idHex.slice(0, 8);
@@ -1720,6 +1779,7 @@ function CommunityRow({
         : {})}
       {...(onMarkAllRead ? { onMarkAllRead } : {})}
       onCopyId={copyId}
+      {...(onLeave ? { onLeave: () => onLeave(community.idHex) } : {})}
     >
       <button
         type="button"
@@ -1779,6 +1839,7 @@ function CommunityPicker({
   onSelect,
   onMarkRead,
   onMarkAllRead,
+  onLeave,
   children,
 }: {
   communities: Array<{
@@ -1799,6 +1860,8 @@ function CommunityPicker({
   /** Clear every channel of every community at once. Only passed when there
    * is something anywhere to clear — the row menu's twin of that rule. */
   onMarkAllRead?: () => void;
+  /** Ask to leave one community (the caller confirms). */
+  onLeave?: (idHex: string) => void;
   children: ReactNode;
 }) {
   // Every community gets a row, including the only one. It used to be hidden as
@@ -1827,6 +1890,7 @@ function CommunityPicker({
             onSelect={onSelect}
             {...(onMarkRead ? { onMarkRead } : {})}
             {...(onMarkAllRead ? { onMarkAllRead } : {})}
+            {...(onLeave ? { onLeave } : {})}
           />
           {c.idHex === selected && <div className="pl-2">{children}</div>}
         </div>
