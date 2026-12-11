@@ -187,11 +187,11 @@ auth layer stays its own throughout (singleton and exception pools via
 
 | | |
 | --- | --- |
-| Install | `"@applesauce/concord": "npm:@jsr/applesauce__concord@0.3.0"`, exact pin (every 0.x minor so far broke API). `.npmrc` already maps `@jsr` to `npm.jsr.io`, so `npm ci` (CI, Vercel, the Android build) resolves it from the lockfile |
+| Install | `"@applesauce/concord": "npm:@jsr/applesauce__concord@0.4.0"` (0.3.0 until plan item 1), exact pin (every 0.x minor so far broke API). `.npmrc` already maps `@jsr` to `npm.jsr.io`, so `npm ci` (CI, Vercel, the Android build) resolves it from the lockfile |
 | License | MIT (hzrd149) |
 | Dependencies | all eleven satisfied by grimoire's v7 set; `npm install` adds four packages (`applesauce-extra` 7.4.1 and nested `@noble/*` 2.x copies). One `applesauce-core` (7.1.3), no second React |
 | Spec target | submodule `refs/concord` pinned at `7e4eb23`, the spec head this ledger audits |
-| Bundle | only `/helpers` is imported, lazily (`roles-v2.ts`): 163.5 kB (51.1 kB gzip) plus a 4.9 kB chacha chunk, fetched the first time a Community's Control Plane carries a `vsk 13` edition at `@everyone`. The preload set in `index.html` is unchanged; the adapter adds 1.3 kB gzip to the eager shared chunk. `main.eager-imports.test.ts` keeps the library out of the entry graph |
+| Bundle | only `/helpers` is imported, lazily (`roles-v2.ts`): 173.8 kB (54.4 kB gzip) at 0.4.0, 163.5 kB (51.1 kB gzip) at 0.3.0, plus a 4.9 kB chacha chunk, fetched the first time a Community's Control Plane carries a `vsk 13` edition at `@everyone`. The preload set in `index.html` is unchanged; the adapter adds 1.3 kB gzip to the eager shared chunk. `main.eager-imports.test.ts` keeps the library out of the entry graph |
 
 The library's own suites for the adopted layer were run with Deno 2.9.8
 against its source at `c2eb843` (0.3.0 plus CLI-only commits):
@@ -535,13 +535,26 @@ to stay grimoire's), plus features the library doesn't have.
 
 | Package | Latest | Notes |
 | --- | --- | --- |
-| `@applesauce/concord` | **0.4.0** (2026-12-09); grimoire pins 0.3.0 | MIT. Same six barrels. Breaking changes are in `/client` only (uploader signature, `networkPolicy` refusing local and private hosts, removed envelope-storage seam, removed `isSafeInviteRelayURL`, `blossom_servers` moved under `custom`). New in `/helpers`: `encryptMedia`, `filterRelays`/`defaultNetworkPolicy`, `attentionReasons`, `groupThreads`, `effectiveRoleMentions`, `standingRoles`, media-server helpers. `helpers/control.ts`, `permissions.ts`, `writers.ts` and `channel-chat.ts` are byte-identical to 0.3.0 |
+| `@applesauce/concord` | **0.4.0** (2026-12-09); grimoire pins 0.4.0 since plan item 1 (0.3.0 before) | MIT. Same six barrels. Breaking changes are in `/client` only (uploader signature, `networkPolicy` refusing local and private hosts, removed envelope-storage seam, removed `isSafeInviteRelayURL`, `blossom_servers` moved under `custom`). New in `/helpers`: `encryptMedia`, `filterRelays`/`defaultNetworkPolicy`, `attentionReasons`, `groupThreads`, `effectiveRoleMentions`, `standingRoles`, media-server helpers. `helpers/control.ts`, `permissions.ts`, `writers.ts` and `channel-chat.ts` are byte-identical to 0.3.0 |
 | `@applesauce/concord-cli` | **0.4.0** (first release) | MIT. Deno (needs Deno ≥ 2.4: text imports). Commands: `community` (create/join/leave/dissolve/edit/members/roles), `channel` (create `--private`/`--forum`, move, edit, delete), `category`, `message` (send/react/edit/delete/pin), `thread`, `reply`, `invite` (create/list/revoke, Direct Invites), `member` (kick, ban `--refound`, unban), `role` (create/edit/delete/grant/revoke), `nickname`, `watch`, `media`, `profile`. No restricted or Locked Channels, no Timeouts, no calls |
 
 Bumping the pin to 0.4.0 needs no code change for what grimoire imports today:
 every name `roles-v2.ts` calls (`foldControl`, `refoundAuthority`,
 `vacVerifier`, `hasMalformedMs`, `CHANNEL_OVERWRITE_MASK`,
 `communityChannelPermissions`) sits in files unchanged since 0.3.0.
+
+**Done (plan item 1).** The pin is 0.4.0. Checked against the 0.3.0 tarball:
+`helpers/control.ts`, `roles-v2.ts`, `permissions.ts`, `channel-permissions.ts`,
+`authority-support.ts`, `writers.ts` and `channel-chat.ts` are byte-identical,
+so the `writers.ts` port (`c2eb843`) is still current. Grimoire imports only
+`/helpers` (lazily) and four erased types from the root barrel; nothing imports
+`/client`, `blossom_servers` or `isSafeInviteRelayURL`, so none of 0.4.0's
+`/client` breaking changes reach it. `/helpers` files that did change, and that
+plan items 2 and 4 adopt: `community-list.ts`, `community-list-wire.ts`,
+`rekey.ts`, `invite-bundle.ts`, `invite-list.ts`, `keys.ts`. Production build:
+the eager set (entry + `index.html` preloads) is 2,506,715 → 2,506,724 bytes
+(chunk-hash names), the entry chunk 407,968 → 407,957; only the lazy `helpers`
+chunk grows, 163.5 → 173.8 kB.
 
 ### Coverage map
 
@@ -636,7 +649,7 @@ Two more observations:
   exercises grimoire's *own* legacy fold.
 - **Differential:** fed the same 15 editions, grimoire's legacy fold and the
   library's `foldControl` (0.3.0 in-repo in `library-differential.test.ts`, and
-  0.4.0 in a scratch run) produce identical Roles, holders, Banlist, channels,
+  0.4.0 in a scratch run; in-repo at 0.4.0 since plan item 1) produce identical Roles, holders, Banlist, channels,
   metadata and invite links. They also agree on nicknames at 0.4.0.
 
 **grimoire → CLI.** This used a production build of `d9cc3c5`, a fresh
