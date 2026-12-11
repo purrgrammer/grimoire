@@ -211,14 +211,19 @@ export function parseRekey(opened: OpenedEvent): ParsedRekey {
 
 export interface RekeyRotationSet extends Omit<
   LibraryRotationSet,
-  "chunks" | "sever"
+  "chunks" | "sever" | "consistent" | "complete"
 > {
   /**
    * chunkIndex → chunk. Two chunks claiming one index are unioned into one
    * entry holding both blob lists (CORD-06 §2), so `findBlobs` sees them all.
    */
   chunks: Map<number, ParsedRekey>;
-  /** Every index up to the largest `n` any chunk declares is held. */
+  /**
+   * Its chunks carry identical continuity fields (CORD-06 §2). A set that
+   * doesn't is no rotation: neither adopted nor read as a removal.
+   */
+  consistent: boolean;
+  /** Consistent, and every index up to the largest `n` declared is held. */
   complete: boolean;
   /** A sever read from ANY chunk applies to the whole rotation (CORD-06 §3). */
   sever: boolean;
@@ -247,11 +252,12 @@ export interface RekeyRotationSet extends Omit<
  * - it calls differing `vac` an inconsistency, where the spec asks only that
  *   each citation be satisfied (a Grant re-issued before an extension).
  *
- * So blobs are unioned here, and `complete` is recomputed. What stays fatal is
- * the one disagreement the spec names: "all chunks of one rotation carrying
- * identical continuity fields". `prevcommit` and `newepoch` are the
- * correlation key and `parseRekey` pins `prevepoch` to `newepoch − 1`, so the
- * library's `prev-epoch` flag can only fire on chunks that bypassed it.
+ * So blobs are unioned here, and `consistent` and `complete` are recomputed.
+ * What stays fatal, to adoption and removal alike, is the one disagreement
+ * the spec names: "all chunks of one rotation carrying identical continuity
+ * fields". `prevcommit` and `newepoch` are the correlation key and
+ * `parseRekey` pins `prevepoch` to `newepoch − 1`, so the library's
+ * `prev-epoch` flag can only fire on chunks that bypassed it.
  */
 export function groupRotations(parsed: ParsedRekey[]): RekeyRotationSet[] {
   return groupChunks(parsed).map((set) => {
@@ -278,15 +284,15 @@ export function groupRotations(parsed: ParsedRekey[]): RekeyRotationSet[] {
           : p,
       );
     }
+    const consistent = !set.inconsistencies.includes("prev-epoch");
     return {
       ...set,
       chunks,
       sever: set.sever === true,
       authorities: members.map((p) => p.authority),
+      consistent,
       // Indexes are validated into [1, n], so distinct count is completeness.
-      complete:
-        chunks.size === set.chunkCount &&
-        !set.inconsistencies.includes("prev-epoch"),
+      complete: consistent && chunks.size === set.chunkCount,
     };
   });
 }
@@ -294,7 +300,8 @@ export function groupRotations(parsed: ParsedRekey[]): RekeyRotationSet[] {
 /**
  * Every blob at our locator across a rotation's chunks. More than one is a
  * re-sent or extended rotation: the caller opens each and keeps the lowest key
- * that decodes, so every client lands on the same one.
+ * that decodes, which is deterministic over the chunks held. "Re-sending blobs
+ * re-delivers the same keys" (CORD-06 §3), so an honest re-send has one key.
  */
 export function findBlobs(
   set: RekeyRotationSet,
@@ -366,4 +373,16 @@ export function myLocator(
       newEpoch,
     ),
   );
+}
+
+/**
+ * The read cutoff a rotation puts on the key it supersedes: its publish time
+ * in epoch seconds, or none when the rumor carries no usable time. A cutoff
+ * of 0 would refuse everything ever sealed under that key (the library's
+ * `rekeyPublicationSecond` draws the same line).
+ */
+export function retirementSecond(publishedAtMs: number): number | undefined {
+  return Number.isSafeInteger(publishedAtMs) && publishedAtMs > 0
+    ? Math.floor(publishedAtMs / 1000)
+    : undefined;
 }

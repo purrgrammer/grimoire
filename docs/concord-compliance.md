@@ -289,7 +289,9 @@ Each guard is in `rekey.ts` or `concord-rekey-watch.ts`, pinned by a case in
 13. CORD-06 §2 "a reader unions every chunk's blobs, including two chunks
     claiming one index": the library keeps the newest chunk per index and
     drops the other's blobs. Grimoire unions them, and where two blobs sit at
-    its locator takes the lowest key that decodes.
+    its locator takes the lowest key that decodes: deterministic over the
+    chunks held, not across clients holding different chunks (an honest
+    re-send carries one key, CORD-06 §3).
 14. CORD-06 §2 "`newepoch` MUST be `prevepoch + 1` … and a reader drops any
     other": the library's parser has no such check (its own reader gets it
     from continuity). Grimoire judges removal without continuity, so it
@@ -304,8 +306,14 @@ Each guard is in `rekey.ts` or `concord-rekey-watch.ts`, pinned by a case in
     authorized rotation; only a removal needs every chunk.
 17. CORD-06 §2 "A non-owner base rotation with no blob for the owner, or for
     a Grant holder its Rotator can't act on with `BAN`": the library applies
-    it on Roles v2 only. The spec does not scope it, so grimoire judges it on
-    its own Roster for legacy and v2 alike.
+    it on Roles v2 only, reader and writer both (`keys.ts:1245`, `:918`). The
+    spec does not scope it, so grimoire judges it on its own Roster for legacy
+    and v2 alike. **Interop exposure:** a legacy Community's Refounding minted
+    by a library client may leave out a Grant holder at or above the
+    Rotator's rank (one who left with the Grant unrevoked, say). Library
+    readers adopt it; grimoire, as the spec says, does not, and stays on the
+    old epoch until a refreshed invite. It logs one debug line and shows
+    nothing: surfacing it is a UI decision left to the owner.
 18. CORD-06 §2, §3: a rotation "cites the Grant it acts under", and one
     "citing a Grant not yet synced, waits". The library keeps the first
     chunk's `vac` and parks a set whose chunks cite differently, for good.
@@ -983,6 +991,9 @@ member-side features across PRs 5–9.
   citation is judged (L1138); one chunk carrying our blob is enough to adopt;
   a `delivery` rumor is never a rotation; a blobless Channel rotation removes
   nobody.
+- **Read cutoff:** a rotation whose rumor carries no usable time puts no
+  cutoff on the key it supersedes (`retirementSecond`), as the library does;
+  before, a time of 0 hid everything sealed under that key.
 - **Left:** the fragment split (L761, L762) is a writer-side repack, not a
   rotation read. Stock relays (L733) likewise. A rotation that arrives after
   its epoch was adopted is not re-read, so the down-only heal to a lower
@@ -1632,7 +1643,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §2 | "non-owner rotation without a vac, or citing a Grant not yet synced, waits" | MUST | implemented | `src/lib/concord/control.ts:353-378`; `concord-rekey-watch.ts:364-366, 586` | Filtered before both adoption and exclusion → neither verdict |
 | §2 | "non-owner base rotation with no blob for the owner, or for a Grant holder its Rotator can't act on with BAN, is neither adopted nor read as a removal by anyone" | MUST | implemented | `src/services/concord-rekey-watch.ts:377` (`omitsAnUntouchable`) | Plan item 4b: the owner and every Grant holder the Rotator does not strictly outrank, whatever bits they hold; the Rotator itself and the banned are skipped. Legacy and Roles v2 alike (the library checks v2 only). `concord-rekey-watch.test.ts` "the omission rule reaches every Grant holder". Limit: a v2 Grant whose support is suspended maps to no Role (`roles-v2.ts` `rosterOf`), so its holder reads as outranked. |
 | §2 | Continuity: commitment over held key "equal the event's prevcommit"; higher prevepoch = gap; else fork, reject | MUST | implemented | `rekey.ts:311-323`; `concord-rekey-watch.ts:367, 625` | Channel: 8-epoch lookahead walks the gap |
-| §2 | "all chunks of one rotation carrying identical continuity fields" | MUST | implemented | `src/lib/concord/rekey.ts:256` (`groupRotations`), `:161` (`parseRekey`); `src/services/concord-rekey-watch.ts:321` (`cited`) | Plan item 4b: `newepoch` and `prevcommit` are the correlation key, `prevepoch` is pinned to `newepoch − 1` at parse, and the library's `prev-epoch` flag blocks completion. Every chunk's `vac` is kept and each must be satisfied; the first chunk's is no longer taken for all. `concord-rekey-watch.test.ts` "every chunk's citation and continuity". |
+| §2 | "all chunks of one rotation carrying identical continuity fields" | MUST | implemented | `src/lib/concord/rekey.ts:256` (`groupRotations`), `:161` (`parseRekey`); `src/services/concord-rekey-watch.ts:321` (`cited`) | Plan item 4b: `newepoch` and `prevcommit` are the correlation key, `prevepoch` is pinned to `newepoch − 1` at parse, and a set the library flags `prev-epoch` is neither adopted nor a removal (`consistent`). Every chunk's `vac` is kept and each must be satisfied; the first chunk's is no longer taken for all. `concord-rekey-watch.test.ts` "every chunk's citation and continuity". |
 | §2 | Exception: Channel rotation committing to `(prevepoch, root)` = Public Channel made private, "extends the chain for a holder of an earlier private era's key" | MUST | partial | `src/services/concord-rekey-watch.ts:652` (`extendsByConversion`) | Re-scored in plan item 4b (stale since #493): honored from the owner or a `MANAGE_CHANNELS` holder. The root may be ANY root this reader holds, not only the one the rotation was addressed under: a stored round keeps no address. `concord-rekey-watch.test.ts` "extends an earlier private era's key". |
 | §2 | "`newepoch` MUST be `prevepoch + 1` and the epoch the address was derived for, and a reader drops any other" | MUST | implemented | `src/lib/concord/rekey.ts:161` (`parseRekey`, a guard over the library's); `src/services/concord-rekey-watch.ts:221` (`fetchRounds`) | Both checks (#469); `rekey.test.ts` "refuses a newepoch that is not prevepoch + 1", `concord-rekey-watch.test.ts` address binding. |
 | §2 | "A member holding no key for the scope yet… adopts on authority and the blob's binding alone" | MUST | partial | `src/services/concord-rekey-watch.ts:618` (`keylessConversions`), `:685` (`watchChannelRekeys`) | Re-scored in plan item 4b (stale since #493): a Channel a Roles v2 fold shows sealed and keyless is watched at the sealed edition's epoch and adopted on authority and binding. A legacy Community names no epoch for a Channel never held, so nothing is watched there. |
@@ -1640,7 +1651,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §3 | Base blobs carry the new control pair; "converging on a base rotation converges both" | MUST | implemented | `concord-rekey-watch.ts:437-443, 462-478`; `concord-adoptions.ts:195-201` | Pair is the blob's, never inherited (tested `concord-adoptions.test.ts:243`) |
 | §3 | "Channel Rekey requires MANAGE_CHANNELS or BAN… from the owner or an unbanned holder of either" | MUST | implemented | `concord-rekey-watch.ts:573-585` | |
 | §3 | "A Refounding requires BAN" | MUST | implemented | `concord-rekey-watch.ts:358-361` | |
-| §3 | "Rotator must strictly outrank every removed target" | MUST | implemented | `src/services/concord-rekey-watch.ts:377` (`omitsAnUntouchable`); `:417`, `:685` (own removal) | Plan item 4b: checked for every target a reader can name: the owner, every Grant holder (base), and this account (base and Channel). Other roleless members' locators are opaque. |
+| §3 | "Rotator must strictly outrank every removed target" | MUST | implemented | `src/services/concord-rekey-watch.ts:377` (`omitsAnUntouchable`); `:417`, `:685` (own removal) | Plan item 4b: checked for the owner, every Grant holder (base), and this account (base and Channel). A roleless member left out cannot be told from someone who never joined, so nothing is judged for them. |
 | §3 | "verifies the seal's real npub against its folded Roster… cites the Grant it acts under (vac)… just-demoted admin's rotation is never honored" | MUST | implemented | `stream.ts:346, 365`; `control.ts:353-378`; `src/lib/concord/edition.ts:66-79` | Tested `concord-rekey-watch.test.ts:1005-1039` |
 | §3 | "Holding a key is never authority" | MUST | implemented | `concord-rekey-watch.ts:351-361` | Banned rotator dropped outright |
 | §3 | Rotation duties: re-seal Pin List/metadata; "MUST NOT re-seal what it couldn't read"; MAY backstop | MUST | n/a | — | Writer-only |

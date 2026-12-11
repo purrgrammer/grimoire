@@ -55,6 +55,7 @@ import {
   lowerKeyWins,
   myLocator,
   parseRekey,
+  retirementSecond,
   ROOT_SCOPE_HEX,
   rotationExcludesMe,
   rotationPublishedAtMs,
@@ -450,6 +451,7 @@ export async function watchBaseRekey(
   const rotations = sets.filter(
     (set) =>
       set.scopeIdHex === ROOT_SCOPE_HEX &&
+      set.consistent &&
       !folded.banned.has(set.rotator) &&
       (set.rotator === folded.ownerHex ||
         hasPermission(folded.roster, set.rotator, Permissions.BAN)) &&
@@ -483,6 +485,13 @@ export async function watchBaseRekey(
     // CORD-06 §2: a non-owner base rotation that leaves out the owner, or a
     // Grant holder its Rotator can't act on, is neither adopted nor a removal.
     if (set.rotator !== folded.ownerHex && omitsAnUntouchable(set, folded)) {
+      // Say so: this member stays on the old epoch while clients that don't
+      // apply the rule move on. No key material in the line.
+      if (set.complete) {
+        console.debug(
+          "[concord] base rotation not honored: it leaves out the owner or a Grant holder its Rotator does not outrank",
+        );
+      }
       continue;
     }
     const mine = findBlobs(
@@ -494,8 +503,9 @@ export async function watchBaseRekey(
       // have you been removed … A missing chunk is never a removal."
       if (!set.complete) continue;
       // A rotation is our removal only if it could have carried our blob AND
-      // its rotator strictly outranks us (CORD-06 §3). Other targets' locators
-      // are opaque to us; our own removal is the one we can judge.
+      // its rotator strictly outranks us (CORD-06 §3). The owner and Grant
+      // holders were judged above; a roleless member left out can't be told
+      // from someone who never joined, so our own removal is the one left.
       const afterJoin = rotationExcludesMe(
         rotationPublishedAtMs(set),
         joinedAtMs,
@@ -572,7 +582,7 @@ export async function watchBaseRekey(
           // The root this rotation steps off is retired at the rotation's own
           // publish time — the hard cutoff past which nothing sealed under it
           // is read again.
-          retiredAt: Math.floor(adopted.publishedAtMs / 1000),
+          retiredAt: retirementSecond(adopted.publishedAtMs),
         },
       ],
     });
@@ -770,6 +780,7 @@ export async function watchChannelRekeys(
       (set) =>
         set.scopeIdHex === chIdHex &&
         set.newEpoch > channel.epoch &&
+        set.consistent &&
         channelRotator(set, folded) &&
         cited(set, folded, community.id),
     );
@@ -860,7 +871,7 @@ export async function watchChannelRekeys(
           bytesToHex(keyHere),
           Number(epoch),
           publishedHereMs !== undefined
-            ? Math.floor(publishedHereMs / 1000)
+            ? retirementSecond(publishedHereMs)
             : undefined,
         );
         continue;
@@ -954,6 +965,7 @@ export async function watchChannelRekeys(
       if (
         set.scopeIdHex !== target.idHex ||
         set.newEpoch !== target.epoch ||
+        !set.consistent ||
         set.prevEpoch !== target.epoch - 1n ||
         !channelRotator(set, folded) ||
         !cited(set, folded, community.id)

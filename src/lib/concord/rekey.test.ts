@@ -24,6 +24,7 @@ import {
   myLocator,
   parseRekey,
   rekeyScopeId,
+  retirementSecond,
   ROOT_SCOPE_HEX,
   rotationExcludesMe,
   rotationPublishedAtMs,
@@ -692,6 +693,7 @@ describe("groupRotations guards over the library's grouping", () => {
       chunk([1, 2]),
       { ...chunk([2, 2]), prevEpoch: 0n },
     ]);
+    expect(set.consistent).toBe(false);
     expect(set.complete).toBe(false);
   });
 
@@ -713,5 +715,18 @@ describe("groupRotations guards over the library's grouping", () => {
         .map((b) => b.wrapped)
         .sort(),
     ).toEqual(["first", "second"]);
+  });
+});
+
+describe("retirementSecond", () => {
+  it("is the rotation's publish time in seconds", () => {
+    expect(retirementSecond(1_700_000_000_999)).toBe(1_700_000_000);
+  });
+
+  it("puts no cutoff on a rotation carrying no usable time", () => {
+    // A cutoff of 0 would refuse everything ever sealed under the old key.
+    expect(retirementSecond(0)).toBeUndefined();
+    expect(retirementSecond(-5)).toBeUndefined();
+    expect(retirementSecond(Number.NaN)).toBeUndefined();
   });
 });
