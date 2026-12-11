@@ -2,10 +2,14 @@ name: Release Android
 
 # Signed APK for Zapstore. OFF until the owner turns it on.
 #
-# Runs only on pushes to main and on manual dispatch — never for pull
-# requests, so a fork can never reach the signing key or the publisher key.
-# Every job is skipped unless the repository variable ANDROID_RELEASE_ENABLED
-# is "true", which the owner sets after creating the protected environment
+# Runs only on manual dispatch — never on a push or a merge to main, and
+# never for pull requests, so a fork can never reach the signing key or the
+# publisher key. Start it from the Actions tab, or:
+#
+#   gh workflow run "Release Android" --ref main [-f publish=true]
+#
+# A dispatch from any ref other than main is refused. Every job is skipped
+# unless the repository variable ANDROID_RELEASE_ENABLED is "true", which the owner sets after creating the protected environment
 # `android-release` (docs/android-zapstore.md, "Owner setup"). Merging this
 # file publishes nothing.
 #
@@ -13,15 +17,13 @@ name: Release Android
 #                  the APK as a workflow artifact. Needs the signing secrets.
 #   zapstore       publish to Zapstore with zsp. Only when ZAPSTORE_SIGN_WITH
 #                  (nsec1… delegate, or bunker:// + ZAPSTORE_BUNKER_CLIENT_KEY)
-#                  is set AND (dispatch with publish=true, or a push with
-#                  ZAPSTORE_PUBLISH_ON_PUSH=true). Re-runs are idempotent:
-#                  an already-published versionCode is reported and skipped.
+#                  is set AND the dispatch passes publish=true. Re-runs are
+#                  idempotent: an already-published versionCode is reported
+#                  and skipped.
 #   github-release optional public GitHub Release with the APK, only when
 #                  ANDROID_GITHUB_RELEASE=true. Off by default.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       publish:
@@ -160,10 +162,7 @@ jobs:
   zapstore:
     name: Publish to Zapstore
     needs: build-signed
-    if: >-
-      vars.ANDROID_RELEASE_ENABLED == 'true' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
-       (github.event_name == 'push' && vars.ZAPSTORE_PUBLISH_ON_PUSH == 'true'))
+    if: vars.ANDROID_RELEASE_ENABLED == 'true' && inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: android-release
