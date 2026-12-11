@@ -264,6 +264,12 @@ answers side by side, in
     a member strip their own Roles (`isSelfRemoval`, `:1107-1112`,
     `:1526-1531`).
 
+One finding runs the other way: the library's legacy mode refuses a Banlist
+edition signed by a member the list beneath it bans (CORD-04 §4, "a member
+already on the held Banlist heads it only on a sealed standing"), and
+grimoire's legacy fold seats it. That one is grimoire's to fix, not the
+library's; the same file pins it.
+
 Readings 1, 2, 4, 25 and 26 are editions (or entries) the library seats and
 the spec refuses; an adapter can drop them. Readings 3 and 20–24 are editions
 the spec seats and the library refuses. Reading 3 can still be guarded,
@@ -1061,9 +1067,30 @@ where no guard reaches.
 - **What unblocks it.** Upstream change 1 below, widened to readings 20–26.
   The differential file fails on the library's side the day one is fixed.
 - **What waited on it.**
-  - *The §4 rule that a member already on the Banlist does not head it.*
-    The library has it and grimoire lacked it (a banned moderator could lift
-    their own ban). Taken in grimoire's own fold, in the PR after this one.
+  - *The §4 rule that a member already on the Banlist does not head it:
+    left, and it is a live hole.* The library has the rule; grimoire's
+    legacy fold does not. A banned member who still holds BAN and the staff
+    key lifts their own ban by publishing the next Banlist version without
+    their name (`legacy-fold-differential.test.ts`, the last case). It needs
+    the banner to have skipped the Grant strip a Ban is composed with
+    (CORD-04 §6), so a ban made the way the spec composes it is not exposed.
+    A fix was written on the branch `fix/concord-held-banlist-wip` and went
+    through three adversarial reviews; it is not merged. What the reviews
+    showed a complete fix needs, each with a working bypass or a regression
+    when left out:
+    - the §1 chain walk for the Banlist instead of the fall-through to any
+      other edition a BAN holder signed (an edition with a made-up `prev`
+      beside a decoy is seated otherwise), replayed from below the floor so
+      a reader that synced further agrees with a fresh one;
+    - equal-version siblings seated by authority, not by rumor id (a ground
+      id displaces the ban at the version that makes it);
+    - each edition judged on the Roster without what the members its held
+      list bans signed (a second key the banned member seats lifts the ban
+      for them), with no bound a moderator can spend before being banned;
+    - ban times read off the same Roster (a forged far-future `bannedAt`
+      hides a member who is not banned).
+
+    The row stays missing.
   - *Legacy Role name cut at 64 bytes: left.* The library's legacy mode and
     grimoire's port of armada's parser both refuse an over-cap name. Cutting
     it would seat a Role, and its holders' authority, that the other legacy
@@ -1556,7 +1583,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §4 | Content "isn't an array of strings is no Banlist edition … never reads as an empty list" | MUST | implemented | `src/lib/concord/control.ts:1002-1017` (`banlistOf`, `banlistGate`) | Non-string element makes it no edition; predecessor stands (#467); `control.test.ts` "reads a content that isn't an array of strings". |
 | §4 | "Each entry stands only if its signer may ban that member, strictly outranking them" | MUST | implemented | `src/lib/concord/control.ts:1028-1040` (`standingEntries`) | Per-entry `outranksMember`, also for `bannedAt` (#467); `control.test.ts` "stands each entry only if its signer strictly outranks". |
 | §4 | Reader "keeps the first 500 entries that stand" | MUST | implemented | `src/lib/concord/control.ts:1036`; `types.ts:37` (`MAX_BANLIST_ENTRIES`) | Cap counts standing entries only (#467); `control.test.ts` "keeps the first 500 entries that STAND". |
-| §4 | "a member already on the held Banlist heads it only on a sealed standing" | MUST | missing | — | No Tenure |
+| §4 | "a member already on the held Banlist heads it only on a sealed standing" | MUST | missing | — | No Tenure, and no rule in the legacy fold either: the newest Banlist edition from any BAN holder with a satisfied citation is seated, so a banned member who was not stripped of BAN lifts their own ban. Found exploitable by plan item 3; pinned beside the library's answer in `legacy-fold-differential.test.ts`. v2: the library's walk refuses it. See [Plan item 3 outcome](#plan-item-3-outcome) for what a fix needs. |
 | §4 | "drops **every** event a banned npub publishes" — chat, Guestbook, Control | MUST | implemented | `control.ts:669-685`; `concord-members.ts:73,94-99`; `concord-rekey-watch.ts:357,581` | — |
 | §4 | Ban "does not reach back into the decisions they made" — Tenure-sealed Channels, Roles, Grants, bans "outlive that moderator's ban" | MUST | divergent | `control.ts:674-680` | Pass 2 excludes *all* editions by the banned npub: banning a former admin erases every Channel/Role/Grant they authored |
 | §4 | Banned moderator's Kicks "count as members again" | MUST | implemented | `concord-members.ts:55-73` | Via `canActOnMember` against post-ban roster + `banned` option |
