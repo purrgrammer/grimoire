@@ -565,6 +565,292 @@ describe("banlist (vsk 4)", () => {
       expect([...folded.banned]).toEqual([victim]);
     });
 
+    /** Re-mint an edition until its rumor id sorts below `than` (a ground id). */
+    const ground = (
+      opts: Parameters<typeof edition>[0],
+      than: string,
+    ): OpenedEvent => {
+      for (let t = 1_600_000_000; ; t++) {
+        const e = edition({ ...opts, createdAt: t });
+        if (e.rumorId < than) return e;
+      }
+    };
+
+    describe("a fork sibling with a ground id (CORD-04 §1 'authority first, then the lower rumor id')", () => {
+      // The held-Banlist rule says nothing at the banning version itself:
+      // nothing was held yet. There the tiebreak decides, and it was the
+      // rumor id alone, which the banned member can grind.
+      it("does not displace the owner's ban for a fresh joiner", () => {
+        const ban = ownerBans();
+        const sibling = ground(
+          {
+            vsk: VSK_BANLIST,
+            entityId: banEid,
+            content: [],
+            author: moderator,
+            authority: cite,
+          },
+          ban.rumorId,
+        );
+        const folded = fold([...base(), ban, sibling]);
+        expect([...folded.banned]).toEqual([moderator]);
+      });
+
+      it("nor for a reader that already settled on the owner's edition", () => {
+        const ban = ownerBans();
+        const sibling = ground(
+          {
+            vsk: VSK_BANLIST,
+            entityId: banEid,
+            content: [],
+            author: moderator,
+            authority: cite,
+          },
+          ban.rumorId,
+        );
+        const folded = fold(
+          [...base(), ban, sibling],
+          new Map([[bytesToHex(banEid), { version: 1n, hash: h1 }]]),
+        );
+        expect([...folded.banned]).toEqual([moderator]);
+        expect(folded.incomplete).toEqual([]);
+      });
+
+      it("nor strand the chain the owner went on to extend", () => {
+        const v1: string[] = [];
+        const v2 = [moderator];
+        const v3 = [moderator, victim];
+        const g1 = hashOf(banEid, 1n, v1);
+        const g2 = hashOf(banEid, 2n, v2, g1);
+        const second = edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: v2,
+          version: 2n,
+          prevHash: g1,
+        });
+        const folded = fold([
+          ...base(),
+          edition({ vsk: VSK_BANLIST, entityId: banEid, content: v1 }),
+          second,
+          edition({
+            vsk: VSK_BANLIST,
+            entityId: banEid,
+            content: v3,
+            version: 3n,
+            prevHash: g2,
+          }),
+          ground(
+            {
+              vsk: VSK_BANLIST,
+              entityId: banEid,
+              content: [],
+              author: moderator,
+              version: 2n,
+              prevHash: g1,
+              authority: cite,
+            },
+            second.rumorId,
+          ),
+        ]);
+        expect([...folded.banned].sort()).toEqual([moderator, victim].sort());
+        expect(headVersion(folded)).toBe(3n);
+      });
+
+      it("a losing sibling of theirs records no ban time", () => {
+        // `bannedAt` drops a member's Join dated before it, so a forged
+        // far-future time would hide a member who is not banned at all.
+        const ban = ownerBans(1_000);
+        const folded = fold([
+          ...base(),
+          ban,
+          edition({
+            vsk: VSK_BANLIST,
+            entityId: banEid,
+            content: [victim],
+            author: moderator,
+            authority: cite,
+            createdAt: 4_000_000_000,
+          }),
+        ]);
+        expect([...folded.banned]).toEqual([moderator]);
+        expect(folded.bannedAt.has(victim)).toBe(false);
+      });
+    });
+
+    it("a member they seated after the ban cannot lift it for them (CORD-04 §4 'every event a banned npub publishes')", () => {
+      // The banned moderator mints a Role carrying BAN and hands it to a
+      // second key. That key is not on the held Banlist, but its authority
+      // is the banned member's, and a banned member's editions are dropped.
+      const manager = getPublicKey(generateSecretKey());
+      const managerRoleId = random32();
+      const managerRole = {
+        role_id: bytesToHex(managerRoleId),
+        name: "Manager",
+        position: 2,
+        permissions: (Permissions.BAN | Permissions.MANAGE_ROLES).toString(),
+      };
+      const managerEid = grantLocator(CID, hex32(manager));
+      const managerGrant = {
+        member: manager,
+        role_ids: [managerRole.role_id],
+      };
+      const managerCite: AuthorityCitation = {
+        entityId: managerEid,
+        version: 1n,
+        editionHash: hashOf(managerEid, 1n, managerGrant),
+      };
+      const puppet = getPublicKey(generateSecretKey());
+      const subRoleId = random32();
+      const subRole = {
+        role_id: bytesToHex(subRoleId),
+        name: "Sub",
+        position: 3,
+        permissions: Permissions.BAN.toString(),
+      };
+      const puppetEid = grantLocator(CID, hex32(puppet));
+      const puppetGrant = { member: puppet, role_ids: [subRole.role_id] };
+      const banningManager = [manager];
+      const events = [
+        edition({
+          vsk: VSK_ROLE,
+          entityId: managerRoleId,
+          content: managerRole,
+        }),
+        edition({
+          vsk: VSK_GRANT,
+          entityId: managerEid,
+          content: managerGrant,
+        }),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: banningManager,
+        }),
+        edition({
+          vsk: VSK_ROLE,
+          entityId: subRoleId,
+          content: subRole,
+          author: manager,
+          authority: managerCite,
+        }),
+        edition({
+          vsk: VSK_GRANT,
+          entityId: puppetEid,
+          content: puppetGrant,
+          author: manager,
+          authority: managerCite,
+        }),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: [],
+          author: puppet,
+          version: 2n,
+          prevHash: hashOf(banEid, 1n, banningManager),
+          authority: {
+            entityId: puppetEid,
+            version: 1n,
+            editionHash: hashOf(puppetEid, 1n, puppetGrant),
+          },
+        }),
+      ];
+      const folded = fold(events);
+      expect([...folded.banned]).toEqual([manager]);
+      expect(headVersion(folded)).toBe(1n);
+      // And the final Roster has dropped what the banned member signed.
+      expect(folded.roster.grants.some((g) => g.member === puppet)).toBe(false);
+    });
+
+    it("does not judge an edition whose predecessor is not held (CORD-04 §1 'Folding across a Refounding')", () => {
+      // The compacted head is the moderator's v7. An old ban of theirs, lifted
+      // long ago at a version nobody re-wrapped, is still readable. Nothing
+      // links the two, so the old list is not "the held Banlist" for v7: a
+      // relay re-serving a lifted ban must not unseat the moderator.
+      const compacted = edition({
+        vsk: VSK_BANLIST,
+        entityId: banEid,
+        content: [victim],
+        author: moderator,
+        version: 7n,
+        prevHash: random32(),
+        authority: cite,
+      });
+      const folded = fold(
+        [
+          ...base(),
+          edition({
+            vsk: VSK_BANLIST,
+            entityId: banEid,
+            content: banning,
+            version: 3n,
+            prevHash: random32(),
+          }),
+          compacted,
+        ],
+        undefined,
+        new Set([compacted.rumorId]),
+      );
+      expect([...folded.banned]).toEqual([victim]);
+      expect(headVersion(folded)).toBe(7n);
+    });
+
+    it("does not judge past a settled edition it cannot see (CORD-04 §1 'only the owner … moves the entity on')", () => {
+      // This reader settled on the owner's v1 and is no longer served it, so
+      // it cannot know whether the moderator is on the list v2 builds on.
+      const floor = new Map<string, EntityHead>([
+        [bytesToHex(banEid), { version: 1n, hash: h1 }],
+      ]);
+      const second = (author?: string) =>
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: [victim],
+          author,
+          version: 2n,
+          prevHash: h1,
+          ...(author ? { authority: cite } : {}),
+        });
+      const byModerator = fold([...base(), second(moderator)], floor);
+      expect(byModerator.banned.size).toBe(0);
+      expect(headVersion(byModerator)).toBeUndefined();
+      // Flagged, so the next sweep re-reads the plane and heals it.
+      expect(byModerator.incomplete).toContain(bytesToHex(banEid));
+
+      _resetControlMemosForTests();
+      const byOwner = fold([...base(), second()], floor);
+      expect([...byOwner.banned]).toEqual([victim]);
+      expect(headVersion(byOwner)).toBe(2n);
+
+      // With the settled edition served, the moderator's edit is judged on
+      // it and stands (they are not on it).
+      _resetControlMemosForTests();
+      const lifted: string[] = [];
+      const served = fold(
+        [
+          ...base(),
+          edition({ vsk: VSK_BANLIST, entityId: banEid, content: lifted }),
+          edition({
+            vsk: VSK_BANLIST,
+            entityId: banEid,
+            content: [victim],
+            author: moderator,
+            version: 2n,
+            prevHash: hashOf(banEid, 1n, lifted),
+            authority: cite,
+          }),
+        ],
+        new Map([
+          [
+            bytesToHex(banEid),
+            { version: 1n, hash: hashOf(banEid, 1n, lifted) },
+          ],
+        ]),
+      );
+      expect([...served.banned]).toEqual([victim]);
+      expect(served.incomplete).toEqual([]);
+    });
+
     it("a ban whose signer could not ban them holds nobody back", () => {
       // A peer's entry never stood (§4), so the moderator was never on the
       // held list and still heads it.
