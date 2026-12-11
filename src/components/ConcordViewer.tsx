@@ -261,6 +261,7 @@ export function ConcordViewer({
     channelIds,
     state?.folded.banned,
     writerSource,
+    state?.folded,
   );
   const totals = useConcordUnreadTotals(communities);
 

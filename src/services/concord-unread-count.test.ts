@@ -155,6 +155,23 @@ describe("channelUnreadSummary", () => {
     expect((await summary(NOW - 1000)).mention).toBe(true);
   });
 
+  it("flags a mention when a row pings the reader through a Role they hold (CORD-04 §8)", async () => {
+    const role = "cc".repeat(32);
+    await seed([{ at: NOW - 200, tags: [["role", role]] }]);
+    const read = (roleMention?: (row: { tags: string[][] }) => boolean) =>
+      channelUnreadSummary(COMMUNITY, CHANNEL, {
+        after: NOW - 1000,
+        nowSecs: NOW,
+        maxFutureSecs: SKEW,
+        selfPubkey: ME,
+        ...(roleMention ? { roleMention } : {}),
+      });
+    expect((await read()).mention).toBe(false);
+    expect(
+      (await read((row) => row.tags.some((t) => t[1] === role))).mention,
+    ).toBe(true);
+  });
+
   it("does not flag a mention of somebody else", async () => {
     await seed([{ at: NOW - 200, tags: [["p", THEM]] }]);
     expect((await summary(NOW - 1000)).mention).toBe(false);

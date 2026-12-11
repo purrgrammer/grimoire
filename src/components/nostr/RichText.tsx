@@ -1,3 +1,4 @@
+import { RoleMention } from "./RichText/RoleMention";
 import { cn } from "@/lib/utils";
 import { Hooks } from "applesauce-react";
 import {
@@ -199,6 +200,7 @@ const contentComponents: Record<string, React.ComponentType<{ node: any }>> = {
   gallery: Gallery,
   nip: Nip,
   relay: Relay,
+  roleMention: RoleMention,
 };
 
 /**

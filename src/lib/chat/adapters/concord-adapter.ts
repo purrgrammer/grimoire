@@ -159,6 +159,11 @@ import {
   readLastRead,
 } from "@/services/concord-reads";
 import accountManager from "@/services/accounts";
+import {
+  heldRolesOf,
+  roleMentionContextOf,
+  roleMentionsOf,
+} from "@/lib/concord/role-mentions";
 import type {
   ChatCapabilities,
   ConcordIdentifier,
@@ -1659,9 +1664,15 @@ export class ConcordAdapter extends ChatProtocolAdapter {
       identifier.channelId,
       timeline.heldUntil,
     );
+    // Role mentions (CORD-03 §3, CORD-04 §8): judged on the message's own
+    // tags against the Roster as it stands, never an Edit's.
+    const mentionCtx = roleMentionContextOf(folded);
+    const reader = accountManager.active$.value?.pubkey ?? "";
+    const heldRoles = reader ? heldRolesOf(folded, reader) : new Set<string>();
     const messages = timeline.messages.map((ev): Message => {
       const parent = parentPointerOf(ev);
       const threadRoot = threadRootOf(ev);
+      const roleMentions = roleMentionsOf(ev, mentionCtx);
       return {
         id: ev.rumorId,
         conversationId,
@@ -1677,6 +1688,15 @@ export class ConcordAdapter extends ChatProtocolAdapter {
           // never find them. The fold already tallied them; hand them over as
           // the events the reaction UI expects.
           reactions: reactionEventsFor(ev.rumorId, timeline.reactions),
+          ...(roleMentions.length > 0
+            ? {
+                roleMentions,
+                ...(ev.author !== reader &&
+                roleMentions.some((m) => m.notifies && heldRoles.has(m.id))
+                  ? { mentionsReaderByRole: true }
+                  : {}),
+              }
+            : {}),
           ...(timeline.collapsed.has(ev.rumorId)
             ? {
                 collapsed: collapsedAs(timeline.collapsed.get(ev.rumorId)),

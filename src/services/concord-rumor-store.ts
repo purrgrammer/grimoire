@@ -752,6 +752,8 @@ export async function channelUnreadSummary(
      * Absent: a writer-address row never counts, a read-address row does.
      */
     stands?: (row: ConcordRumorRow) => boolean;
+    /** Whether a row pings the reader through a Role they hold (CORD-04 §8). */
+    roleMention?: (row: ConcordRumorRow) => boolean;
     cap?: number;
   },
 ): Promise<ChannelUnread> {
@@ -799,8 +801,8 @@ export async function channelUnreadSummary(
         if (opts.stands ? !opts.stands(row) : atWriterAddress(row)) return;
         if (
           !mention &&
-          opts.selfPubkey &&
-          mentionsPubkey(row.tags, opts.selfPubkey)
+          ((opts.selfPubkey && mentionsPubkey(row.tags, opts.selfPubkey)) ||
+            opts.roleMention?.(row) === true)
         ) {
           mention = true;
         }

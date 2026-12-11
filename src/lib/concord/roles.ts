@@ -117,6 +117,12 @@ export interface Role {
    * grouping, never authority.
    */
   display?: boolean;
+  /**
+   * Roles v2 (vsk 13) only: anyone may ping it with a role mention (CORD-04
+   * §8). A legacy Role carries no such field, so only a MENTION_EVERYONE
+   * holder pings it.
+   */
+  mentionable?: true;
 }
 
 /**
