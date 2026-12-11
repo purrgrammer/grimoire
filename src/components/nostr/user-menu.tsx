@@ -50,9 +50,15 @@ import {
   GRIMOIRE_LIGHTNING_ADDRESS,
 } from "@/lib/grimoire-members";
 import { MONTHLY_GOAL_SATS } from "@/services/supporters";
-import { clearCommunities } from "@/services/concord-communities";
 import { clearDirectMessages } from "@/services/dm-store";
 import { stopDmInbox } from "@/services/dm-pipeline";
+
+/**
+ * The Concord vault, loaded on logout only: the user menu mounts with the
+ * shell, and a static import put the whole Concord stack (and
+ * `@applesauce/concord`) in the entry chunk.
+ */
+const loadConcordVault = () => import("@/services/concord-communities");
 
 function UserAvatar({ pubkey }: { pubkey: string }) {
   const profile = useProfile(pubkey);
@@ -173,9 +179,11 @@ export default function UserMenu() {
 
     // The Concord vault holds this account's decrypted community roots and
     // channel keys — removing the account has to take them too.
-    await clearCommunities(pubkey).catch((error) => {
-      console.warn("[concord] could not clear the vault on logout:", error);
-    });
+    await loadConcordVault()
+      .then(({ clearCommunities }) => clearCommunities(pubkey))
+      .catch((error) => {
+        console.warn("[concord] could not clear the vault on logout:", error);
+      });
     // Private mail, in plaintext, keyed to an account that has stopped
     // existing here. Separate from the Concord wipe on purpose — that function
     // is Concord's by its own docstring.

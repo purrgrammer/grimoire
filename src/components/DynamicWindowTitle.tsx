@@ -25,12 +25,19 @@ import { UserName } from "./nostr/UserName";
 import { getTagValues } from "@/lib/nostr-utils";
 import { getSemanticAuthor } from "@/lib/semantic-author";
 import { Nip29Adapter } from "@/lib/chat/adapters/nip-29-adapter";
-import { resolveChannel } from "@/services/concord-channel-directory";
 import type { ChatProtocol, ProtocolIdentifier } from "@/types/chat";
 import { useState, useEffect } from "react";
 import { useAtomValue } from "jotai";
 
 import { callStateAtom, isGroupCall } from "@/services/call-state";
+
+/**
+ * Concord's channel directory, loaded on first use: every window title mounts
+ * with the shell, and a static import put the whole Concord stack (and
+ * `@applesauce/concord`) in the entry chunk.
+ */
+const loadChannelDirectory = () =>
+  import("@/services/concord-channel-directory");
 
 export interface WindowTitleData {
   title: string | ReactElement;
@@ -886,7 +893,11 @@ function useDynamicTitle(window: WindowInstance): WindowTitleData {
       // A channel whose fold has not landed here yet simply has no name, and
       // the call's own fallback title stands until it does.
       const channel = channelId
-        ? await resolveChannel(accountPubkey, channelId).catch(() => undefined)
+        ? await loadChannelDirectory()
+            .then(({ resolveChannel }) =>
+              resolveChannel(accountPubkey, channelId),
+            )
+            .catch(() => undefined)
         : undefined;
       if (cancelled) return;
       if (channel) setConcordChannelName(channel.channelName);
