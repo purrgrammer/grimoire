@@ -588,21 +588,25 @@ export function ConcordViewer({
         refreshList();
         refreshInvites();
         setSelectedId(outcome.communityId);
-        setShowInvites(false);
+        const notices: string[] = [];
         if (outcome.refusedChannels) {
           // CORD-03 §5: a key is taken only from someone the community's own
           // records say holds it, by a member they say may read it.
-          setJoinError(
+          notices.push(
             `${outcome.refusedChannels === 1 ? "One private channel key" : `${outcome.refusedChannels} private channel keys`} in this invite were not kept: the community's records do not show the sender may hand them to you.`,
           );
         }
         if (outcome.guestbook === "failed") {
           // The membership is real regardless: the Guestbook is off-consensus,
           // and a missing Join costs a row in the members list, never access.
-          setJoinError(
+          notices.push(
             `You are in, but your arrival was not announced: ${outcome.guestbookError ?? "the guestbook publish failed"}`,
           );
         }
+        // The panel is where the notice renders, so it stays open to say it;
+        // the community is already in the sidebar.
+        if (notices.length > 0) setJoinError(notices.join(" "));
+        else setShowInvites(false);
       } catch (err) {
         setJoinError(err instanceof Error ? err.message : String(err));
       } finally {

@@ -494,7 +494,9 @@ export async function joinFromInvite(
     // a verified rotation; nothing here is new material to anchor. What the
     // bundle adds is Channel keys, judged by the fold this client holds.
     const folded = await foldStoredControl(held);
-    if (!folded) {
+    // No genesis metadata: this device hasn't read the plane yet, and an
+    // empty fold judges nothing (it would read as a legacy Roster).
+    if (!folded?.metadata) {
       throw new JoinError(
         "This community's records are not loaded yet, so the invite's channel keys could not be checked. Open the community, then try again.",
       );
@@ -504,7 +506,15 @@ export async function joinFromInvite(
         "You are banned from this community, so its invite cannot seat you.",
       );
     }
-    ({ bundle, refused } = entitledBundle(bundle, folded, pubkey, opts.sender));
+    ({ bundle, refused } = entitledBundle(
+      bundle,
+      folded,
+      pubkey,
+      opts.sender,
+      new Map(
+        held.privateChannels.map((c) => [bytesToHex(c.id), Number(c.epoch)]),
+      ),
+    ));
   } else {
     const verdict = await authenticateRoot(bundle, pubkey, opts.pool);
     switch (verdict.outcome) {

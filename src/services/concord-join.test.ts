@@ -38,7 +38,8 @@ import {
   VSK_METADATA,
 } from "@/lib/concord/kinds";
 import type { InviteBundle } from "@/lib/concord/invite";
-import { sealRumor, wrapSeal } from "@/lib/concord/stream";
+import { foldControlState, openControlEditions } from "@/lib/concord/control";
+import { openWrap, sealRumor, wrapSeal } from "@/lib/concord/stream";
 import type { Community } from "@/lib/concord/types";
 import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 
@@ -710,6 +711,15 @@ describe("joinFromInvite", () => {
   });
 });
 
+/** The genesis plane folded as `foldStoredControl` would from the store. */
+async function storedFold(extra: NostrEvent[] = []) {
+  const view = controlGroupKey(ROOT, CID, 0n);
+  const opened = (await Promise.all([genesis(), ...extra])).map((w) =>
+    openWrap(w, view),
+  );
+  return foldControlState(openControlEditions(opened), CID, OWNER);
+}
+
 describe("joinFromInvite — authenticating the root (CORD-05 §1, §6)", () => {
   /** A held membership, as the vault rehydrates it. */
   function heldCommunity(over: Partial<Community> = {}): Community {
@@ -860,7 +870,9 @@ describe("joinFromInvite — authenticating the root (CORD-05 §1, §6)", () => 
   it("lets a matching bundle fill gaps without re-reading the plane", async () => {
     // The held root was authenticated when first accepted; a bundle that only
     // vends a Channel key needs no anchor read — even with its relays dark.
+    // The stored fold judges the grant (legacy Roster: key possession).
     loadStoredCommunities.mockResolvedValue([heldCommunity()]);
+    foldStoredControl.mockResolvedValueOnce(await storedFold());
     const outcome = await join(
       bundleOf({
         relays: ["ws://127.0.0.1:1"],
@@ -938,14 +950,43 @@ describe("joinFromInvite — whose Channel keys it keeps (CORD-03 §5, CORD-05 �
         name: "Test",
       },
     ]);
-    foldStoredControl.mockResolvedValueOnce({
-      ownerHex: OWNER,
-      banned: new Set([pubkey]),
-      channels: new Map(),
-    });
+    foldStoredControl.mockResolvedValueOnce(
+      await storedFold([
+        await controlWrap({
+          vsk: VSK_BANLIST,
+          entityId: banlistLocator(CID),
+          content: [pubkey],
+          createdAtSecs: 1_700_000_001,
+        }),
+      ]),
+    );
     await expect(
       join(bundleOf({ channels: [chan("bb".repeat(32), 1)] })),
     ).rejects.toThrow(/banned/);
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it("defers a catch-up when this device has not read the plane, rather than judging an empty fold", async () => {
+    // An empty fold reads as a legacy Roster with nobody banned: it must not
+    // wave a key through.
+    loadStoredCommunities.mockResolvedValue([
+      {
+        id: CID,
+        idHex: bytesToHex(CID),
+        owner: OWNER,
+        ownerSalt: SALT,
+        root: ROOT,
+        rootEpoch: 0n,
+        heldRoots: [],
+        privateChannels: [],
+        relays: [relay.url],
+        name: "Test",
+      },
+    ]);
+    foldStoredControl.mockResolvedValueOnce(foldControlState([], CID, OWNER));
+    await expect(
+      join(bundleOf({ channels: [chan("bb".repeat(32), 1)] })),
+    ).rejects.toThrow(/not loaded yet/);
     expect(publishEvent).not.toHaveBeenCalled();
   });
 });
