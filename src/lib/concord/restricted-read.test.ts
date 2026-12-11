@@ -1006,7 +1006,9 @@ describe("unread and notify by the Writers ledger (CORD-03 §1 Held posts)", () 
 describe("held posts' byte cap (CORD-03 §1: 4 MiB of them)", () => {
   it("estimates a wrap no smaller than the real one", async () => {
     const r = restricted();
-    for (const size of [1, 500, 5_000, 30_000]) {
+    // 20k, not more: a wrap around a larger post serializes past the 65,536-byte
+    // event cap (CORD-02 Appendix B), and `wrapSeal` refuses to mint it.
+    for (const size of [1, 500, 5_000, 20_000]) {
       const w = await wrap(r, actor(), Date.now() - MIN, {
         content: "x".repeat(size),
       });

@@ -19,6 +19,7 @@
  * compaction can re-wrap the signed edition into a new epoch (CORD-02 §5).
  */
 
+import { assertEnvelopeCap, parseMs } from "@applesauce/concord/helpers";
 import {
   decrypt as nip44Decrypt,
   encrypt as nip44Encrypt,
@@ -70,12 +71,21 @@ export class StreamError extends Error {
 /** NIP-44 hard plaintext cap; enforced at every layer (CORD-02 Appendix B). */
 export const NIP44_MAX_PLAINTEXT = 65_535;
 
+/**
+ * "Every published event, including the outer wrap, MUST also serialize to at
+ * most 65,536 bytes" (CORD-02 Appendix B). A seal under the plaintext cap can
+ * still make a wrap over this one: NIP-44's base64 grows it by a third.
+ */
+export const EVENT_MAX_SERIALIZED = 65_536;
+
 const TAG_MS = "ms";
 
 function encryptChecked(convKey: Uint8Array, plaintext: string): string {
   // Enforce the cap ourselves — libraries are lenient, and a lenient publisher
   // mints events a strict reader cannot decrypt.
-  if (new TextEncoder().encode(plaintext).length > NIP44_MAX_PLAINTEXT) {
+  try {
+    assertEnvelopeCap(plaintext);
+  } catch {
     throw new StreamError(
       "oversize",
       "plaintext exceeds the NIP-44 65,535-byte cap",
@@ -180,7 +190,7 @@ export function wrapSeal(
   if (opts?.expiration !== undefined) {
     tags.push(["expiration", String(Math.floor(opts.expiration))]);
   }
-  return finalizeEvent(
+  const wrap = finalizeEvent(
     {
       kind: opts?.ephemeral ? KIND_WRAP_EPHEMERAL : KIND_WRAP,
       content: encryptChecked(stream.convKey, JSON.stringify(seal)),
@@ -189,6 +199,14 @@ export function wrapSeal(
     },
     stream.sk,
   );
+  const size = new TextEncoder().encode(JSON.stringify(wrap)).length;
+  if (size > EVENT_MAX_SERIALIZED) {
+    throw new StreamError(
+      "oversize",
+      `wrap serializes to ${size} bytes, over the 65,536-byte event cap`,
+    );
+  }
+  return wrap;
 }
 
 // ── Opening ──────────────────────────────────────────────────────────────────
@@ -252,18 +270,13 @@ export type OpenedWireEvent = OpenedEvent & {
 export function resolveMs(createdAtSecs: number, tags: string[][]): number {
   const tag = tags.find((t) => t[0] === TAG_MS);
   if (!tag) return createdAtSecs * 1000;
-  // Strict decimal only: `Number()` would accept "", "0x1f", "1e2", " 5 ",
-  // "+5" — and two clients disagreeing on accept/reject would diverge on the
-  // ordering basis every comparison rides (CORD-02 §4/§5). The value is the
-  // 0..999 sub-second remainder as a plain decimal with no leading zeros
-  // beyond a bare "0".
-  const raw = tag[1];
-  if (raw === undefined || !/^(0|[1-9][0-9]{0,2})$/.test(raw)) {
-    throw new StreamError("bad-ms", `malformed ms tag: ${raw}`);
-  }
-  const n = Number(raw);
-  if (n > 999) {
-    throw new StreamError("bad-ms", `malformed ms tag: ${raw}`);
+  // The library's `parseMs`: strict canonical decimal 0..999, so "", "0x1f",
+  // "1e2", " 5 ", "+5" and "05" are malformed rather than coerced — two
+  // clients disagreeing on accept/reject would diverge on the ordering basis
+  // every comparison rides (CORD-02 §4/§5).
+  const n = parseMs(tag[1]);
+  if (n === null) {
+    throw new StreamError("bad-ms", `malformed ms tag: ${tag[1]}`);
   }
   return createdAtSecs * 1000 + n;
 }
