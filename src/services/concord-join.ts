@@ -7,12 +7,10 @@
  * keys; the Guestbook Join second and best-effort, because it is off-consensus
  * and nothing depends on it.
  *
- * Which generations get written is decided by what the member already has,
- * never by which one the spec prefers: a member whose other clients read the
- * retired single-event List must not have their join land somewhere those
- * clients never look. Holding both generations, they get both — see
- * `planWrites`, where the asymmetry between them lives. A member with no List
- * at all gets the retired kind, which is what the ecosystem reads today.
+ * Only the §8 fragmented List (33302) is written. The retired single-event
+ * List (13302) is still read and unioned, never written (owner decision); a
+ * member holding only one migrates it into fragment "0" on their next join.
+ * See `planWrites`.
  */
 
 import type { RelayPool } from "applesauce-relay";

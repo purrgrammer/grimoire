@@ -38,15 +38,15 @@ where the gaps are.
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
 of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries, then the re-audit at `d9cc3c5`
 ([Gap classification](#gap-classification-re-audit-at-d9cc3c5)), then plan
-item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display, then role mentions), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows) and plan item 6 (leaving a Community). Line numbers in untouched rows still refer
+item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display, then role mentions), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows), plan item 6 (leaving a Community) and plan item 4a (Community List: seed reads, 13302 no longer written, extensions verbatim). Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 423 (420 before plan item 7b; 419 before plan item 6; 406 before plan item 9; 404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
+| implemented | 425 (423 before plan item 4a; 420 before plan item 7b; 419 before plan item 6; 406 before plan item 9; 404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
 | partial | 61 (61; 60; 62; 64; 64; 68; 76) |
 | missing | 20 (23; 24; 35; 38; 39; 47) |
-| divergent | 11 (11; 12; 16; 17; 20) |
+| divergent | 9 (11; 11; 12; 16; 17; 20) |
 | n/a | 63 (58) |
 
 Per section:
@@ -54,7 +54,7 @@ Per section:
 | CORD | Rules | implemented | partial | missing | divergent | n/a | What is missing, in one line |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 2 | 4 | 1 | 5 | `concord/wrap-owner` deletions; relay deletion policy |
-| 02 Communities | 121 | 94 | 11 | 5 | 2 | 9 | Community List fragment split on overflow; restoring a lost Join |
+| 02 Communities | 121 | 96 | 11 | 5 | 0 | 9 | Community List fragment split on overflow; restoring a lost Join |
 | 03 Channels | 66 | 45 | 11 | 4 | 1 | 5 | pre-conversion history in a converted Channel; Categories on legacy Communities; forum and titled-post presentation |
 | 04 §1–5 Roles, Banlist, citations | 96 | 62 | 18 | 3 | 4 | 9 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 56 | 8 | 0 | 1 | 13 | partial rows only (see the table) |
@@ -647,7 +647,10 @@ What grimoire reads correctly, as alice and as bob:
   and carol finds no blob;
 - the private channel's 1 → 2 rotation.
 
-Two divergences; in both, the CLI matches the spec:
+Two divergences; in both, the CLI matches the spec. **Both resolved by plan
+item 4a**: `rehydrateCommunity` now reads the seed's earlier Private Channel
+keys (as priors, through the channel cuts) and its `control_pk`, and both
+interop cases pass as plain `it`:
 
 1. **CORD-02 §8:** grimoire's rehydrate ignores the List's `seed.channels`
    (the backfill anchor), so an earlier private-channel key held only there is
@@ -1020,7 +1023,8 @@ Every fix above is reader-side or tightens a writer rule the spec already
 mandates, so a Community created under an older spec revision still opens:
 legacy (pre-split) Control epochs stay readable (`control-address.ts`), a
 72-byte base blob is still honored, the retired kind 13302 List is still read
-and (for armada interop) written, and the legacy Roster keeps folding until a
+(and, since plan item 4, never written: owner decision; a member holding
+only one migrates it into fragment `"0"` on their next join), and the legacy Roster keeps folding until a
 Community activates Roles v2. The one place the spec changed a wire format
 with a migration rule, the Community List's base64url spelling, is already
 handled both ways (`community-list.ts:149-186`).
@@ -1142,9 +1146,9 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §7 | Invite delivers id, salt, root, current `control_pk`, channel keys | rule | implemented | `src/lib/concord/invite.ts:48-72,111-122` | Read side; Direct Invite also read. |
 | §8 | Community List is kind 33302 addressable, `d` = fragment index in decimal | rule | implemented | `src/services/concord-communities.ts:134-138,150-176`, `concord-join.ts:219` | — |
 | §8 | Published to "own write relays and the stock dictionary relays", read from both | rule | partial | `src/services/concord-communities.ts:146-148,155-156`, `concord-join.ts:253` | Outbox relays only; stock relays neither read nor written (documented). |
-| §8 | Every named 32-byte value is unpadded base64url, 43 chars, at any depth; writer writes only that | MUST | implemented | `src/lib/concord/join.ts:95-144,157-182` | 33302 written base64url; 13302 written hex. |
+| §8 | Every named 32-byte value is unpadded base64url, 43 chars, at any depth; writer writes only that | MUST | implemented | `src/lib/concord/join.ts:95-144,157-182` | 33302 written base64url; 13302 no longer written (plan item 4). |
 | §8 | Reader reads any other spelling as malformed "except 64 lowercase hex" | rule | partial | `src/lib/concord/community-list.ts:151-186` | Accepts uppercase hex (`/i`) and non-canonical trailing bits (`atob` lenient). |
-| §8 | Unknown field "keeps its author's encoding verbatim and is never decoded" | MUST | divergent | `src/lib/concord/community-list.ts:197-226`, `join.ts:106-144` | Armada extensions `refounder`, `held_roots[].*`, `priors[].key`, `channel_cuts[].id` (not §8-named) are decoded and re-spelled. |
+| §8 | Unknown field "keeps its author's encoding verbatim and is never decoded" | MUST | implemented | `src/lib/concord/community-list.ts` (`canonJoinMaterial`, `ext32`), `src/lib/concord/join.ts` (`encodeMaterial`) | Plan item 4: the armada extensions `refounder`, `held_roots[]`, `priors[]` and `channel_cuts[]` keep their author's spelling on read and write. They are decoded only at use, so a base64url cut still floors its channel (`community-list.test.ts`, `join-writer.test.ts`). |
 | §8 | "Do not case-fold these" | rule | implemented | `src/lib/concord/community-list.ts:172-174` | Only hex branch lower-cases. |
 | §8 | Join material subset; "never the icon… never the link fields" | rule | implemented | `src/lib/concord/join.ts:44-67` | — |
 | §8 | Embedded snapshot "carries no community_id (it inherits the entry's)" — required omission | MUST | implemented | `src/lib/concord/join.ts:315` (`shapeEntryForFragment`) | Deleted on 33302 writes (#470); `join-writer.test.ts` "omits the embedded snapshots' community_id". |
@@ -1204,7 +1208,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | App. B | Retired numbers never reused | rule | implemented | `src/lib/concord/kinds.ts:9-10,169-170` | — |
 | App. B | Ephemeral: 21059 wrap; 23311, 23313, 23314 rumors | rule | implemented | `src/lib/concord/kinds.ts:22,108,110,115`, `concord-ephemeral.ts:111`; `concord-presence.ts:311,365` | 23314 registered and read off the 21059 wrap only; never stored (plan item 9) |
 | App. B | Direct Invite: kind 3313 in kind-13 seal, `["k","3313"]` outer tag | rule | implemented | `src/lib/concord/direct-invite.ts:9-16`, `concord-invites.ts:143` | — |
-| App. B | 33301 bundle, 33302 List, 13303 Invite List, 13302 retired | rule | divergent | `src/lib/concord/kinds.ts:140-160`, `concord-join.ts:123-125,131-149` | Grimoire still WRITES retired 13302 (first List, or when member holds one) for armada interop. |
+| App. B | 33301 bundle, 33302 List, 13303 Invite List, 13302 retired | rule | implemented | `src/lib/concord/kinds.ts:140-160`; `src/services/concord-join.ts` (`planWrites`, 33302 only); `src/services/concord-communities.ts` (13302 still read) | Resolved by owner decision (plan item 4): 13302 is read and unioned, never written; a member holding only a 13302 List migrates it into fragment `"0"` on their next join (`concord-join.test.ts` "CORD-02 §8, owner decision"). |
 | App. B | vsk registry 0–18 | rule | partial | `src/lib/concord/kinds.ts:164-185` | vsk 13 (Roles v2), 14, 15, 16, 17, 18 unregistered; fold reads vsk 1 only (`control.ts:744`). |
 
 ## CORD-03 Channels
