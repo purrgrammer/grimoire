@@ -19,6 +19,8 @@ import {
   UnreadBadge,
 } from "./concord/ConcordChannelList";
 import { NoCommunitiesEmpty, StrandedBanner } from "./concord/ArmadaHandoff";
+import { EmptyConversationPane } from "./concord/EmptyConversationPane";
+import { emptyPaneShowsToggle } from "./concord/empty-pane";
 import { ConcordPinsList, PinsHeaderButton } from "@/components/ConcordPinsBar";
 import { ChannelRepoBadge } from "@/components/concord/ChannelRepoBadge";
 import { CallHeaderButton } from "@/components/call/CallHeaderButton";
@@ -553,6 +555,10 @@ export function ConcordViewer({
    * and an invite for a community you are now in must stop presenting itself as
    * something waiting the moment you are in it.
    */
+  /** Invites whose accept refused private keys (CORD-03 §5), this session. */
+  const [refusedInvites, setRefusedInvites] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const allInvites = useMemo(() => {
     const seen = new Set(linkInvites.map((i) => i.bundle.community_id));
     const held = new Map(communities.map((c) => [c.idHex, c]));
@@ -565,15 +571,24 @@ export function ConcordViewer({
         held.get(invite.bundle.community_id.toLowerCase()),
         bytesToHex,
       );
-      return { ...invite, standing, alreadyJoined: standing !== "new" };
+      return {
+        ...invite,
+        standing,
+        alreadyJoined: standing !== "new",
+        ...(refusedInvites.has(invite.id) ? { keysRefused: true } : {}),
+      };
     });
-  }, [linkInvites, invites, communities]);
+  }, [linkInvites, invites, communities, refusedInvites]);
 
   /** Only what is worth acting on gets counted — a held invite is not news. */
   const pendingInviteCount = useMemo(
     () =>
       allInvites.filter(
-        (i) => i.standing !== "held" && i.standing !== "mismatch" && !i.expired,
+        (i) =>
+          i.standing !== "held" &&
+          i.standing !== "mismatch" &&
+          !i.keysRefused &&
+          !i.expired,
       ).length,
     [allInvites],
   );
@@ -633,6 +648,7 @@ export function ConcordViewer({
         setSelectedId(outcome.communityId);
         const notices: string[] = [];
         if (outcome.refusedChannels) {
+          setRefusedInvites((prev) => new Set(prev).add(invite.id));
           // CORD-03 §5: a key is taken only from someone the community's own
           // records say holds it, by a member they say may read it.
           notices.push(
@@ -1660,11 +1676,17 @@ export function ConcordViewer({
                 </div>
               </div>
             ) : (
-              <Empty>
+              // With the sidebar out of sight (a phone, or collapsed) this
+              // pane carries the toggle, or Invites can't be reached.
+              <EmptyConversationPane
+                {...(emptyPaneShowsToggle(isMobile, desktopSidebarOpen)
+                  ? { headerPrefix }
+                  : {})}
+              >
                 {loading
                   ? "Loading channels…"
                   : "No channels here can be opened with the keys you hold."}
-              </Empty>
+              </EmptyConversationPane>
             )}
           </WindowIdContext.Provider>
         </div>
@@ -1697,14 +1719,6 @@ function sidebarRowCopyText(
     return others?.length === 1 ? nip19.npubEncode(others[0]) : null;
   }
   return null;
-}
-
-function Empty({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
-      <p className="max-w-sm">{children}</p>
-    </div>
-  );
 }
 
 /** One community's row: its icon (encrypted, CORD-02 §6) and its name. */

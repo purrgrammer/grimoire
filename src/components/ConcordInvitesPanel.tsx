@@ -188,6 +188,9 @@ function InviteRow({
   // steer. One whose root, control key or epoch differs from what you hold is
   // refused outright — the base moves by a rekey, not by arriving bytes.
   const mismatch = invite.standing === "mismatch";
+  // CORD-03 §5: accepting it already refused the keys it still offers; the
+  // same keys from the same sender would be refused again.
+  const refused = invite.standing === "catch-up" && !!invite.keysRefused;
 
   return (
     <div
@@ -224,7 +227,9 @@ function InviteRow({
         <Button
           size="sm"
           variant={invite.standing === "new" ? "default" : "outline"}
-          disabled={busy || blocked || invite.expired || held || mismatch}
+          disabled={
+            busy || blocked || invite.expired || held || mismatch || refused
+          }
           onClick={() => onJoin(invite)}
           title={
             invite.expired
@@ -233,9 +238,11 @@ function InviteRow({
                 ? "You already hold everything this invite carries."
                 : mismatch
                   ? "This invite's keys do not match the community you already hold, so it is refused: a membership's base moves only by a rekey, never by a bundle."
-                  : invite.standing === "catch-up"
-                    ? "You are in this community, and this bundle carries a private channel key you lack."
-                    : "Verify these keys against the community's own records, keep them, and announce yourself in its guestbook."
+                  : refused
+                    ? "These keys were not kept: the community's records do not show the sender may hand them to you."
+                    : invite.standing === "catch-up"
+                      ? "You are in this community, and this bundle carries a private channel key you lack."
+                      : "Verify these keys against the community's own records, keep them, and announce yourself in its guestbook."
           }
         >
           {busy && <Loader2 className="size-3 animate-spin" />}
@@ -245,9 +252,11 @@ function InviteRow({
               ? "joined"
               : mismatch
                 ? "keys differ"
-                : invite.standing === "catch-up"
-                  ? "Take keys"
-                  : "Join"}
+                : refused
+                  ? "keys refused"
+                  : invite.standing === "catch-up"
+                    ? "Take keys"
+                    : "Join"}
         </Button>
       </div>
       <button
