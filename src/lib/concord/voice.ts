@@ -662,10 +662,8 @@ export function newcomerAnswerDelayMs(
   return 500 + random() * 1_500;
 }
 
-/** Everyone a fold shows in the call, on any transport. */
-export function inCallCount(fold: VoicePresenceFold): number {
-  return fold.present.length + (fold.elsewhere?.length ?? 0);
-}
+/** Everyone a fold shows in the call, on any transport (`voice-count.ts`). */
+export { inCallCount } from "@/lib/concord/voice-count";
 
 // The author behind an SFU identity is the neutral roster's question, not
 // CORD-07's: NIP-29 asks it too, and gets a single claimant every time because
