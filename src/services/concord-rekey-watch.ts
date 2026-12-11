@@ -28,6 +28,8 @@
 
 import type { Filter, NostrEvent } from "nostr-tools";
 import type { RelayPool } from "applesauce-relay";
+import { rollForwardChannel } from "@applesauce/concord/helpers";
+import type { ChannelKey } from "@applesauce/concord";
 
 import {
   baseRekeyGroupKey,
@@ -42,11 +44,13 @@ import { citationSatisfied } from "@/lib/concord/control";
 import { KIND_WRAP } from "@/lib/concord/kinds";
 import {
   base64ToBytes,
+  carriesBlobs,
   CHANNEL_REKEY_LOOKAHEAD,
   checkContinuity,
   decodeWrappedBaseKey,
   decodeWrappedKey,
   findBlob,
+  findBlobs,
   groupRotations,
   lowerKeyWins,
   myLocator,
@@ -289,24 +293,6 @@ async function fetchRounds(
   );
 }
 
-/**
- * Retained keys, newest first, one entry per epoch.
- *
- * A prior is a KEY, not an event: the same epoch appearing twice is a duplicate
- * however it got there, and duplicates are not harmless — every prior becomes a
- * stream key the reader derives and subscribes at.
- */
-function dedupePriors<T extends { epoch: string }>(priors: T[]): T[] {
-  const seen = new Set<string>();
-  const out: T[] = [];
-  for (const prior of priors) {
-    if (seen.has(prior.epoch)) continue;
-    seen.add(prior.epoch);
-    out.push(prior);
-  }
-  return out;
-}
-
 /** Parse the stored rounds for a set of targets. */
 async function storedRotations(
   communityId: string,
@@ -326,16 +312,67 @@ async function storedRotations(
 // ── The base watch ──────────────────────────────────────────────────────────
 
 /**
+ * Is every chunk's citation satisfied? A rotation "cites the Grant it acts
+ * under like any authority action" (CORD-06 §3) on each event, and one
+ * "without a `vac`, or citing a Grant not yet synced, waits" (§2). One chunk
+ * that waits holds the whole rotation: its blobs can't be told from the rest
+ * once unioned, and a removal needs every chunk.
+ */
+function cited(
+  set: RekeyRotationSet,
+  folded: FoldedControl,
+  communityId: Uint8Array,
+): boolean {
+  return set.authorities.every((authority) =>
+    citationSatisfied(folded, communityId, set.rotator, authority),
+  );
+}
+
+/**
+ * Open every blob at our locator and keep the lowest key that decodes. One
+ * blob is the rule; two is a rotation re-sent or extended (CORD-06 §2 unions
+ * them), and taking the lowest lands every client on the same key.
+ */
+async function openMine<T>(
+  blobs: ReadonlyArray<{ wrapped: string }>,
+  open: (wrapped: string) => Promise<T>,
+  keyOf: (opened: T) => Uint8Array,
+): Promise<T | undefined> {
+  let best: T | undefined;
+  for (const blob of blobs) {
+    try {
+      const opened = await open(blob.wrapped);
+      if (!best || lowerKeyWins(keyOf(best), keyOf(opened)) === keyOf(opened)) {
+        best = opened;
+      }
+    } catch {
+      // "A blob at your locator that won't open is never a removal", and a
+      // width this client doesn't understand carries no removal verdict
+      // (CORD-06 §1, §2). Not a key either.
+    }
+  }
+  return best;
+}
+
+/**
  * Does a NON-OWNER base rotation omit a blob for someone its Rotator has no
  * authority to remove? "A non-owner base rotation with no blob for the owner,
  * or for a Grant holder its Rotator can't act on with `BAN`, is neither adopted
- * nor read as a removal by anyone" (CORD-06 §2). Honoring one would let any
- * BAN holder cut the owner, or a peer, out of the Community through every
- * other member's client — authority the Roster never gave them.
+ * nor read as a removal by anyone" (CORD-06 §2), and "the Rotator must
+ * strictly outrank every removed target" (§3). Honoring one would let any BAN
+ * holder cut the owner, a peer or a superior out of the Community through
+ * every other member's client: authority the Roster never gave them.
  *
- * Skipped for the Rotator itself (omitting its own blob locks out nobody but
- * the Rotator) and for the banned (a Refounding exists to leave them out, and
- * their ban was judged on its own authority).
+ * EVERY Grant holder the Rotator does not strictly outrank, whatever bits
+ * they hold: the rule is about rank, not about `BAN`. Skipped for the Rotator
+ * itself (omitting its own blob locks out nobody else) and for the banned ("a
+ * Grant to a banned member is settled as absent outright", CORD-04 §1).
+ *
+ * GUARD: the library applies this to Roles v2 Communities only; the spec
+ * does not scope it, so it is judged here on grimoire's Roster for both.
+ *
+ * On an incomplete set a required blob may sit in a chunk not held yet, so
+ * this reads true and the rotation waits.
  */
 function omitsAnUntouchable(
   set: RekeyRotationSet,
@@ -345,7 +382,6 @@ function omitsAnUntouchable(
   for (const grant of folded.roster.grants) {
     const member = grant.member;
     if (member === set.rotator || folded.banned.has(member)) continue;
-    if (!hasPermission(folded.roster, member, Permissions.BAN)) continue;
     if (outranksMember(folded.roster, set.rotator, folded.ownerHex, member)) {
       continue;
     }
@@ -366,10 +402,13 @@ function omitsAnUntouchable(
 /**
  * Watch the NEXT epoch's base-rekey address and react:
  *
- *   - a complete, authorized, continuity-checked rotation carrying OUR blob →
+ *   - an authorized, cited, continuity-checked rotation carrying OUR blob →
  *     adopt the new root, retaining the prior for history, and record the
- *     rotator as the new epoch's snapshot authority;
- *   - a complete rotation with NO blob for us across ALL chunks, published
+ *     rotator as the new epoch's snapshot authority. "If any chunk contains
+ *     your locator and its blob opens … no other chunk is needed" (CORD-06
+ *     §2): the set need not be complete, but a non-owner's must already show a
+ *     blob for everyone it may not leave out;
+ *   - a COMPLETE rotation with NO blob for us across ALL chunks, published
  *     at/after we joined, by a rotator who strictly outranks us → we have been
  *     excluded. A missing chunk is never an exclusion, and neither is a
  *     rotation that predates our join: that is community history a stale invite
@@ -411,14 +450,13 @@ export async function watchBaseRekey(
   const rotations = sets.filter(
     (set) =>
       set.scopeIdHex === ROOT_SCOPE_HEX &&
-      set.complete &&
       !folded.banned.has(set.rotator) &&
       (set.rotator === folded.ownerHex ||
         hasPermission(folded.roster, set.rotator, Permissions.BAN)) &&
       // CORD-04 §5: a rotation cites the Grant it acts under, so a lagging
       // client never honors a just-demoted admin's Refounding — the whole
       // community's keys turn on this one.
-      citationSatisfied(folded, community.id, set.rotator, set.authority) &&
+      cited(set, folded, community.id) &&
       checkContinuity(set, community.rootEpoch, community.root).ok,
   );
   if (rotations.length === 0)
@@ -441,71 +479,71 @@ export async function watchBaseRekey(
   for (const set of rotations) {
     // "A rotation carrying no blob removes nobody" (CORD-06 §2) — and it hands
     // nobody a key either, so there is nothing here to judge.
-    if (![...set.chunks.values()].some((c) => c.blobs.length > 0)) continue;
+    if (!carriesBlobs(set)) continue;
     // CORD-06 §2: a non-owner base rotation that leaves out the owner, or a
-    // BAN holder its Rotator can't act on, is neither adopted nor a removal.
+    // Grant holder its Rotator can't act on, is neither adopted nor a removal.
     if (set.rotator !== folded.ownerHex && omitsAnUntouchable(set, folded)) {
       continue;
     }
-    // A rotation is our removal only if it could have carried our blob AND its
-    // rotator strictly outranks us (CORD-06 §Authority: "the Rotator must
-    // strictly outrank every removed target"). Other targets' locators are
-    // opaque to us; our own removal is the one we can judge.
-    const couldExcludeMe =
-      rotationExcludesMe(rotationPublishedAtMs(set), joinedAtMs) &&
-      outranksMember(
-        folded.roster,
-        set.rotator,
-        folded.ownerHex,
-        viewer.pubkey,
-      );
-    const blob = findBlob(
+    const mine = findBlobs(
       set,
       myLocator(set.rotator, viewer.pubkey, set.scopeIdHex, set.newEpoch),
     );
-    if (!blob) {
-      if (couldExcludeMe) sawExcludingRotation = true;
-      // Tested on the JOIN TIME, not on `!couldExcludeMe`: a rotation from
-      // someone who does not outrank us is not our removal AND not our strand
-      // — it is simply not about us, and both flags must stay off. Negating the
-      // conjunction would route every peer-rank rotation here and tell the user
-      // their invite link is stale.
-      else if (
-        !rotationExcludesMe(rotationPublishedAtMs(set), joinedAtMs) &&
-        set.newEpoch > community.rootEpoch
+    if (mine.length === 0) {
+      // "Only once you hold all `n` chunks and none contains your locator
+      // have you been removed … A missing chunk is never a removal."
+      if (!set.complete) continue;
+      // A rotation is our removal only if it could have carried our blob AND
+      // its rotator strictly outranks us (CORD-06 §3). Other targets' locators
+      // are opaque to us; our own removal is the one we can judge.
+      const afterJoin = rotationExcludesMe(
+        rotationPublishedAtMs(set),
+        joinedAtMs,
+      );
+      if (
+        afterJoin &&
+        outranksMember(
+          folded.roster,
+          set.rotator,
+          folded.ownerHex,
+          viewer.pubkey,
+        )
       ) {
+        sawExcludingRotation = true;
+      }
+      // Tested on the JOIN TIME alone: a rotation from someone who does not
+      // outrank us is not our removal AND not our strand. It is simply not
+      // about us, and both flags must stay off, or every peer-rank rotation
+      // would tell the user their invite link is stale.
+      else if (!afterJoin && set.newEpoch > community.rootEpoch) {
         sawStrandingRotation = true;
       }
       continue;
     }
-    try {
-      const plainB64 = await nip44.decrypt(set.rotator, blob.wrapped);
-      const wrapped = decodeWrappedBaseKey(
-        base64ToBytes(plainB64),
-        community.id,
-        set.newEpoch,
-      );
-      // Racing rotations converge on the lexicographically lowest new BASE key;
-      // the control pair rides the winner's blobs, never compared (CORD-06 §3).
-      if (
-        !adopted ||
-        lowerKeyWins(adopted.key, wrapped.newRoot) === wrapped.newRoot
-      ) {
-        adopted = {
-          key: wrapped.newRoot,
-          rotator: set.rotator,
-          publishedAtMs: rotationPublishedAtMs(set),
-          ...(wrapped.controlPk ? { controlPk: wrapped.controlPk } : {}),
-          ...(wrapped.controlRoot ? { controlRoot: wrapped.controlRoot } : {}),
-        };
-      }
-    } catch {
-      // "A blob at your locator that won't open is never a removal", and a
-      // blob width this client doesn't understand carries no removal verdict
-      // for it (CORD-06 §1, §2): a later revision may deliver keys in a new
-      // shape, and an older client reading that as being cut out would eject
-      // itself from a Community it still belongs to. Not adopted, not
-      // excluded — the channel walk already reads it this way.
+    const wrapped = await openMine(
+      mine,
+      async (blob) =>
+        decodeWrappedBaseKey(
+          base64ToBytes(await nip44.decrypt(set.rotator, blob)),
+          community.id,
+          set.newEpoch,
+        ),
+      (opened) => opened.newRoot,
+    );
+    // Racing rotations converge on the lexicographically lowest new BASE key;
+    // the control pair rides the winner's blobs, never compared (CORD-06 §3).
+    if (
+      wrapped &&
+      (!adopted ||
+        lowerKeyWins(adopted.key, wrapped.newRoot) === wrapped.newRoot)
+    ) {
+      adopted = {
+        key: wrapped.newRoot,
+        rotator: set.rotator,
+        publishedAtMs: rotationPublishedAtMs(set),
+        ...(wrapped.controlPk ? { controlPk: wrapped.controlPk } : {}),
+        ...(wrapped.controlRoot ? { controlRoot: wrapped.controlRoot } : {}),
+      };
     }
   }
 
@@ -630,6 +668,20 @@ function extendsByConversion(
   );
 }
 
+/**
+ * May this rotator rotate a Channel at all? "A reader honors a Channel
+ * rotation from the owner or an unbanned holder of either" `MANAGE_CHANNELS`
+ * or `BAN` (CORD-06 §3).
+ */
+function channelRotator(set: RekeyRotationSet, folded: FoldedControl): boolean {
+  if (folded.banned.has(set.rotator)) return false;
+  return (
+    set.rotator === folded.ownerHex ||
+    hasPermission(folded.roster, set.rotator, Permissions.BAN) ||
+    hasPermission(folded.roster, set.rotator, Permissions.MANAGE_CHANNELS)
+  );
+}
+
 export async function watchChannelRekeys(
   community: Community,
   folded: FoldedControl,
@@ -711,26 +763,16 @@ export async function watchChannelRekeys(
     // Authority for a channel rotation: MANAGE_CHANNELS mints a single-channel
     // rekey, BAN mints a Refounding's channel rotations, the owner outranks
     // all. Continuity is deliberately NOT filtered here — it gates ADOPTION
-    // epoch by epoch as the chain is walked below.
-    const rotations = sets
-      .filter(
-        (set) =>
-          set.scopeIdHex === chIdHex &&
-          set.newEpoch > channel.epoch &&
-          set.complete &&
-          !folded.banned.has(set.rotator) &&
-          (set.rotator === folded.ownerHex ||
-            hasPermission(folded.roster, set.rotator, Permissions.BAN) ||
-            hasPermission(
-              folded.roster,
-              set.rotator,
-              Permissions.MANAGE_CHANNELS,
-            )) &&
-          citationSatisfied(folded, community.id, set.rotator, set.authority),
-      )
-      .sort((a, b) =>
-        a.newEpoch === b.newEpoch ? 0 : a.newEpoch < b.newEpoch ? -1 : 1,
-      );
+    // epoch by epoch as the chain is walked below. Neither is completeness:
+    // a chunk carrying our blob is enough to adopt (CORD-06 §2), and only a
+    // removal needs every chunk.
+    const rotations = sets.filter(
+      (set) =>
+        set.scopeIdHex === chIdHex &&
+        set.newEpoch > channel.epoch &&
+        channelRotator(set, folded) &&
+        cited(set, folded, community.id),
+    );
     if (rotations.length === 0) continue;
 
     const byEpoch = new Map<bigint, RekeyRotationSet[]>();
@@ -743,32 +785,43 @@ export async function watchChannelRekeys(
       a < b ? -1 : a > b ? 1 : 0,
     );
 
-    let chainEpoch = channel.epoch;
-    let chainKey = channel.key;
-    let adopted: { key: Uint8Array; epoch: bigint } | undefined;
+    const at = channels.findIndex((c) => c.idHex === chIdHex);
+    // The walk's state is the library's `ChannelKey`, stepped by its
+    // `rollForwardChannel`: each step retains the key it steps OFF in `held`
+    // with the superseding rotation's publish time as its read cutoff, one
+    // entry per (epoch, key). Catching up across a gap opens each intermediate
+    // epoch's key on the way past, and each reads the history written under
+    // it. Seeded with the priors the stored row already carries.
+    const start: ChannelKey = {
+      id: chIdHex,
+      name: channel.name,
+      key: bytesToHex(channel.key),
+      epoch: Number(channel.epoch),
+      held: (at >= 0 ? (channels[at].priors ?? []) : []).map((p) => ({
+        epoch: Number(p.epoch),
+        key: p.key,
+        ...(p.retiredAt !== undefined ? { retired_at: p.retiredAt } : {}),
+      })),
+    };
+    let chain = start;
     let excludedAt: bigint | undefined; // ascending scan → the newest wins
-    // Every key the walk steps OFF. Catching up across a gap opens each
-    // intermediate epoch's key on the way past, and each one reads the history
-    // written under it, so they are retained rather than thrown away with the
-    // step. Each carries the superseding rotation's publish time as its cutoff.
-    const steppedOver: Array<{
-      key: Uint8Array;
-      epoch: bigint;
-      retiredAt?: number;
-    }> = [];
 
     for (const epoch of ascending) {
+      // The library carries epochs as JS numbers; past 2^53 nothing is exact.
+      if (!Number.isSafeInteger(Number(epoch))) break;
       const candidates = byEpoch.get(epoch)!;
+      const chainEpoch = BigInt(chain.epoch);
+      const chainKey = hexToBytes(chain.key);
       let keyHere: Uint8Array | undefined;
       let publishedHereMs: number | undefined;
       let addressedHere = false;
 
       for (const set of candidates) {
-        const blob = findBlob(
+        const mine = findBlobs(
           set,
           myLocator(set.rotator, viewer.pubkey, chIdHex, epoch),
         );
-        if (!blob) continue;
+        if (mine.length === 0) continue;
         addressedHere = true;
         // Only a rotation off the key we actually hold can hand us the next
         // one; a fork, or a gap we could not fetch, is not ours to adopt.
@@ -778,37 +831,38 @@ export async function watchChannelRekeys(
         ) {
           continue;
         }
-        try {
-          const plainB64 = await nip44.decrypt(set.rotator, blob.wrapped);
-          // Scope binds INSIDE the ciphertext: a blob minted for another
-          // channel (or for the base) can never be spliced onto this one.
-          const newKey = decodeWrappedKey(
-            base64ToBytes(plainB64),
-            channel.id,
-            epoch,
-          );
-          keyHere = keyHere ? lowerKeyWins(keyHere, newKey) : newKey;
-          // Retirement is the EARLIEST honored rotation at this epoch — the
-          // moment the channel verifiably moved on.
-          const at = rotationPublishedAtMs(set);
-          publishedHereMs =
-            publishedHereMs === undefined ? at : Math.min(publishedHereMs, at);
-        } catch {
-          // Undecryptable at our locator — not a key we can carry forward.
-        }
+        // Scope binds INSIDE the ciphertext: a blob minted for another
+        // channel (or for the base) can never be spliced onto this one.
+        const newKey = await openMine(
+          mine,
+          async (blob) =>
+            decodeWrappedKey(
+              base64ToBytes(await nip44.decrypt(set.rotator, blob)),
+              channel.id,
+              epoch,
+            ),
+          (key) => key,
+        );
+        if (!newKey) continue;
+        keyHere = keyHere ? lowerKeyWins(keyHere, newKey) : newKey;
+        // Retirement is the EARLIEST honored rotation at this epoch — the
+        // moment the channel verifiably moved on.
+        const published = rotationPublishedAtMs(set);
+        publishedHereMs =
+          publishedHereMs === undefined
+            ? published
+            : Math.min(publishedHereMs, published);
       }
 
       if (keyHere) {
-        steppedOver.unshift({
-          key: chainKey,
-          epoch: chainEpoch,
-          ...(publishedHereMs !== undefined
-            ? { retiredAt: Math.floor(publishedHereMs / 1000) }
-            : {}),
-        });
-        adopted = { key: keyHere, epoch };
-        chainEpoch = epoch;
-        chainKey = keyHere;
+        chain = rollForwardChannel(
+          chain,
+          bytesToHex(keyHere),
+          Number(epoch),
+          publishedHereMs !== undefined
+            ? Math.floor(publishedHereMs / 1000)
+            : undefined,
+        );
         continue;
       }
       // Addressed to us, but not off a key we can verify: neither adopt nor
@@ -816,13 +870,16 @@ export async function watchChannelRekeys(
       // chain completes; acting either way on an unproven rotation is how a
       // member ends up on a fork or loses a room they still hold.
       if (addressedHere) continue;
-      // Nothing here for us at all. If a rotation at this epoch could have
-      // carried our blob and did not, that is the read-cut — but only from a
-      // rotator who STRICTLY OUTRANKS us. A peer's rotation is no more our
-      // removal than a forged one.
+      // Nothing here for us at all. If a COMPLETE rotation at this epoch
+      // could have carried our blob and did not, that is the read-cut — but
+      // only one that carries blobs at all ("a rotation carrying no blob
+      // removes nobody"), from a rotator who STRICTLY OUTRANKS us. A peer's
+      // rotation is no more our removal than a forged one.
       if (
         candidates.some(
           (set) =>
+            set.complete &&
+            carriesBlobs(set) &&
             rotationExcludesMe(rotationPublishedAtMs(set), joinedAtMs) &&
             outranksMember(
               folded.roster,
@@ -838,34 +895,31 @@ export async function watchChannelRekeys(
 
     // A key addressed to us ABOVE the newest rotation that skipped us is a
     // re-admission; below it, the exclusion is the later word.
-    if (adopted && (excludedAt === undefined || adopted.epoch > excludedAt)) {
-      const at = channels.findIndex((c) => c.idHex === chIdHex);
+    if (
+      chain !== start &&
+      (excludedAt === undefined || BigInt(chain.epoch) > excludedAt)
+    ) {
       // ALREADY RECORDED → nothing changed. Without this the walk re-adopts the
       // same rotation on every poll: the `Community` it reads only advances
       // when the caller reloads the list, so the pre-rotation key keeps coming
-      // back and each pass appends another copy of the key it stepped off.
-      // Armada is protected by a `handled` ref keyed on the epoch the walk lands
-      // on; comparing against what is STORED does the same job and survives a
-      // reload, where a session ref would not.
+      // back. Comparing against what is STORED survives a reload, where a
+      // session ref would not.
       if (
         at >= 0 &&
-        channels[at].epoch === adopted.epoch.toString() &&
-        channels[at].key === bytesToHex(adopted.key)
+        channels[at].epoch === chain.epoch.toString() &&
+        channels[at].key === chain.key
       ) {
         continue;
       }
       const entry = {
         idHex: chIdHex,
-        epoch: adopted.epoch.toString(),
-        key: bytesToHex(adopted.key),
-        priors: dedupePriors([
-          ...steppedOver.map((p) => ({
-            epoch: p.epoch.toString(),
-            key: bytesToHex(p.key),
-            ...(p.retiredAt !== undefined ? { retiredAt: p.retiredAt } : {}),
-          })),
-          ...(at >= 0 ? (channels[at].priors ?? []) : []),
-        ]),
+        epoch: chain.epoch.toString(),
+        key: chain.key,
+        priors: (chain.held ?? []).map((p) => ({
+          epoch: p.epoch.toString(),
+          key: p.key,
+          ...(p.retired_at !== undefined ? { retiredAt: p.retired_at } : {}),
+        })),
       };
       if (at >= 0) channels[at] = entry;
       else channels.push(entry);
@@ -876,10 +930,10 @@ export async function watchChannelRekeys(
       // (CORD-06 §2). The cut is RECORDED at the epoch that excluded us, so a
       // stale invite bundle carrying the pre-rotation key can never merge the
       // access back.
-      const at = cuts.findIndex((c) => c.idHex === chIdHex);
+      const cutAt = cuts.findIndex((c) => c.idHex === chIdHex);
       const entry = { idHex: chIdHex, epoch: excludedAt.toString() };
-      if (at >= 0 && cuts[at].epoch === entry.epoch) continue; // already recorded
-      if (at >= 0) cuts[at] = entry;
+      if (cutAt >= 0 && cuts[cutAt].epoch === entry.epoch) continue; // already recorded
+      if (cutAt >= 0) cuts[cutAt] = entry;
       else cuts.push(entry);
       changed = true;
       excluded = true;
@@ -900,34 +954,26 @@ export async function watchChannelRekeys(
       if (
         set.scopeIdHex !== target.idHex ||
         set.newEpoch !== target.epoch ||
-        !set.complete ||
         set.prevEpoch !== target.epoch - 1n ||
-        folded.banned.has(set.rotator) ||
-        !(
-          set.rotator === folded.ownerHex ||
-          hasPermission(folded.roster, set.rotator, Permissions.BAN) ||
-          hasPermission(folded.roster, set.rotator, Permissions.MANAGE_CHANNELS)
-        ) ||
-        !citationSatisfied(folded, community.id, set.rotator, set.authority)
+        !channelRotator(set, folded) ||
+        !cited(set, folded, community.id)
       ) {
         continue;
       }
-      const blob = findBlob(
-        set,
-        myLocator(set.rotator, viewer.pubkey, target.idHex, target.epoch),
+      const newKey = await openMine(
+        findBlobs(
+          set,
+          myLocator(set.rotator, viewer.pubkey, target.idHex, target.epoch),
+        ),
+        async (blob) =>
+          decodeWrappedKey(
+            base64ToBytes(await nip44.decrypt(set.rotator, blob)),
+            target.id,
+            target.epoch,
+          ),
+        (key) => key,
       );
-      if (!blob) continue;
-      try {
-        const plainB64 = await nip44.decrypt(set.rotator, blob.wrapped);
-        const newKey = decodeWrappedKey(
-          base64ToBytes(plainB64),
-          target.id,
-          target.epoch,
-        );
-        keyHere = keyHere ? lowerKeyWins(keyHere, newKey) : newKey;
-      } catch {
-        // Undecryptable at our locator.
-      }
+      if (newKey) keyHere = keyHere ? lowerKeyWins(keyHere, newKey) : newKey;
     }
     if (!keyHere) continue;
     channels.push({

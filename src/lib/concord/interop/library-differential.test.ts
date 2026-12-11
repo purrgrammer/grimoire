@@ -26,9 +26,22 @@ import { getPublicKey, nip44 } from "nostr-tools";
 import type { NostrEvent } from "nostr-tools/pure";
 import {
   compareSidebarOrder as libCompareSidebarOrder,
+  decodeBaseWrappedKey as libDecodeBaseWrappedKey,
+  encodeBaseWrappedKey,
   foldControl,
+  groupRotations as libGroupRotations,
   isRankKey,
+  parseRekeyResult,
 } from "@applesauce/concord/helpers";
+import {
+  decodeWrappedBaseKey,
+  findBlobs,
+  groupRotations,
+  parseRekey,
+} from "@/lib/concord/rekey";
+import { controlSignerGroupKey } from "@/lib/concord/derive";
+import { KIND_REKEY, KIND_SEAL_ENCRYPTED } from "@/lib/concord/kinds";
+import type { OpenedEvent } from "@/lib/concord/stream";
 import {
   compareSidebarOrder as localCompareSidebarOrder,
   rankKeyOf,
@@ -332,5 +345,147 @@ describe("CORD-03 §2 sort: compareSidebarOrder and isRankKey agree with the lib
     ]) {
       expect(rankKeyOf(value) !== undefined).toBe(isRankKey(value));
     }
+  });
+});
+
+// ── CORD-06 rotations: grimoire's reader over the library's codec ───────────
+//
+// Grimoire reads 3303 through the library (`rekey.ts`). Where the two agree
+// there is nothing to pin. These are the places they DON'T, each a rule of
+// CORD-06 at `7e4eb23` the library (0.4.0) departs from and grimoire guards.
+// A case that starts failing here means the library moved: drop the guard.
+
+describe("CORD-06 rotations: where grimoire's reader departs from @applesauce/concord 0.4.0", () => {
+  const rotator = "aa".repeat(32);
+  const commit = "cc".repeat(32);
+  let serial = 0;
+
+  function chunk(over: {
+    chunk?: [number, number];
+    newEpoch?: string;
+    prevEpoch?: string;
+    blobs?: Array<{ locator: string; wrapped: string }>;
+    vac?: string[];
+    tags?: string[][];
+  }): OpenedEvent {
+    const [i, n] = over.chunk ?? [1, 1];
+    return {
+      rumorId: (serial++).toString(16).padStart(64, "0"),
+      author: rotator,
+      kind: KIND_REKEY,
+      content: JSON.stringify(over.blobs ?? []),
+      tags: [
+        ["scope", "0".repeat(64)],
+        ["newepoch", over.newEpoch ?? "2"],
+        ["prevepoch", over.prevEpoch ?? "1"],
+        ["prevcommit", commit],
+        ["chunk", String(i), String(n)],
+        ...(over.vac ? [over.vac] : []),
+        ...(over.tags ?? []),
+      ],
+      ms: 1000,
+      createdAt: 1,
+      sealKind: KIND_SEAL_ENCRYPTED,
+    };
+  }
+
+  /** The same rumor in the library's decoded shape. */
+  const decoded = (o: OpenedEvent): DecodedEvent =>
+    ({
+      rumor: {
+        id: o.rumorId,
+        pubkey: o.author,
+        kind: o.kind,
+        content: o.content,
+        tags: o.tags,
+        created_at: o.createdAt,
+      },
+      author: o.author,
+      wrapId: o.rumorId,
+      sealKind: KIND_SEAL_ENCRYPTED,
+      ms: o.ms,
+    }) as DecodedEvent;
+
+  const libParsed = (o: OpenedEvent) => {
+    const result = parseRekeyResult(decoded(o));
+    if (result.kind !== "parsed") throw new Error(result.reason);
+    return result.value;
+  };
+
+  it("agrees on a plain two-chunk rotation", () => {
+    const events = [chunk({ chunk: [1, 2] }), chunk({ chunk: [2, 2] })];
+    const [ours] = groupRotations(events.map(parseRekey));
+    const [theirs] = libGroupRotations(events.map(libParsed));
+    expect(ours.complete).toBe(true);
+    expect(theirs.complete).toBe(true);
+    expect(ours.chunkCount).toBe(theirs.chunkCount);
+    expect(ours.candidateId).toBe(theirs.candidateId);
+  });
+
+  it("§2 extension: complete at the largest n; the library never completes it", () => {
+    const events = [
+      chunk({ chunk: [1, 2] }),
+      chunk({ chunk: [2, 2] }),
+      chunk({ chunk: [3, 3] }),
+    ];
+    expect(groupRotations(events.map(parseRekey))[0].complete).toBe(true);
+    const [theirs] = libGroupRotations(events.map(libParsed));
+    expect(theirs.complete).toBe(false);
+    expect(theirs.inconsistencies).toContain("chunk-count");
+  });
+
+  it("§2 union: two chunks claiming one index keep both blob lists; the library keeps one", () => {
+    const a = { locator: "aa".repeat(32), wrapped: "first" };
+    const b = { locator: "bb".repeat(32), wrapped: "second" };
+    const events = [chunk({ blobs: [a] }), chunk({ blobs: [b] })];
+    const [ours] = groupRotations(events.map(parseRekey));
+    expect(findBlobs(ours, a.locator)).toHaveLength(1);
+    expect(findBlobs(ours, b.locator)).toHaveLength(1);
+    const [theirs] = libGroupRotations(events.map(libParsed));
+    expect([...theirs.chunks.values()].flatMap((c) => c.blobs)).toHaveLength(1);
+  });
+
+  it("§2 newepoch MUST be prevepoch + 1: refused here; the library parses it", () => {
+    const leap = chunk({ newEpoch: "5", prevEpoch: "1" });
+    expect(() => parseRekey(leap)).toThrow(/prevepoch/);
+    expect(parseRekeyResult(decoded(leap)).kind).toBe("parsed");
+  });
+
+  it('canonical decimal: "02" refused here; the library reads it as 2', () => {
+    const padded = chunk({ newEpoch: "02" });
+    expect(() => parseRekey(padded)).toThrow(/canonical/);
+    expect(parseRekeyResult(decoded(padded)).kind).toBe("parsed");
+  });
+
+  it("§1 delivery: both refuse it as a rotation", () => {
+    const delivery = chunk({ tags: [["delivery", "access"]] });
+    expect(() => parseRekey(delivery)).toThrow();
+    expect(parseRekeyResult(decoded(delivery)).kind).toBe("malformed");
+  });
+
+  it("§1 a base blob wider than 136 reads by its frozen prefix; the library refuses the width", () => {
+    const communityId = hexToBytes("11".repeat(32));
+    const newRoot = hexToBytes("22".repeat(32));
+    const controlRoot = hexToBytes("33".repeat(32));
+    const controlPk = controlSignerGroupKey(controlRoot, communityId, 2n).pk;
+    const staff = encodeBaseWrappedKey(
+      2n,
+      newRoot,
+      hexToBytes(controlPk),
+      controlRoot,
+    );
+    // Both read the three known widths alike.
+    expect(decodeWrappedBaseKey(staff, communityId, 2n).controlPk).toBe(
+      bytesToHex(libDecodeBaseWrappedKey(staff, 2n, communityId).control_pk!),
+    );
+    const wider = new Uint8Array(168);
+    wider.set(staff, 0);
+    const read = decodeWrappedBaseKey(wider, communityId, 2n);
+    expect(bytesToHex(read.newRoot)).toBe(bytesToHex(newRoot));
+    expect(read.controlPk).toBe(controlPk);
+    expect(bytesToHex(read.controlRoot!)).toBe(bytesToHex(controlRoot));
+    expect(() => libDecodeBaseWrappedKey(wider, 2n, communityId)).toThrow(
+      /width/,
+    );
   });
 });

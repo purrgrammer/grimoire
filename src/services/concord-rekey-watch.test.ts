@@ -36,6 +36,12 @@ import {
 } from "@/lib/concord/derive";
 import { KIND_REKEY, KIND_SEAL_ENCRYPTED } from "@/lib/concord/kinds";
 import { myLocator, ROOT_SCOPE_HEX } from "@/lib/concord/rekey";
+import {
+  deriveConcordKeys,
+  readChannelRekey,
+  readRekey,
+} from "@applesauce/concord/helpers";
+import type { DecodedEvent, JoinMaterial } from "@applesauce/concord";
 import { queryRekeyRounds } from "@/services/concord-rumor-store";
 import { Permissions } from "@/lib/concord/roles";
 import { buildRumor, sealRumor, wrapSeal } from "@/lib/concord/stream";
@@ -154,6 +160,8 @@ async function rotationWrap(opts: {
   createdAt?: number;
   vac?: string[];
   rotatorSk?: Uint8Array;
+  /** Collects the rumor's id: the store reads rounds back in id order. */
+  rumorIds?: string[];
 }): Promise<NostrEvent> {
   const chunk = opts.chunk ?? [1, 1];
   const signSk = opts.rotatorSk ?? rotatorSk;
@@ -177,6 +185,7 @@ async function rotationWrap(opts: {
     createdAtSecs: createdAt,
     ms: null,
   });
+  opts.rumorIds?.push(rumor.id);
   const seal = await sealRumor(rumor, KIND_SEAL_ENCRYPTED, opts.address, {
     signEvent: async (t) =>
       finalizeEvent({ ...t, created_at: createdAt }, signSk),
@@ -222,8 +231,11 @@ function foldWithGrant(
   opts: {
     /** Leave the viewer roleless (outranked by any ranked actor). */
     viewerRoleless?: boolean;
-    /** Further members holding the same role, at `position` or their own. */
-    peers?: Array<{ member: string; position?: number }>;
+    /**
+     * Further members holding the same role, at `position` or their own. A
+     * peer with its own position holds `permissions` (default: the actor's).
+     */
+    peers?: Array<{ member: string; position?: number; permissions?: bigint }>;
   } = {},
 ): { fold: FoldedControl; vac: string[] } {
   const eid = bytesToHex(grantLocator(communityId, hexToBytes(actor)));
@@ -249,7 +261,7 @@ function foldWithGrant(
               roleId: `r-${p.member.slice(0, 8)}`,
               name: "Peer",
               position: p.position!,
-              permissions: permission,
+              permissions: p.permissions ?? permission,
               scope: { kind: "server" as const },
               color: 0,
             })),
@@ -348,7 +360,8 @@ describe("watchBaseRekey", () => {
   });
 
   it("carries the next epoch's control address out of a 104-byte blob", async () => {
-    const controlPk = random32();
+    // A real x-only point: the library's decoder refuses any other.
+    const controlPk = hexToBytes(getPublicKey(generateSecretKey()));
     const blob = blobForMe(
       wrappedPlain(new Uint8Array(32), nextEpoch, newRoot, controlPk),
       ROOT_SCOPE_HEX,
@@ -2058,5 +2071,693 @@ describe("keyless conversions (CORD-03 §2 Convert → Private)", () => {
       await relay.close();
       relay = undefined;
     }
+  });
+});
+
+// ── Plan item 4b: the rotation reader on the library's codec ────────────────
+
+describe("the omission rule reaches every Grant holder (CORD-06 §2, §3)", () => {
+  const nextEpoch = 2n;
+  const newRoot = random32();
+  const address = () => baseRekeyGroupKey(root, communityId, nextEpoch);
+  /** Holds a Role above the Rotator's, with NO permission bit at all. */
+  const superior = "cd".repeat(32);
+
+  const rotation = async (
+    vac: string[],
+    blobs: Array<{ locator: string; wrapped: string }>,
+  ) =>
+    startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs,
+          vac,
+        }),
+      ],
+    });
+  const mine = () =>
+    blobForMe(
+      wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+      ROOT_SCOPE_HEX,
+      nextEpoch,
+    );
+
+  it("does not ADOPT a non-owner base rotation omitting a Grant holder its Rotator can't act on, BAN holder or not", async () => {
+    // §2: "A non-owner base rotation with no blob for the owner, or for a
+    // Grant holder its Rotator can't act on with BAN, is neither adopted nor
+    // read as a removal by anyone." The rule is rank, not the target's bits.
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 5, {
+      viewerRoleless: true,
+      peers: [{ member: superior, position: 1, permissions: 0n }],
+    });
+    relay = await rotation(vac, [
+      mine(),
+      blobFor(OWNER, ROOT_SCOPE_HEX, nextEpoch),
+    ]);
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+  });
+
+  it("does not read a REMOVAL off one either: the Rotator must strictly outrank every removed target", async () => {
+    // §3: "In both, the Rotator must strictly outrank every removed target."
+    // The viewer is roleless and gets no blob: a textbook cut, were the
+    // rotation honorable at all.
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 5, {
+      viewerRoleless: true,
+      peers: [{ member: superior, position: 1, permissions: 0n }],
+    });
+    relay = await rotation(vac, [blobFor(OWNER, ROOT_SCOPE_HEX, nextEpoch)]);
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    expect((await readAdoption(me, idHex))?.excludedAtEpoch).toBeUndefined();
+  });
+
+  it("holds for a PEER at the Rotator's own rank: equal cannot act on equal", async () => {
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 5, {
+      viewerRoleless: true,
+      peers: [{ member: superior, position: 5, permissions: 0n }],
+    });
+    relay = await rotation(vac, [
+      mine(),
+      blobFor(OWNER, ROOT_SCOPE_HEX, nextEpoch),
+    ]);
+    pool = new RelayPool();
+    expect(
+      (await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }))
+        .adopted,
+    ).toBe(false);
+  });
+
+  it("adopts once that Grant holder's blob is there", async () => {
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 5, {
+      viewerRoleless: true,
+      peers: [{ member: superior, position: 1, permissions: 0n }],
+    });
+    relay = await rotation(vac, [
+      mine(),
+      blobFor(OWNER, ROOT_SCOPE_HEX, nextEpoch),
+      blobFor(superior, ROOT_SCOPE_HEX, nextEpoch),
+    ]);
+    pool = new RelayPool();
+    expect(
+      (await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }))
+        .adopted,
+    ).toBe(true);
+  });
+
+  it("adopts when the Grant holder left out is one the Rotator outranks, or is banned", async () => {
+    // The rule guards peers and superiors, not a Refounding's actual targets;
+    // "a Grant to a banned member is settled as absent outright" (CORD-04 §1).
+    const banned = "ce".repeat(32);
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 5, {
+      viewerRoleless: true,
+      peers: [
+        { member: superior, position: 9, permissions: 0n },
+        { member: banned, position: 1, permissions: 0n },
+      ],
+    });
+    relay = await rotation(vac, [
+      mine(),
+      blobFor(OWNER, ROOT_SCOPE_HEX, nextEpoch),
+    ]);
+    pool = new RelayPool();
+    expect(
+      (
+        await watchBaseRekey(
+          community(),
+          { ...fold, banned: new Set([banned]) },
+          viewer,
+          JOINED_MS,
+          { pool },
+        )
+      ).adopted,
+    ).toBe(true);
+  });
+
+  it("lets the OWNER leave anyone out", async () => {
+    const { fold } = foldWithGrant(rotator, Permissions.BAN, 5, {
+      viewerRoleless: true,
+      peers: [{ member: superior, position: 1, permissions: 0n }],
+    });
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [mine()],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      (
+        await watchBaseRekey(
+          community(),
+          { ...fold, ownerHex: rotator },
+          viewer,
+          JOINED_MS,
+          { pool },
+        )
+      ).adopted,
+    ).toBe(true);
+  });
+});
+
+describe("every chunk's citation and continuity (CORD-06 §2)", () => {
+  const nextEpoch = 2n;
+  const newRoot = random32();
+  const address = () => baseRekeyGroupKey(root, communityId, nextEpoch);
+
+  it("waits on a rotation whose OTHER chunk cites a Grant not yet synced", async () => {
+    // §2: "A non-owner rotation without a vac, or citing a Grant not yet
+    // synced, waits", "with all chunks of one rotation carrying identical
+    // continuity fields". The chunk carrying our blob cites the Grant we
+    // folded; its sibling cites a version we have not read. The rumor store
+    // reads rounds back in id order, so the good chunk is ground to sort
+    // first: reading the citation off the first chunk alone would adopt.
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 1, {
+      viewerRoleless: true,
+    });
+    const good: string[] = [];
+    const first = await rotationWrap({
+      address: address(),
+      scopeIdHex: ROOT_SCOPE_HEX,
+      newEpoch: nextEpoch,
+      prevEpoch: 1n,
+      prevKey: root,
+      blobs: [
+        blobForMe(
+          wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+          ROOT_SCOPE_HEX,
+          nextEpoch,
+        ),
+        blobFor(OWNER, ROOT_SCOPE_HEX, nextEpoch),
+      ],
+      chunk: [1, 2],
+      vac,
+      rumorIds: good,
+    });
+    let second: NostrEvent | undefined;
+    for (let salt = 0; !second; salt++) {
+      const ids: string[] = [];
+      const candidate = await rotationWrap({
+        address: address(),
+        scopeIdHex: ROOT_SCOPE_HEX,
+        newEpoch: nextEpoch,
+        prevEpoch: 1n,
+        prevKey: root,
+        blobs: [{ locator: salt.toString(16).padStart(64, "0"), wrapped: "x" }],
+        chunk: [2, 2],
+        vac: [vac[0], vac[1], "9", vac[3]],
+        rumorIds: ids,
+      });
+      if (ids[0] > good[0]) second = candidate;
+    }
+    relay = await startMockRelay({ kind: "paged", events: [first, second] });
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+  });
+
+  it("adopts when every chunk cites a Grant we have synced, even two editions of it", async () => {
+    // A Grant re-issued before the rotation was extended: each citation is
+    // satisfied on its own (CORD-04 §5), which is all the spec asks. The
+    // library parks such a set for good (`vac` inconsistency).
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 1, {
+      viewerRoleless: true,
+    });
+    const eid = vac[1];
+    const head = { version: 2n, hash: hexToBytes("ef".repeat(32)) };
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [
+            blobForMe(
+              wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+              ROOT_SCOPE_HEX,
+              nextEpoch,
+            ),
+          ],
+          chunk: [1, 2],
+          vac, // version 1: synced past it
+        }),
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [blobFor(OWNER, ROOT_SCOPE_HEX, nextEpoch)],
+          chunk: [2, 2],
+          vac: ["vac", eid, "2", "ef".repeat(32)],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      (
+        await watchBaseRekey(
+          community(),
+          { ...fold, heads: new Map([[eid, head]]) },
+          viewer,
+          JOINED_MS,
+          { pool },
+        )
+      ).adopted,
+    ).toBe(true);
+  });
+});
+
+describe("one chunk is enough to adopt, never to remove (CORD-06 §2)", () => {
+  const nextEpoch = 2n;
+  const newRoot = random32();
+  const newChannelKey = random32();
+
+  it("adopts the base from the chunk carrying our blob while another is missing", async () => {
+    // §2: "If any chunk contains your locator and its blob opens, decrypt the
+    // new keys and shift to the new epoch; no other chunk is needed."
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: baseRekeyGroupKey(root, communityId, nextEpoch),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [
+            blobForMe(
+              wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+              ROOT_SCOPE_HEX,
+              nextEpoch,
+            ),
+          ],
+          chunk: [1, 2],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), folded(), viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: true, excluded: false, stranded: false });
+  });
+
+  it("still waits on a NON-OWNER's incomplete base rotation that shows no blob for the owner yet", async () => {
+    // The owner's blob may sit in the missing chunk: neither verdict.
+    const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 1, {
+      viewerRoleless: true,
+    });
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: baseRekeyGroupKey(root, communityId, nextEpoch),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [
+            blobForMe(
+              wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+              ROOT_SCOPE_HEX,
+              nextEpoch,
+            ),
+          ],
+          chunk: [1, 2],
+          vac,
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+  });
+
+  it("adopts a Channel key from one chunk of two", async () => {
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, channelId, nextEpoch),
+          scopeIdHex: bytesToHex(channelId),
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: channelKey,
+          blobs: [
+            blobForMe(
+              wrappedPlain(channelId, nextEpoch, newChannelKey),
+              bytesToHex(channelId),
+              nextEpoch,
+            ),
+          ],
+          chunk: [2, 2],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchChannelRekeys(community(), folded(), viewer, JOINED_MS, {
+        pool,
+      }),
+    ).toEqual({ adopted: true, excluded: false, stranded: false });
+  });
+
+  it("never cuts us from a Channel on an incomplete rotation", async () => {
+    // §2: "A missing chunk is never a removal".
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, channelId, nextEpoch),
+          scopeIdHex: bytesToHex(channelId),
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: channelKey,
+          blobs: [{ locator: "ee".repeat(32), wrapped: "x" }],
+          chunk: [1, 2],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchChannelRekeys(community(), folded(), viewer, JOINED_MS, {
+        pool,
+      }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+  });
+
+  it("never cuts us from a Channel on a rotation carrying no blob at all", async () => {
+    // §2: "A rotation carrying no blob removes nobody."
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, channelId, nextEpoch),
+          scopeIdHex: bytesToHex(channelId),
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: channelKey,
+          blobs: [],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    expect(
+      await watchChannelRekeys(community(), folded(), viewer, JOINED_MS, {
+        pool,
+      }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    expect((await readAdoption(me, idHex))?.cuts ?? []).toEqual([]);
+  });
+
+  it("takes the LOWEST key when a rotation carries two blobs at our locator", async () => {
+    // A rotation re-sent or extended: §2 unions every chunk's blobs, and the
+    // lowest key is the one every client lands on.
+    const [low, high] = [random32(), random32()].sort((a, b) =>
+      bytesToHex(a) < bytesToHex(b) ? -1 : 1,
+    );
+    const blob = (key: Uint8Array) =>
+      blobForMe(
+        wrappedPlain(channelId, nextEpoch, key),
+        bytesToHex(channelId),
+        nextEpoch,
+      );
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, channelId, nextEpoch),
+          scopeIdHex: bytesToHex(channelId),
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: channelKey,
+          blobs: [blob(high), blob(low)],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    await watchChannelRekeys(community(), folded(), viewer, JOINED_MS, {
+      pool,
+    });
+    const row = await readAdoption(me, idHex);
+    expect(row?.channels[0].key).toBe(bytesToHex(low));
+  });
+});
+
+// ── Differential: the same stored rounds, read by the library ───────────────
+
+describe("differential against @applesauce/concord 0.4.0 (readRekey, readChannelRekey, rollForward)", () => {
+  const nextEpoch = 2n;
+  const newRoot = random32();
+  const newChannelKey = random32();
+  const ownerSalt = random32();
+
+  const signer = {
+    getPublicKey: async () => me,
+    nip44: {
+      encrypt: async () => "",
+      decrypt: viewer.signer.nip44.decrypt,
+    },
+  } as unknown as Parameters<typeof readRekey>[4];
+
+  /** The stored rounds, in the library's decoded shape. */
+  async function decoded(
+    scopeIdHex: string,
+    newEpoch: bigint,
+  ): Promise<DecodedEvent[]> {
+    const rounds = await queryRekeyRounds(idHex, [{ scopeIdHex, newEpoch }]);
+    return rounds.map(
+      (o) =>
+        ({
+          rumor: {
+            id: o.rumorId,
+            pubkey: o.author,
+            kind: o.kind,
+            content: o.content,
+            tags: o.tags,
+            created_at: o.createdAt,
+          },
+          author: o.author,
+          wrapId: o.rumorId,
+          sealKind: KIND_SEAL_ENCRYPTED,
+          ms: o.ms,
+        }) as DecodedEvent,
+    );
+  }
+
+  const material = (): JoinMaterial => ({
+    community_id: idHex,
+    owner: rotator,
+    owner_salt: bytesToHex(ownerSalt),
+    community_root: bytesToHex(root),
+    root_epoch: 1,
+    channels: [
+      {
+        id: bytesToHex(channelId),
+        key: bytesToHex(channelKey),
+        epoch: 1,
+        name: "#p",
+      },
+    ],
+    relays: [],
+    name: "Test",
+  });
+
+  it("base: both adopt the same root, epoch, Rotator and read cutoff", async () => {
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: baseRekeyGroupKey(root, communityId, nextEpoch),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [
+            blobForMe(
+              wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+              ROOT_SCOPE_HEX,
+              nextEpoch,
+            ),
+          ],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    await watchBaseRekey(community(), folded(), viewer, JOINED_MS, { pool });
+    const { community: ours } = applyAdoption(
+      community(),
+      await readAdoption(me, idHex),
+    );
+
+    const theirs = await readRekey(
+      deriveConcordKeys(material(), []),
+      await decoded(ROOT_SCOPE_HEX, nextEpoch),
+      (who) => who === rotator,
+      me,
+      signer,
+      [],
+      () => true,
+    );
+    if (theirs.kind !== "adopt") throw new Error(`library: ${theirs.kind}`);
+    const next = theirs.next.material;
+    expect(bytesToHex(ours.root)).toBe(next.community_root);
+    expect(Number(ours.rootEpoch)).toBe(next.root_epoch);
+    expect(ours.refounder).toBe(next.refounder);
+    expect(ours.controlPk).toBe(next.control_pk);
+    // `rollForward` retires the root it steps off at the rotation's publish
+    // time, as `applyAdoption` does.
+    const prior = ours.heldRoots.find((r) => r.epoch === 1n);
+    expect(next.held_roots?.[0]).toMatchObject({
+      epoch: 1,
+      key: bytesToHex(prior!.key),
+      retired_at: prior!.retiredAt,
+    });
+  });
+
+  it("channel: both adopt the same key and retain the same prior", async () => {
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, channelId, nextEpoch),
+          scopeIdHex: bytesToHex(channelId),
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: channelKey,
+          blobs: [
+            blobForMe(
+              wrappedPlain(channelId, nextEpoch, newChannelKey),
+              bytesToHex(channelId),
+              nextEpoch,
+            ),
+          ],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    await watchChannelRekeys(community(), folded(), viewer, JOINED_MS, {
+      pool,
+    });
+    const row = await readAdoption(me, idHex);
+
+    const theirs = await readChannelRekey(
+      material().channels[0],
+      await decoded(bytesToHex(channelId), nextEpoch),
+      (who) => who === rotator,
+      me,
+      signer,
+      () => true,
+    );
+    if (theirs.kind !== "adopt") throw new Error(`library: ${theirs.kind}`);
+    expect(row?.channels[0]).toEqual({
+      idHex: theirs.next.id,
+      epoch: theirs.next.epoch.toString(),
+      key: theirs.next.key,
+      priors: theirs.next.held!.map((h) => ({
+        epoch: h.epoch.toString(),
+        key: h.key,
+        retiredAt: h.retired_at,
+      })),
+    });
+  });
+
+  it("channel: both read a complete rotation with no blob for us as a removal", async () => {
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, channelId, nextEpoch),
+          scopeIdHex: bytesToHex(channelId),
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: channelKey,
+          blobs: [{ locator: "ee".repeat(32), wrapped: "x" }],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    const ours = await watchChannelRekeys(
+      community(),
+      folded(),
+      viewer,
+      JOINED_MS,
+      { pool },
+    );
+    const theirs = await readChannelRekey(
+      material().channels[0],
+      await decoded(bytesToHex(channelId), nextEpoch),
+      (who) => who === rotator,
+      me,
+      signer,
+      () => true,
+    );
+    expect(ours.excluded).toBe(true);
+    expect(theirs.kind).toBe("removed");
+  });
+
+  it("DIVERGES where the spec does: the library waits for every chunk of a Channel rotation, grimoire adopts from one", async () => {
+    // CORD-06 §2: "If any chunk contains your locator and its blob opens …
+    // no other chunk is needed."
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: channelRekeyGroupKey(root, channelId, nextEpoch),
+          scopeIdHex: bytesToHex(channelId),
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: channelKey,
+          blobs: [
+            blobForMe(
+              wrappedPlain(channelId, nextEpoch, newChannelKey),
+              bytesToHex(channelId),
+              nextEpoch,
+            ),
+          ],
+          chunk: [1, 2],
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    const ours = await watchChannelRekeys(
+      community(),
+      folded(),
+      viewer,
+      JOINED_MS,
+      { pool },
+    );
+    const theirs = await readChannelRekey(
+      material().channels[0],
+      await decoded(bytesToHex(channelId), nextEpoch),
+      (who) => who === rotator,
+      me,
+      signer,
+      () => true,
+    );
+    expect(ours.adopted).toBe(true);
+    expect(theirs.kind).toBe("none");
   });
 });
