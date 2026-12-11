@@ -12,12 +12,21 @@
  */
 
 import type { ReactNode } from "react";
-import { Bell, BellOff, CheckCheck, Copy, Pin, PinOff } from "lucide-react";
+import {
+  Bell,
+  BellOff,
+  CheckCheck,
+  Copy,
+  LogOut,
+  Pin,
+  PinOff,
+} from "lucide-react";
 
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 
@@ -29,6 +38,7 @@ export function RowMenu({
   onMarkRead,
   onMarkAllRead,
   onCopyId,
+  onLeave,
   children,
 }: {
   pinned?: boolean;
@@ -43,6 +53,8 @@ export function RowMenu({
   onMarkAllRead?: () => void;
   /** Put the row's own identifier on the clipboard. */
   onCopyId?: () => void;
+  /** Concord communities only: ask to leave (the caller confirms). */
+  onLeave?: () => void;
   children: ReactNode;
 }) {
   // No menu at all where nothing can be done — an empty one that opens on
@@ -52,7 +64,8 @@ export function RowMenu({
     !onToggleMute &&
     !onMarkRead &&
     !onMarkAllRead &&
-    !onCopyId
+    !onCopyId &&
+    !onLeave
   )
     return <>{children}</>;
   return (
@@ -96,6 +109,18 @@ export function RowMenu({
             <Copy className="size-4 mr-2" />
             Copy ID
           </ContextMenuItem>
+        )}
+        {onLeave && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              onSelect={onLeave}
+              className="text-destructive focus:text-destructive"
+            >
+              <LogOut className="size-4 mr-2" />
+              Leave community
+            </ContextMenuItem>
+          </>
         )}
       </ContextMenuContent>
     </ContextMenu>

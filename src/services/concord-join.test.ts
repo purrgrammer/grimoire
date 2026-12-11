@@ -59,6 +59,10 @@ const dissolvedAt = vi.hoisted(() =>
   vi.fn(async (): Promise<number | undefined> => undefined),
 );
 vi.mock("@/services/concord-dissolution", () => ({ dissolvedAt }));
+const readStoredRoster = vi.hoisted(() =>
+  vi.fn(async () => ({ coalesced: new Map<string, { state: string }>() })),
+);
+vi.mock("@/services/concord-members", () => ({ readStoredRoster }));
 const foldStoredControl = vi.hoisted(() => vi.fn());
 vi.mock("@/services/concord-state", async (importActual) => {
   const actual =
@@ -887,6 +891,38 @@ describe("joinFromInvite — authenticating the root (CORD-05 §1, §6)", () => 
       }),
     );
     expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
+  });
+
+  it("writes no second Join while the member's own Join stands (CORD-02 §5)", async () => {
+    // "A client never publishes a Join while one of its own stands."
+    loadStoredCommunities.mockResolvedValue([heldCommunity()]);
+    foldStoredControl.mockResolvedValueOnce(await storedFold());
+    readStoredRoster.mockResolvedValueOnce({
+      coalesced: new Map([[pubkey, { state: "join" }]]),
+    });
+    const outcome = await join(
+      bundleOf({ channels: [chan("cd".repeat(32), 1)] }),
+    );
+    expect(outcome.guestbook).toBe("standing");
+    expect(publishWrap).not.toHaveBeenCalled();
+  });
+
+  it("does write a Join for a held member whose own state is not a standing Join", async () => {
+    // The vault holding the Community is not a Join standing: a kicked member,
+    // or one whose Join never landed, re-announces on accepting an invite.
+    for (const state of ["kick", undefined]) {
+      publishWrap.mockClear();
+      loadStoredCommunities.mockResolvedValue([heldCommunity()]);
+      foldStoredControl.mockResolvedValueOnce(await storedFold());
+      readStoredRoster.mockResolvedValueOnce({
+        coalesced: new Map(state ? [[pubkey, { state }]] : []),
+      });
+      const outcome = await join(
+        bundleOf({ channels: [chan("cd".repeat(32), 1)] }),
+      );
+      expect(outcome.guestbook).toBe("published");
+      expect(publishWrap).toHaveBeenCalledTimes(1);
+    }
   });
 });
 

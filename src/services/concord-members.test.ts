@@ -40,6 +40,7 @@ import {
   readGuestbookFeed,
   readStoredRoster,
   rosterParticipants,
+  selfKicked,
 } from "@/services/concord-members";
 import {
   observedAuthors,
@@ -661,5 +662,39 @@ describe("readGuestbookFeed", () => {
       folded({ banned: new Set([gone.pk]), bannedAt: new Map() }),
     );
     expect(feed).toEqual([]);
+  });
+});
+
+describe("selfKicked (CORD-04 §6 Cooperative Kick)", () => {
+  const me = "aa".repeat(32);
+  const owner = "bb".repeat(32);
+  const roster = (state: "join" | "leave" | "kick" | undefined) => ({
+    coalesced: new Map(
+      state
+        ? [
+            [
+              me,
+              {
+                pubkey: me,
+                state,
+                ms: 1,
+                rumorId: "r",
+                fromSnapshot: false,
+              },
+            ],
+          ]
+        : [],
+    ),
+  });
+
+  it("is true only when the reader's own honoured state is a Kick", () => {
+    expect(selfKicked(roster("kick"), me.toUpperCase(), owner)).toBe(true);
+    expect(selfKicked(roster("join"), me, owner)).toBe(false);
+    expect(selfKicked(roster("leave"), me, owner)).toBe(false);
+    expect(selfKicked(roster(undefined), me, owner)).toBe(false);
+  });
+
+  it("never reads the owner as kicked", () => {
+    expect(selfKicked(roster("kick"), me, me)).toBe(false);
   });
 });

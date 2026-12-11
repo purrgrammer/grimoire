@@ -38,15 +38,15 @@ where the gaps are.
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
 of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries, then the re-audit at `d9cc3c5`
 ([Gap classification](#gap-classification-re-audit-at-d9cc3c5)), then plan
-item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`) and plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows). Line numbers in untouched rows still refer
+item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows) and plan item 6 (leaving a Community). Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 419 (406 before plan item 9; 404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
-| partial | 60 (62; 64; 64; 68; 76) |
-| missing | 24 (35; 38; 39; 47) |
-| divergent | 12 (16; 17; 20) |
+| implemented | 420 (419 before plan item 6; 406 before plan item 9; 404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
+| partial | 61 (60; 62; 64; 64; 68; 76) |
+| missing | 23 (24; 35; 38; 39; 47) |
+| divergent | 11 (12; 16; 17; 20) |
 | n/a | 63 (58) |
 
 Per section:
@@ -54,7 +54,7 @@ Per section:
 | CORD | Rules | implemented | partial | missing | divergent | n/a | What is missing, in one line |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 2 | 4 | 1 | 5 | `concord/wrap-owner` deletions; relay deletion policy |
-| 02 Communities | 121 | 93 | 10 | 6 | 3 | 9 | Community List fragment split on overflow; leaving a Community |
+| 02 Communities | 121 | 94 | 11 | 5 | 2 | 9 | Community List fragment split on overflow; restoring a lost Join |
 | 03 Channels | 66 | 44 | 11 | 5 | 1 | 5 | pre-conversion history in a converted Channel; Categories on legacy Communities; forum and titled-post presentation |
 | 04 §1–5 Roles, Banlist, citations | 96 | 62 | 18 | 3 | 4 | 9 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 54 | 8 | 2 | 1 | 13 | role mentions |
@@ -1123,9 +1123,9 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §5 | Snapshot lists present members only, chunks at 400, one id + one timestamp, `i`/`n` 1-based | rule | partial | `src/lib/concord/guestbook.ts:200-219` | Chunks consumed independently (as spec allows) but `snap` tag never parsed or validated. |
 | §5 | Member absent from epoch's snapshot "publishes a fresh Join, self-signed and unsuppressable" | rule | missing | `src/services/concord-join.ts:351-372` | Join written only at invite accept; no own-state check after epoch adoption. |
 | §5 | Lost Join restored once, "SHOULD be dated by the plane rather than the clock" | SHOULD | missing | — | No lost-Join detection or restoration. |
-| §5 | "never publishes a Join while one of its own stands, and retries one by re-sending the same signed event" | rule | divergent | `src/services/concord-join.ts:361-367` | Each `joinFromInvite` mints a fresh rumor at `Date.now()`; no standing-Join check, no re-send of same event. |
+| §5 | "never publishes a Join while one of its own stands, and retries one by re-sending the same signed event" | rule | partial | `src/services/concord-join.ts:673` | Plan item 6: accepting an invite writes no Join while the member's own coalesced Guestbook state is a Join (`guestbook: "standing"`); a held member who was kicked, or whose Join never landed, writes one (`concord-join.test.ts`). A failed Join is reported, not retried with the same signed event. |
 | §5 | Join `invite` tag "always three elements, "" when unlabelled" | rule | implemented | `src/lib/concord/join.ts:191-198` | — |
-| §5 | Join/Leave kind 3306, content is the verb | rule | implemented | `src/lib/concord/join.ts:201`, `guestbook.ts:162-169` | Leave never written (no leave UI). |
+| §5 | Join/Leave kind 3306, content is the verb | rule | implemented | `src/lib/concord/join.ts:201`, `guestbook.ts:162-169`, `src/services/concord-leave.ts:60` (`publishGuestbookLeave`) | Plan item 6: a self-signed Leave ("leave", no tags) at the current epoch's Guestbook, from the community row's "Leave community" (`concord-leave.test.ts`). |
 | §5 | Kick 3309 names `p` target and cites `vac` Grant | rule | implemented | `src/lib/concord/guestbook.ts:185-198`, `edition.ts:66-79` | Reader only. |
 | §5 | Control seals "MUST be plaintext (kind 20014)" | MUST | implemented | `src/lib/concord/kinds.ts:221`, `concord-rumor-store.ts:278-283`, `edition.ts:161-166` | Enforced at ingest and parse. |
 | §5 | Chat, Guestbook, rekey seals "MUST be encrypted (kind 20013)" | MUST | implemented | `src/lib/concord/chat.ts:120`, `guestbook.ts:158-159`, `rekey.ts:195-200`, `send.ts:219`, `concord-join.ts:368` | Writer and reader sides. |
@@ -1159,9 +1159,9 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §8 | Writer changing a snapshot sets `rev` one past what it read; keeps it when unchanged | MUST | implemented | `src/lib/concord/join.ts:204` (`reviseEntry`); `src/services/concord-join.ts:142` (`planWrites`) | Bumped past highest read, kept when unchanged (#470); `concord-join.test.ts` "bumps rev", "keeps the rev". |
 | §8 | Writer "MUST build its snapshot from what it read": carry forward keys, `control_root`, unknown fields, higher channel epochs | MUST | implemented | `src/lib/concord/community-list.ts:428-516`, `concord-join.ts:171-178` | Merge unions channels/held_roots/unknowns; `control_root` carried via spread. |
 | §8 | Writer writes `channels` "ordered by the raw 32 bytes of each id" | MUST | implemented | `src/lib/concord/community-list.ts:401` (`sortChannelsByIdBytes`); `join.ts:331` | Byte order on write and union (#470); `join-writer.test.ts` "writes channels ordered by id bytes". |
-| §8 | Tombstone: newest of `added_at`/`removed_at` wins; one tombstone per Community at later `removed_at`; permanent | rule | implemented | `src/lib/concord/community-list.ts:565-571,622-627` | Reader only — grimoire never tombstones. |
+| §8 | Tombstone: newest of `added_at`/`removed_at` wins; one tombstone per Community at later `removed_at`; permanent | rule | implemented | `src/lib/concord/community-list.ts:565-571,622-627`; `src/services/concord-join.ts:252` (`planLeave`) | Plan item 6: leaving writes one tombstone per Community (an earlier one replaced at the later `removed_at`, its unknown fields kept), read-modify-write, only the documents holding it (the newest fragment when none does), the retired entry dropped, dated past the entry's `added_at`; only a write that drops the entry is exempt from the ceiling (§8 "a write that strictly shrinks"). The tombstone is written before the Guestbook Leave, so a failed write announces nothing. |
 | §8 | Client "MUST omit an entry whose added_at does not exceed its Community's removed_at" | MUST | implemented | `src/lib/concord/join.ts:354-362` (`serializeCommunityList`) | 33302 fragments drop retired entries, tombstone kept; 13302 untouched (#470); `join-writer.test.ts`, `concord-join.test.ts` "drops a retired entry". |
-| §8 | SHOULD capture departing Community's keys locally before tombstoning | SHOULD | missing | — | No leave path. Re-audit d9cc3c5: leaving is a member action, in scope; grimoire has no leave path (interop run, CLI 0.4.0). |
+| §8 | SHOULD capture departing Community's keys locally before tombstoning | SHOULD | implemented | `src/services/concord-leave.ts:83` (`leaveCommunity`, `departedKey`) | Plan item 6: the entry as the List holds it (seed and current) is kept in `concordKv` before the tombstone is written; the logout wipe takes it. The owner and a staffer holding the `control_root` are refused (the entry is that key's only home). Nothing reads it back yet (a re-join backfill from it is future work); decrypted messages are wiped on leave. |
 | §8 | `frags` declared in every fragment; newest governs, "at equal age the larger value wins" | rule | implemented | `src/services/concord-communities.ts:283-292` | Writer carries fragment's own `frags` via `extras` (`community-list.ts:553`). |
 | §8 | Complete List = fragment at every index below `frags`; index ≥ `frags` out of range | rule | implemented | `src/services/concord-communities.ts:294-300` | — |
 | §8 | Reader "unions the fragments"; same `community_id` merges to one membership | rule | implemented | `src/lib/concord/community-list.ts:534-574` | — |
@@ -1384,7 +1384,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | Section | Rule (≤25 words, quote key spec phrase) | Level | Status | Grimoire (file:line) | Note |
 |---|---|---|---|---|---|
 | §6 | Role Removal: strip revokes authority; "pending `vac` citations die with the revoked Grant" | MUST | implemented | `src/lib/concord/control.ts:353-366` (`citationSatisfied`) | Citation resolved against settled heads |
-| §6 | Cooperative Kick: authorized KICK marks target departed; "a compliant client tears the Community down locally" | SHOULD | partial | `src/lib/concord/guestbook.ts:185-197`; `src/services/concord-members.ts:55-71` | Roster marks `kick`; no self-kick teardown anywhere |
+| §6 | Cooperative Kick: authorized KICK marks target departed; "a compliant client tears the Community down locally" | SHOULD | partial | `src/lib/concord/guestbook.ts:185-197`; `src/services/concord-members.ts:59` (`selfKicked`), `src/hooks/useConcord.ts:362` (`useSelfKicked`) | Plan item 6: an honoured Kick naming the reader shows a banner offering "Leave community" (the same leave). Teardown waits for the member's confirmation rather than running on its own: conservative, since it writes to every device's List. |
 | §6 | Cryptographic Removal: Ban + Refounding / private rekey | rule | n/a | `src/lib/concord/rekey.ts` | CORD-06 rows |
 | §6 | Composition: "Kick is Role Removal then the directive"; Ban = Banlist, strip, Refounding | MUST | n/a | — | Grimoire publishes no Kick/Ban |
 | §6 | "a Kick from a holder of neither KICK nor BAN is dropped" | MUST | implemented | `src/services/concord-members.ts:77-93` | KICK or BAN accepted, both need strict outrank (#465); `concord-members.test.ts` drops a MANAGE_MESSAGES holder's kick. |

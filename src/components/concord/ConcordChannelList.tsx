@@ -93,6 +93,7 @@ export function NotifLevelMenu({
   onMarkRead,
   onMarkAllRead,
   onCopyId,
+  onLeave,
   children,
 }: {
   /** Channel rows only — a container is not something you pin above itself. */
@@ -107,6 +108,8 @@ export function NotifLevelMenu({
   onMarkAllRead?: () => void;
   /** Put the row's own identifier on the clipboard. */
   onCopyId?: () => void;
+  /** Community rows only: ask to leave it. */
+  onLeave?: () => void;
   children: ReactNode;
 }) {
   // Notification levels are hidden for now: the whole subsystem is off, so a
@@ -126,6 +129,7 @@ export function NotifLevelMenu({
       {...(onMarkRead ? { onMarkRead } : {})}
       {...(onMarkAllRead ? { onMarkAllRead } : {})}
       {...(onCopyId ? { onCopyId } : {})}
+      {...(onLeave ? { onLeave } : {})}
     >
       {children}
     </RowMenu>

@@ -399,3 +399,6 @@ export function joinTags(bundle: InviteBundle): string[][] {
 
 /** The Join rumor's kind and content — the verb IS the content (CORD-02 §5). */
 export const JOIN_RUMOR = { kind: KIND_JOIN_LEAVE, content: "join" } as const;
+
+/** The Leave rumor: self-signed, no tags (CORD-02 §5). */
+export const LEAVE_RUMOR = { kind: KIND_JOIN_LEAVE, content: "leave" } as const;
