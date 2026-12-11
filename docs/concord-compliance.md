@@ -4,6 +4,9 @@ Grimoire's Concord implementation audited against the Concord specification
 (CORD-01 to CORD-08) at spec head
 [`7e4eb23`](https://github.com/concord-protocol/concord/commit/7e4eb233e057d32c7a2dce72abfcac05f54e0692)
 (2026-11-25, "CORD-03 §1 Locked Channels"). Code audited: `main` at `bb70958`.
+Re-audited at `d9cc3c5` on 2026-12-11: the spec's `main` is still `7e4eb23`
+(open drafts #16, #17 and #22 are unmerged), so the re-audit re-scored stale
+rows and applied the owner's [scope decisions](#scope-decisions-owner-11-dec-2026).
 
 This document is the ledger the fix PRs cite. Every row is one normative rule
 (a MUST / SHOULD / MAY, or a declarative reader rule), its status in grimoire,
@@ -33,28 +36,29 @@ where the gaps are.
 578 rules. Counted from the tables below. The tables are the audit at
 `bb70958`, re-scored for every PR since: #465–#471 (checked against the code
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
-of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries. Line numbers in untouched rows still refer
+of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries, then the re-audit at `d9cc3c5`
+([Gap classification](#gap-classification-re-audit-at-d9cc3c5)). Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 377 |
-| partial | 76 |
-| missing | 47 |
-| divergent | 20 |
-| n/a | 58 |
+| implemented | 383 (377 before the re-audit) |
+| partial | 69 (76) |
+| missing | 43 (47) |
+| divergent | 20 (20) |
+| n/a | 63 (58) |
 
 Per section:
 
 | CORD | Rules | implemented | partial | missing | divergent | n/a | What is missing, in one line |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 01 Private Streams | 41 | 29 | 4 | 4 | 1 | 3 | `concord/wrap-owner` deletions; relay deletion policy |
-| 02 Communities | 121 | 91 | 12 | 6 | 3 | 9 | Community List fragment split on overflow |
-| 03 Channels | 66 | 34 | 15 | 9 | 5 | 3 | pre-conversion history in a converted Channel; Categories |
-| 04 §1–5 Roles, Banlist, citations | 96 | 61 | 19 | 4 | 4 | 8 | fork siblings and withheld-head rules on the legacy Roster |
-| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 47 | 12 | 5 | 1 | 13 | role mentions, call moderation |
+| 01 Private Streams | 41 | 29 | 2 | 4 | 1 | 5 | `concord/wrap-owner` deletions; relay deletion policy |
+| 02 Communities | 121 | 91 | 12 | 6 | 3 | 9 | Community List fragment split on overflow; leaving a Community |
+| 03 Channels | 66 | 35 | 13 | 8 | 5 | 5 | pre-conversion history in a converted Channel; Categories |
+| 04 §1–5 Roles, Banlist, citations | 96 | 62 | 18 | 3 | 4 | 9 | fork siblings and withheld-head rules on the legacy Roster |
+| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 50 | 11 | 3 | 1 | 13 | role mentions, call moderation |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
-| 06 Rekeys | 57 | 36 | 8 | 3 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
+| 06 Rekeys | 57 | 37 | 7 | 3 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
 | 07 + 08 Calls, Disappearing | 74 | 44 | 4 | 15 | 4 | 7 | call moderation (SPEAK/VIDEO, directives); iroh presence; mute/deafen tags |
 
 ## Where the implementation comes from
@@ -519,6 +523,350 @@ shows the owner and observed key holders only (no channel-scoped Roles exist
 there; §8 overwrites arrive in slice 2). The Roles v2 continuity floor is
 session-only, like grimoire's own head floors.
 
+## Library adoption: `@applesauce/concord` 0.4.0 assessment (11 Dec 2026)
+
+The question: can grimoire rely on `@applesauce/concord` for all of it, and
+delete its own Concord code? **No, not entirely.** Grimoire can take the pure
+protocol layer and the legacy fold, roughly 6–7k of its 30k Concord lines. The
+rest is grimoire's relay, storage and auth plumbing (which CLAUDE.md requires
+to stay grimoire's), plus features the library doesn't have.
+
+### Versions
+
+| Package | Latest | Notes |
+| --- | --- | --- |
+| `@applesauce/concord` | **0.4.0** (2026-12-09); grimoire pins 0.3.0 | MIT. Same six barrels. Breaking changes are in `/client` only (uploader signature, `networkPolicy` refusing local and private hosts, removed envelope-storage seam, removed `isSafeInviteRelayURL`, `blossom_servers` moved under `custom`). New in `/helpers`: `encryptMedia`, `filterRelays`/`defaultNetworkPolicy`, `attentionReasons`, `groupThreads`, `effectiveRoleMentions`, `standingRoles`, media-server helpers. `helpers/control.ts`, `permissions.ts`, `writers.ts` and `channel-chat.ts` are byte-identical to 0.3.0 |
+| `@applesauce/concord-cli` | **0.4.0** (first release) | MIT. Deno (needs Deno ≥ 2.4: text imports). Commands: `community` (create/join/leave/dissolve/edit/members/roles), `channel` (create `--private`/`--forum`, move, edit, delete), `category`, `message` (send/react/edit/delete/pin), `thread`, `reply`, `invite` (create/list/revoke, Direct Invites), `member` (kick, ban `--refound`, unban), `role` (create/edit/delete/grant/revoke), `nickname`, `watch`, `media`, `profile`. No restricted or Locked Channels, no Timeouts, no calls |
+
+Bumping the pin to 0.4.0 needs no code change for what grimoire imports today:
+every name `roles-v2.ts` calls (`foldControl`, `refoundAuthority`,
+`vacVerifier`, `hasMalformedMs`, `CHANNEL_OVERWRITE_MASK`,
+`communityChannelPermissions`) sits in files unchanged since 0.3.0.
+
+### Coverage map
+
+Each of the 86 non-test modules in `src/lib/concord/` and
+`src/services/concord-*.ts` (30,192 lines) was mapped to its 0.4.0
+equivalent:
+
+| Verdict | Modules | Lines | Removable |
+| --- | ---: | ---: | ---: |
+| **replace**: a public 0.4.0 export does the job under grimoire's own relay layer | 12 | 4,392 | ~3,480 (thin hex↔bytes adapters stay) |
+| **wrap**: the library has the logic only inside `ConcordClient`, or it needs an adapter | 22 | 10,746 | ~2,690 |
+| **keep**: grimoire plumbing, or not in the library | 52 | 15,054 | ~740 (partial adoption inside kept modules) |
+
+- **Replace:** `stream`, `derive`, `community-list`, `invite`, `direct-invite`,
+  `rekey`, `pins`, `control-address`, `dissolution`, `disappearing`, `kinds`,
+  `rumor`.
+- **Wrap:** about 4.5k of the 10.7k lines are sync, storage and publish
+  services (`plane-sync`, `concord-wire*`, `concord-rekey-watch`,
+  `concord-join`, `concord-outbox`, `concord-state`, …). They exist upstream
+  only inside `ConcordClient`, which owns its own pool, storage and AUTH. That
+  conflicts with the pool exceptions in CLAUDE.md, and 0.4.0 removed the
+  custom envelope-storage seam a Dexie backend would need. So "wrap" is
+  realistic only for the protocol logic inside those services, which is the
+  ~2.7k figure.
+- **Keep, whatever upstream does:**
+  - the Dexie rumor store, the wire and wire bus;
+  - the Concord pool and stream AUTH (CLAUDE.md exception 1);
+  - voice/LiveKit and brokers;
+  - Locked Channels (`rcert`, quiet spans, `seal`) and sealed history (kind
+    3321), which have 0 hits in 0.4.0;
+  - armada conventions, zaps, UI prefs.
+- **Access-plane read keys and history deliveries** exist in the library
+  (`helpers/channel-access.ts`, unexported), but grimoire's reader is stricter
+  (readings 13, 16, 21–23), so it stays.
+
+### Library vs spec, re-checked at 0.4.0
+
+- **Items 1–4 (legacy fold): unchanged.**
+  - 1: `helpers/control.ts:1858` still caps the Banlist at 500 for v2 only.
+  - 2: `:1534-1543` checks only MANAGE_ROLES and rank, not the signer's bits.
+  - 3: `:1525` and `:960` still drop an uncited legacy edition.
+  - 4: `:1296` uses `resolveStanding`, which ORs every held Role's bits
+    (`permissions.ts:85-88`).
+- **Items 5–7 (writer-address judge): unchanged.** `channel-chat.ts:377`,
+  `:364`, `:81` and `:171` behave as before, and the helpers are still
+  unexported.
+- **Items 8–11 (Locked, sealed history): still absent upstream.**
+  Grimoire's readings stand alone.
+- **New in 0.4.0:** invite links carry an `epoch`, and a severing Refounding
+  retires older links (`last_sever_epoch`, CORD-05 §4 / CORD-06 §3).
+  Grimoire refuses a *revoked* link (verified below) but reads no link epoch.
+
+### Interop with the reference implementation
+
+The run used a local khatru relay on `127.0.0.1` and throwaway keys. No
+EVENT or AUTH reached any public relay: in the browser run, every non-local
+relay socket was piped to the local relay.
+
+**CLI → grimoire.**
+`src/lib/concord/interop/cli-interop.test.ts` replays the CLI session's 47
+events through grimoire's own readers: 35 pass and 2 are `it.fails`. The CLI
+session created a Community, four channels (public, topic, private, forum), a
+Role granted to a member, a nickname, messages, a pin and a reaction. A second
+member joined by invite, and a third was banned with `--refound` (epoch 0 → 1).
+
+What grimoire reads correctly, as alice and as bob:
+- the Community List (unpadded base64url values, held roots [1, 0], staff
+  `control_root`);
+- the invite (bootstrap relay, token, and the tombstone the Refounding left,
+  correctly refused as **revoked**);
+- the Control fold: all 15 editions open and verify; Role, holder, Banlist,
+  metadata, channels, topics and forum view all correct;
+- the Guestbook (both epochs; the banned member is dropped) and the nickname;
+- general across both epochs, with the banned member's post dropped; the pin
+  and the reaction;
+- the Refounding: bob decodes the epoch-1 root from his 136-byte staff blob,
+  and carol finds no blob;
+- the private channel's 1 → 2 rotation.
+
+Two divergences; in both, the CLI matches the spec:
+
+1. **CORD-02 §8:** grimoire's rehydrate ignores the List's `seed.channels`
+   (the backfill anchor), so an earlier private-channel key held only there is
+   lost and that channel's pre-rotation history and pins are unreadable.
+2. **CORD-02 §2/§8:** grimoire keeps the seed's root but not its `control_pk`,
+   so it addresses the epoch-0 Control Plane the old way. Impact is low,
+   because only the current epoch is synced and the Refounding carried
+   everything forward.
+
+Two more observations:
+- A new CLI Community uses the legacy Roster, not Roles v2, so the CLI path
+  exercises grimoire's *own* legacy fold.
+- **Differential:** fed the same 15 editions, grimoire's legacy fold and the
+  library's `foldControl` (0.3.0 in-repo in `library-differential.test.ts`, and
+  0.4.0 in a scratch run) produce identical Roles, holders, Banlist, channels,
+  metadata and invite links. They also agree on nicknames at 0.4.0.
+
+**grimoire → CLI.** This used a production build of `d9cc3c5`, a fresh
+Playwright profile and a throwaway key:
+- **Join:** grimoire opened a fresh epoch-1 link and joined, showing the three
+  public channels and correctly no private one.
+  - It published its Community List where CORD-02 §8 says: the user's write
+    relays and the dictionary relays. It does not publish to the Community's
+    relay.
+  - With every outside relay closed, Join fails with "membership could not be
+    saved"; with them routed to the local relay, it succeeds.
+- **Post:** the CLI (`message list`) reads grimoire's post.
+- **Membership:** the CLI (`community members`) lists the grimoire user from
+  its Guestbook Join.
+- **Same reading on both sides:** a fresh CLI joiner on the same link also
+  sees only epoch ≥ 1 history, and no nickname carried across the Refounding,
+  exactly as grimoire shows.
+- **Leave:** not testable. Grimoire has no leave path (row CORD-02 §8,
+  re-scored n/a → missing: leaving is a member action).
+
+**Reproducing (local only, opt-in, not in CI).** Run any storing relay on
+`127.0.0.1` (khatru with `slicestore` was used). Then, for each throwaway
+identity, run the CLI with Deno ≥ 2.4 from a directory with no `package.json`:
+`deno run -A jsr:@applesauce/concord-cli@0.4.0 -d <dir> config set relays
+ws://127.0.0.1:<port>`, `config set allow-hosts 127.0.0.1` (0.4.0 refuses
+local hosts otherwise) and `signer set-key --generate`. Dump the relay (one
+`REQ` with no filter) to refresh `src/lib/concord/interop/cli-0.4.0.fixture.json`.
+For the browser half, serve `npm run build && npm run preview`, and route every
+non-local WebSocket to the local relay (Playwright `routeWebSocket`) so that
+nothing reaches a public relay.
+
+### Scope decisions (owner, 11 Dec 2026)
+
+"No admin, stay reader only, read-only call primitives, maybe iroh."
+Audits score against this:
+
+- **Reader/member client.** Grimoire is a reader/member client. It never:
+  - delivers keys or certificates;
+  - sets nicknames, timeouts, roles or bans;
+  - writes a `control_wrap`, a Control edition or a rekey.
+
+  Admin-side writer rules are **n/a, out of scope by owner decision**.
+  Member actions (joining, posting, *leaving*) stay in scope.
+- **Calls are read-only primitives.** In scope:
+  - reading and displaying presence correctly: latest wins per author,
+    staleness timed from arrival, `muted`/`deafened`/`video` tags, the 30 s
+    listen window;
+  - never dropping presence for a transport grimoire doesn't speak (iroh
+    members are shown as "in the call elsewhere");
+  - **reader-side call moderation, applied on receipt** (owner confirmed:
+    "Yes, apply them on receipt"):
+    - no audio played from a member lacking SPEAK;
+    - no video or screen from one lacking VIDEO;
+    - others ducked under PRIORITY_SPEAKER;
+    - a Timeout silences its member;
+    - 23314 directives honoured on receipt, with their validation,
+      time-window and tie rules.
+
+  Out of scope (n/a by owner decision): sending directives, and any
+  moderation UI.
+- **iroh: "maybe".** *Reading* iroh presence is in scope. *Joining* iroh calls
+  (the CORD-07 §8 transport, `voice_relays`) is later/optional.
+
+### Gap classification (re-audit at d9cc3c5)
+
+Spec `7e4eb23` (unchanged since the audit), library 0.4.0.
+
+- **#500 and #505:** neither changes any row's status; both harden rows
+  already implemented.
+- **Stale rows re-scored:**
+  - CORD-03 §1 Restricted, missing → implemented (`roles-v2.ts:384`
+    `channelRestricted`);
+  - CORD-04 §3 permission bits, partial → implemented;
+  - CORD-04 §8 sync and who-may-edit, missing → implemented, for v2 (the
+    library fold judges them);
+  - CORD-04 §8 READ_MESSAGE_HISTORY and CORD-06 §1 history blobs, partial →
+    implemented (#499);
+  - A.6 labels, missing → partial.
+- **By owner decision → n/a:** CORD-01 Kind 20014 writer half,
+  Write-Restricted split, CORD-02 §2 `control_root` delivery, CORD-03 §1
+  Certificates, CORD-03 §5 key delivery, CORD-04 §3 `control_wrap`.
+- **By the interop run → missing:** CORD-02 §8 departing keys (no leave path).
+
+| Status | Before (#499) | After |
+| --- | ---: | ---: |
+| implemented | 377 | 383 |
+| partial | 76 | 69 |
+| missing | 47 | 43 |
+| divergent | 20 | 20 |
+| n/a | 58 | 63 |
+
+132 open rows: **50 MUST, 52 SHOULD, 30 SKIP.**
+
+| Class | in `/helpers` | in `/client` only | not in the library | Total |
+| --- | ---: | ---: | ---: | ---: |
+| MUST | 31 | 3 | 16 | 50 |
+| SHOULD | 23 | 11 | 18 | 52 |
+| SKIP | 15 | 6 | 9 | 30 |
+
+Line numbers below are this file's at `d9cc3c5`, before this section was added
+(`git show d9cc3c5:docs/concord-compliance.md`).
+
+**MUST** (interop or security):
+- **Legacy Control fold → `foldControl`** (`helpers/control.ts:636`): L823,
+  L838, L845, L878, L881, L886, L887, L892, L896–L900, L906, L907, L912, L915,
+  L927, L937, L938, L950, L952, L968. That is 23 rows closed by one change,
+  folding legacy Communities through the library as v2 ones already are.
+- **Moderation hides judged per Channel** (`communityChannelPermissions`):
+  L858, L1026.
+- **Who may hand us a key:**
+  - a Direct Invite key needs the sender's entitlement (L864, L1019);
+  - a Public Channel grant's key is `community_root` (L1059).
+
+  Not in the library.
+- **Rotation adoption:**
+  - omission rule for every un-outranked Grant holder (L1136, L1146;
+    `rollForward`);
+  - continuity across chunks (L1138; `groupRotations`);
+  - public → private exception (L1139) and first key by rotation (L1141),
+    `/client` only.
+- **What grimoire writes:**
+  - Community List unknown fields kept verbatim (L736);
+  - every wrap ≤ 64 KiB (L790; `assertEnvelopeCap`);
+  - `k` on reactions (L854).
+- **Invite privacy:** no icon fetch before the user decides (L1097).
+- **Calls:** keep presence for a transport grimoire doesn't speak, such as
+  iroh (L1201). The library drops it too.
+- **Reader-side call moderation, applied on receipt** (none of it in 0.4.0):
+  - 23314 registered as ephemeral (L794);
+  - SPEAK (L1025, L1214), VIDEO (L1215), Timeout silences (L1031 calls half,
+    L1217);
+  - directive form, authority, malformed, judged on arrival, time window, and
+    newest per pair with ties staying muted (L1218–L1223).
+
+**SHOULD** (what a member client is expected to have):
+- **Channel display** (library): protocol `topic`/`position`/`category`/`view`
+  (L826), byte-order sort (L827), name cut at 64 (L824), voice view (L825,
+  L1174), unknown view and forum view (L829, L856), titled posts (L855).
+- **Categories:** L828, L860–L862, L960.
+- **Role mentions** (`effectiveRoleMentions`, `attentionReasons`): L857,
+  L1035, L1036.
+- **History across conversions and Refoundings:** L830, L844, L846, L848.
+  The interop divergences 1–2 above belong here.
+- **Channel permissions shown:** L1017, L1022, L1028.
+- **Membership:**
+  - Guestbook rules L703, L709, L713–L715;
+  - L976, self-kick teardown;
+  - leaving a Community (CORD-02 §8 departing keys).
+- **Community List:** stock relays (L733), splitting into fragments rather
+  than refusing (L761, L762).
+- **Call read primitives:**
+  - PRIORITY_SPEAKER ducking (L1216), not in the library;
+  - presence tags: muted/deafened (L1191), video (L1192), deafened and
+    endpoint (L1198);
+  - timing: latest-wins tie (L1193), time from arrival (L1195), 5-min replay
+    (L1197), 30 s listen (L1206);
+  - answering newcomers (L1199).
+- **Rekey UX:** L1123, L1130, L1157.
+- **Housekeeping:**
+  - channel-delete cleanup (L842), bounded re-fetch (L969);
+  - nicknames everywhere (L1052);
+  - untagged Direct Invite (L1095), banned refusal for a held Community
+    (L1099);
+  - background purge (L1236), timer notices (L1240).
+
+**SKIP:**
+- lenient reads only (L651, L652, L735, L992, L1109);
+- `wrap-owner` deletions, which need the nsec (L663, L665–L667);
+- spec tension, harmless as implemented (L668, L940, L983, L1121);
+- umbrella rows (L786, L797, L889);
+- display or storage only (L712, L742, L769, L818, L820, L999, L1008);
+- MAY or niche (L727, L850);
+- writes grimoire doesn't mint (L879, L1152);
+- delegated to LiveKit (L1184);
+- iroh joining, later (L728);
+- retiring the armada 13302 write, which is the owner's call (L796).
+
+**iroh: reading vs joining.**
+- **Reading** is a parser change and one UI state, with no network work:
+  - accept a `joined` that carries `transport iroh` + `endpoint` instead of
+    `identity` (L1201; `voice.ts:420` drops it today, and `voice.test.ts:177`
+    pins that);
+  - validate the 64-hex endpoint (L1198);
+  - show the member as in the call elsewhere.
+- **Joining** is a new QUIC transport stack (CORD-07 §8, `voice_relays`
+  L728): later/optional.
+
+### Recommendation and migration plan
+
+Not 100%. Take the library for the **pure protocol layer and the legacy
+fold**. Keep grimoire's pools, storage, AUTH, Locked/sealed-history reader,
+stricter access-plane reader and calls. Each PR below is independently
+mergeable, in order, library-first:
+
+| # | PR | Closes | Lines (≈) | Risk |
+| --- | --- | --- | --- | --- |
+| 1 | Bump `@applesauce/concord` to 0.4.0 (exact pin); re-run `roles-v2.test.ts`, `main.eager-imports.test.ts`, the interop tests, bundle check | — | ±10 | low |
+| 2 | Pure codecs from `/helpers`: `derive`, `stream` open/wrap, `invite`, `direct-invite`, `pins`, `disappearing`, `dissolution`, `control-address`, `kinds`, `rumor`, keeping grimoire's signatures as adapters | L790 (`assertEnvelopeCap`) | −2,000 / +300 | medium (crypto paths; covered by A.6 vectors and the interop fixture) |
+| 3 | Legacy Communities folded by `foldControl`, with grimoire guards for library items 1–4 until upstream fixes them; drop the legacy fold, `edition.ts`, `version.ts`, most of `roles.ts` | 23 MUST (legacy fold), L858, L1026 | −1,500 / +250 | **high**: authority for every existing Community; ship behind the differential suite |
+| 4 | Community List and rekey via the library (`community-list` codec, `groupRotations`, `rollForward`), reading `seed` keys and `control_pk` | L736, L1136, L1138, L1146, interop divergences 1–2, L761/L762, L733 | −1,000 / +250 | medium-high (key adoption) |
+| 5 | Member write hygiene and key entitlement: `k` on reactions, invite icon only after consent, Direct Invite and Grant key entitlement (own code) | L854, L1097, L864, L1019, L1059 | +250 | low-medium |
+| 6 | Leave a Community: Guestbook Leave (3306), List tombstone, local key capture; self-kick teardown and the membership rows | CORD-02 §8, L703, L709, L713–L715, L976 | +350 | low-medium |
+| 7 | Channel display from the library: topic/position/category/view, Categories, forum view, role mentions (`effectiveRoleMentions`, `attentionReasons`), permissions shown | the channel, Categories and role-mention SHOULDs | +300 / −150 | low |
+| 8 | Call presence read primitives and iroh *reading* | L1201, L1191–L1199, L1206 | +200 | low |
+| 9 | Reader-side call moderation on receipt: 23314 as ephemeral, SPEAK/VIDEO/Timeout gates, directives judged on arrival (window, newest per pair, tie stays muted), PRIORITY_SPEAKER ducking | L794, L1025, L1031, L1214–L1223 | +500 | medium (own code; the library has none of it) |
+| 10 | Later: evaluate `ConcordClient` for sync/storage | — | — | blocked on upstream seams |
+
+Net: about −4,650 / +2,560 lines across PRs 2–4, and +1,600 of new
+member-side features across PRs 5–9.
+
+**Owner decisions still open:**
+- whether PR 3 waits for upstream fixes 1–4 or ships with local guards;
+- when to stop writing the retired 13302 (L796);
+- whether to file the upstream list below.
+
+**Upstream changes that would delete more** (not filed, pending the owner's
+OK):
+1. Fix legacy items 1–4 in `helpers/control.ts`. This removes the PR 3
+   guards.
+2. Export `writers.ts` and `channel-chat.ts` (`judgeChannelChat`, the
+   departure fold, `routeChannelChat`), and fix judge items 5–7. This deletes
+   `writers.ts` (~250).
+3. Export `channel-access.ts` and the Guestbook policy fold (Nicknames,
+   Timeouts), or take grimoire's stricter readings.
+4. Implement Locked Channels (`rcert`, quiet spans, `seal`) and sealed
+   history 3321 (~1,000 lines here).
+5. Keep identity-less iroh `joined` in `parseVoicePresence`.
+6. Restore a custom envelope-storage seam, and accept an injected pool with a
+   non-wedging AUTH hook. Without these, every "wrap" service stays.
+
 ## Security-relevant gaps, in priority order
 
 Each item names the rows it summarizes and the PR that closes it. "Program"
@@ -645,7 +993,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | Stream Event | Drop 6: "the rumor's `pubkey` equals the seal's" | rule | implemented | `stream.ts:346-351` | — |
 | Stream Event | Drop 7: "a rumor id, *if carried*, equals the id recomputed from its fields" | rule | implemented | `src/lib/concord/stream.ts:354-371` (`openWrap`) | Id recomputed always; absent accepted, mismatch dropped (#471); `stream.test.ts` "accepts a rumor carrying no id". |
 | Encrypted vs plaintext | Kind 20013: "the rumor is NIP-44-encrypted inside the already-encrypted wrap" | rule | implemented | writer `stream.ts:149-150`; reader `stream.ts:335-336` | — |
-| Encrypted vs plaintext | Kind 20014: "the seal's `content` holds the rumor's serialized JSON string verbatim" | rule | partial | reader `stream.ts:337-338`; writer `stream.ts:151` | Reader implemented; grimoire never publishes a plaintext seal (writer path exists, used only by tests). |
+| Encrypted vs plaintext | Kind 20014: "the seal's `content` holds the rumor's serialized JSON string verbatim" | rule | n/a | reader `stream.ts:337-338`; writer `stream.ts:151` | Reader implemented; grimoire never publishes a plaintext seal (writer path exists, used only by tests). Out of scope by owner decision (11 Dec 2026): admin/minting writer side. |
 | Encrypted vs plaintext | "a re-wrap MUST carry the exact bytes forward, never re-serialize them" | MUST | n/a | `stream.ts:383-394` | `rewrapSeal` forwards the seal's `content` string untouched, but no production code calls it (grimoire never compacts). |
 | Encrypted vs plaintext | "Which form applies is a fixed property of the protocol … never a per-message choice" | rule | implemented | `src/lib/concord/chat.ts:120-122`; `src/services/concord-rumor-store.ts:277-282`; `edition.ts:161-166`; `rekey.ts:196-200`; `guestbook.ts:158`; `dissolution.ts:55-60` | Writers hard-code 20013 (`send.ts:219`, `concord-join.ts:368`, `concord-presence.ts:258`); the `kinds.ts:214` "NOTHING ENFORCES THIS YET" comment is stale. |
 | Encoding | "Hex is lowercase … 64 lowercase hex characters" | rule | partial | writer `derive.ts:62` (`bytesToHex`), `stream.ts:177`; reader `derive.ts:65-70` | `hex32` accepts uppercase (`/i`) and lowercases it; equality checks (`stream.ts:288,439`) are strict. |
@@ -656,7 +1004,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | Encoding | "Empty content is `""`, never `null` and never omitted" | rule | implemented | `src/lib/chat/adapters/concord-adapter.ts:840`; `stream.ts:120-126` | Deletes send `content: ""`; `buildRumor` types content as `string`. |
 | Encoding | "`created_at` is unix seconds, untweaked. Sub-second ordering rides a tag" | rule | implemented | `stream.ts:117-118`, `:245-262` | `["ms", 0..999]`, strict decimal. |
 | Binding | "MAY bind them: commit the context as tags inside the signed rumor, and check them against the coordinate whose key opened the wrap" | MAY | implemented | `stream.ts:402-451`; `send.ts:190`; `chat.ts:123`; `src/services/concord-presence.ts:193` | Duplicate binding tags are refused rather than disambiguated (`stream.ts:413-427`). |
-| Write-Restricted | "MAY split them: the stream keypair … held by a narrower set of writers, … content encrypted under … a *second* shared key" | MAY | partial | `control-address.ts:71-85` | Read side implemented (address = `control_pk`, convKey from root); grimoire never signs a control wrap, so the writer side is unexercised. |
+| Write-Restricted | "MAY split them: the stream keypair … held by a narrower set of writers, … content encrypted under … a *second* shared key" | MAY | n/a | `control-address.ts:71-85` | Read side implemented (address = `control_pk`, convKey from root); grimoire never signs a control wrap, so the writer side is unexercised. Out of scope by owner decision (11 Dec 2026): admin/minting writer side. |
 | Write-Restricted | "A reader then needs only the writers' *pubkey* to subscribe, verify the wrap signatures, and decrypt, but cannot mint a wrap" | rule | implemented | `control-address.ts:62-66,84`; `stream.ts:298-309` | `sk` present only when the held `controlRoot` derives to the held address. |
 | Write-Restricted | "a valid wrap proves only that *some* writer published it"; seal authority scheme unchanged | rule | implemented | `src/lib/concord/control.ts:353` (`citationSatisfied`); `edition.ts:150-166` | Edition authority is checked on the seal author's citation, not the wrap. |
 | Deletions | "relays should reject giftwrap deletions by author" | SHOULD | n/a | — | Relay-side rule; grimoire runs no relay. |
@@ -682,7 +1030,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §2 | Every member holds `control_pk` "delivered in invites, synced in the Community List, handed forward by base rekey blobs" | rule | implemented | `src/lib/concord/invite.ts:58`, `community-list.ts:67,710`, `src/lib/concord/rekey.ts:144-145` | All three delivery paths read. |
 | §2 | Only `control_root` holders can mint a verifying wrap; "forgery fails the wrap signature and is dropped" | MUST | implemented | `src/lib/concord/stream.ts:298-309`, `src/lib/concord/control-address.ts:83` | `restricted: true` forces wrap-signature verification on split epochs. |
 | §2 | Possession of `control_root` "is a spam gate, never authority"; editions judged by sealed actor's rank | rule | implemented | `src/lib/concord/control.ts:804-813` | Roster gate applied to every edition regardless of wrap signer. |
-| §2 | `control_root` delivered in Grant, "synced across its holder's own devices in the Community List" | rule | partial | `src/lib/concord/community-list.ts:74,745-752`, `src/services/concord-join.ts` | Read and preserved; Grant-delivered `controlWrap` not ingested into the List (grimoire never promotes). |
+| §2 | `control_root` delivered in Grant, "synced across its holder's own devices in the Community List" | rule | n/a | `src/lib/concord/community-list.ts:74,745-752`, `src/services/concord-join.ts` | Read and preserved; Grant-delivered `controlWrap` not ingested into the List (grimoire never promotes). Out of scope by owner decision (11 Dec 2026): admin/minting writer side. |
 | §3 | Epoch is a `u64` counter bumped only on Rekey | rule | implemented | `src/lib/concord/derive.ts:78-86` | `bigint` throughout; `u64be` big-endian. |
 | §4 | `group_key`: seed = hkdf, sk = scalar_normalize, pk = xonly | rule | implemented | `src/lib/concord/derive.ts:266-292` | Spec vectors reproduce for every label grimoire derives. |
 | §4 | Plane events live at `{"kinds":[1059],"authors":[pk]}` | rule | implemented | `src/lib/concord/plane-sync.ts:671-672,938-941` | Control and Guestbook sweeps filter exactly so. |
@@ -750,7 +1098,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §8 | Writer writes `channels` "ordered by the raw 32 bytes of each id" | MUST | implemented | `src/lib/concord/community-list.ts:401` (`sortChannelsByIdBytes`); `join.ts:331` | Byte order on write and union (#470); `join-writer.test.ts` "writes channels ordered by id bytes". |
 | §8 | Tombstone: newest of `added_at`/`removed_at` wins; one tombstone per Community at later `removed_at`; permanent | rule | implemented | `src/lib/concord/community-list.ts:565-571,622-627` | Reader only — grimoire never tombstones. |
 | §8 | Client "MUST omit an entry whose added_at does not exceed its Community's removed_at" | MUST | implemented | `src/lib/concord/join.ts:354-362` (`serializeCommunityList`) | 33302 fragments drop retired entries, tombstone kept; 13302 untouched (#470); `join-writer.test.ts`, `concord-join.test.ts` "drops a retired entry". |
-| §8 | SHOULD capture departing Community's keys locally before tombstoning | SHOULD | n/a | — | No leave path. |
+| §8 | SHOULD capture departing Community's keys locally before tombstoning | SHOULD | missing | — | No leave path. Re-audit d9cc3c5: leaving is a member action, in scope; grimoire has no leave path (interop run, CLI 0.4.0). |
 | §8 | `frags` declared in every fragment; newest governs, "at equal age the larger value wins" | rule | implemented | `src/services/concord-communities.ts:283-292` | Writer carries fragment's own `frags` via `extras` (`community-list.ts:553`). |
 | §8 | Complete List = fragment at every index below `frags`; index ≥ `frags` out of range | rule | implemented | `src/services/concord-communities.ts:294-300` | — |
 | §8 | Reader "unions the fragments"; same `community_id` merges to one membership | rule | implemented | `src/lib/concord/community-list.ts:534-574` | — |
@@ -783,7 +1131,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | A.3 | scalar_normalize: append counter byte starting at 0 on invalid scalar | rule | implemented | `src/lib/concord/derive.ts:124-137` | — |
 | A.5 | `prevcommit = sha256("concord/epoch-key-commitment" ‖ prev_epoch_be ‖ prev_key)` | rule | implemented | `src/lib/concord/derive.ts:636-647` | Vector reproduces. |
 | A.6 | Labels implemented: channel, control, control-signer, rekey-pseudonym, base-rekey-pseudonym, recipient-pseudonym, guestbook, voice-signer/media/sender, dissolved, grant, banlist, pins, invite-links, invite-key | rule | implemented | `src/lib/concord/derive.ts:29-44` | All reproduce spec vectors (`derive-spec-vectors.test.ts`). |
-| A.6 | Labels absent: `everyone`, `acl`, `sync`, `writers`, `tenure`, `edition-binding`, `channel-writer`, `channel-access`, `wrap-owner` | rule | missing | `src/lib/concord/derive.ts:16-18` | `channel-writer` is now derived (`writerGroupKey`, vector pinned) and `everyone` since #476; the library derives the Roles v2 ones. No derivation functions for the rest; the features they coordinate (CORD-03 §1/§5, CORD-04 §2/§8/§9, CORD-01 deletions) are not implemented. |
+| A.6 | Labels absent: `everyone`, `acl`, `sync`, `writers`, `tenure`, `edition-binding`, `channel-writer`, `channel-access`, `wrap-owner` | rule | partial | `src/lib/concord/derive.ts:16-18` | `channel-writer` is now derived (`writerGroupKey`, vector pinned) and `everyone` since #476; the library derives the Roles v2 ones. No derivation functions for the rest; the features they coordinate (CORD-03 §1/§5, CORD-04 §2/§8/§9, CORD-01 deletions) are not implemented. Re-audit d9cc3c5: `channel-writer`, `channel-access`, `everyone` derived; `acl/sync/writers/tenure/edition-binding/wrap-owner` still absent. |
 | A.6 | Coordinate rows take raw A.1 output; address/signer/group rows take A.2 | rule | implemented | `src/lib/concord/derive.ts:534-595` vs `362-529` | — |
 | App. A | Test vectors table (30 vectors) | rule | implemented | `src/lib/concord/derive-spec-vectors.test.ts` | The 21 vectors grimoire can derive are pinned; the 9 for absent labels were computed through raw A.1/A.2 during the audit and match. |
 | App. B | NIP-44 65,535-byte cap "MUST enforce at every layer" | MUST | implemented | `src/lib/concord/stream.ts:70-84,150,185` | Seal and wrap encryption both checked. |
@@ -802,11 +1150,11 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 |---|---|---|---|---|---|
 | §1 | Public `channel_pk = group_key("concord/channel", community_root, channel_id, root_epoch)` | rule | implemented | `derive.ts:29,362-376`; `channels.ts:247-251` | One stream per held root epoch, newest first. |
 | §1 | Private `channel_pk = group_key("concord/channel", channel_key, channel_id, channel_epoch)` | rule | implemented | `channels.ts:253-265,289-308` | Current key + retained priors; `retiredAt` cutoff is grimoire-specific (`chat.ts:124-131`). |
-| §1 Restricted | Channel is restricted when `@everyone … (−deny) ∪ allow` lacks SEND_MESSAGES | rule | missing | `roles.ts:19-31` | No SEND_MESSAGES bit, no `@everyone`, no overwrites → "restricted" cannot be computed. |
+| §1 Restricted | Channel is restricted when `@everyone … (−deny) ∪ allow` lacks SEND_MESSAGES | rule | implemented | `roles.ts:19-31` | No SEND_MESSAGES bit, no `@everyone`, no overwrites → "restricted" cannot be computed. Re-audit d9cc3c5: `roles-v2.ts:384` `channelRestricted` (#478/#497). |
 | §1 Restricted | `writer_pk = group_key("concord/channel-writer", writer_secret, channel_id, writer_epoch)`; conv_key = read key | MUST | implemented | `derive.ts` (`writerGroupKey`); `channels.ts` (`writerAddressesOf`); `chat.ts` (`openWriterWrap`); `restricted-read.test.ts` | Reader: every address the ledger names is fetched (`concord-channel-sync.ts`) and the live one subscribed (`wire-spec.ts`), never AUTHed as; a wrap there must carry the writer key's signature and opens under a held read key. Spec vector A.6 `channel-writer` pinned. Writing there: not yet (#482 guard). |
 | §1 Restricted | Writer secret delivered on access plane at writer scope, tagged `["writer", pk]`; adopt only if it derives to the ledger's address and Roster lets them post | MUST | implemented | `access-plane.ts` (`parseWriterDelivery`, `judgeWriterDelivery`); `concord-writer-keys.ts` (`watchWriterDeliveries`); `access-plane.test.ts`, `concord-writer-keys.test.ts` | Adopted for the ledger's live writer entry only, minted under the current root: the secret must derive to exactly its address and the `writer` tag; the reader must be an unbanned member who manages the Channel, or whom the Roster lets post (SEND_MESSAGES, unknown permissions are no grant) and no `stop` names; at a certifier epoch a non-manager takes it only with its certificate. Deliverer must be the epoch's minter or a manager (spec-reading 12). Kept in `concordWriterKeys`. |
 | §1 Certificates | Every writer-address post carries `["wcert", sig]` (kind 3320 preimage, `concord/writer-cert`); reader checks offline; "malformed one counts as none" | MUST | implemented | `writers.ts` (`verifyWriterCertificate`, `readWriterCertificate`); `writers.test.ts` | First `wcert` decides, lowercase only; the spec vector (d, certifier, event id, signature) is pinned. An epoch naming no certifier is judged on its window alone. Writer side: every write grimoire sends at a writer address carries its certificate, and none is sent without one where the epoch names a certifier (`planWriterRoute`). |
-| §1 Certificates | Certifier secret at certifier scope; manager certifies without new epoch; leaver drops writer/certifier secrets | MUST | partial | `access-plane.ts` (`judgeWriterDelivery`); `concord-writer-keys.ts` (`pruneWriterKeys`, `clearWriterKeys`); `concord-communities.ts` (`replaceVault`, `clearCommunities`) | A manager adopts the certifier secret at the certifier scope when it is the ledger's certifier (`getPublicKey(secret)`); `cert`/`rcert` taken only when that certifier signed them for this reader. Every writer and certifier secret goes when the Community leaves the list, and on logout. Certifying others is writer side (not done). |
+| §1 Certificates | Certifier secret at certifier scope; manager certifies without new epoch; leaver drops writer/certifier secrets | MUST | n/a | `access-plane.ts` (`judgeWriterDelivery`); `concord-writer-keys.ts` (`pruneWriterKeys`, `clearWriterKeys`); `concord-communities.ts` (`replaceVault`, `clearCommunities`) | A manager adopts the certifier secret at the certifier scope when it is the ledger's certifier (`getPublicKey(secret)`); `cert`/`rcert` taken only when that certifier signed them for this reader. Every writer and certifier secret goes when the Community leaves the list, and on logout. Certifying others is writer side (not done). Out of scope by owner decision (11 Dec 2026): certifying others is admin writing; the reader half stays in §1 What stands. |
 | §1 Ledger | Writers ledger is vsk 18 at `writers_locator`; shape `{channel, ledger[], retired[]}`; ≤64 entries, epochs strictly rising, one entry appended per edition verbatim | rule | implemented | `roles-v2.ts` (library `foldControl`, `writersViewOf`) | Folded by `@applesauce/concord` on Roles v2; projected onto a plain `WritersView` that persists with the fold, so a cached fold routes and judges the same. Legacy Communities keep no ledger. |
 | §1 Ledger | Malformation list (`channel` 64 hex & matches coordinate, integer bounds, x-only points, `at` non-decreasing, retired 4/5 elems, stop-after-open…) | rule | implemented | `roles-v2.ts` (library fold) | The library refuses a malformed edition and keeps the held head; the projection re-checks every field it copies and skips an unreadable ledger rather than failing the fold. |
 | §1 Ledger | Windows: writer/`open` hold from `at` to next; `stop` moves nothing, voids one member's cert from `at` (`from` optional) | rule | implemented | library `pathWindows`; `writers.ts` (`judgeWrite`) | Stops carried per window, including ones surviving a retirement. |
@@ -860,7 +1208,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §4 | Category = Control entity vsk 15 at random `category_id`, `{name ≤64 cut, position rank key}`, `deleted` terminal, ≤100 lowest ids, aimed-elsewhere rule, round-trip | rule | missing | `kinds.ts:164-181` (no vsk 15); `channels.ts:34,65-75` | Categories are emergent from `custom["armada.category"].name`, case-folded (`channels.ts:78-80`). |
 | §4 | Categories sort as Channels do; uncategorized first; show a Category only while viewer sees ≥1 of its Channels | rule | partial | `channels.ts:117-142`; `ConcordChannelList.tsx:190-193`; test `channels.test.ts:165` | Uncategorized first and empty categories impossible; order is "first channel's position", not Category `position`. |
 | §4 | Deleting a Category unfiles Channels, ACL stays; new public Channel inside syncs | rule | missing | — | No Category entity or ACL sync. |
-| §5 | Key goes to exactly members whose resolved permissions hold VIEW_CHANNEL | rule | partial | `access-plane.ts` (`readerEntitled`); `concord-read-keys.ts`; `channel-access.ts:62-72` | Roles v2: a delivered read key is taken only by a reader holding VIEW_CHANNEL (and READ_MESSAGE_HISTORY) at the Channel by its own fold, a sealed Channel read as a lower bound (`channelPermissionsOf` `creatorUnknown`). Legacy Communities: entitlement is still a Role scoped to the Channel. Grimoire delivers no key (writer duty). |
+| §5 | Key goes to exactly members whose resolved permissions hold VIEW_CHANNEL | rule | n/a | `access-plane.ts` (`readerEntitled`); `concord-read-keys.ts`; `channel-access.ts:62-72` | Roles v2: a delivered read key is taken only by a reader holding VIEW_CHANNEL (and READ_MESSAGE_HISTORY) at the Channel by its own fold, a sealed Channel read as a lower bound (`channelPermissionsOf` `creatorUnknown`). Legacy Communities: entitlement is still a Role scoped to the Channel. Grimoire delivers no key (writer duty). Out of scope by owner decision (11 Dec 2026): delivering keys is admin writing. |
 | §5 Delivery | Path 1: Direct Invite bundle carries newly entitled keys | rule | partial | `concord-invites.ts:135-180`; `invite.ts:375-410` | Bundle keys adopted on epoch monotonicity alone; sender's entitlement / channel possession / ban status unchecked. |
 | §5 Delivery | Path 2: access plane `group_key("concord/channel-access", root, channel_id, root_epoch)`, kind 3303 `["delivery","access"]`, one blob per recipient | rule | implemented | `derive.ts` (`accessGroupKey`); `access-plane.ts`; `concord-writer-keys.ts`; `concord-read-keys.ts` | The plane is derived (spec vector A.6 pinned) and read for every delivery form: writer, certifier, read key (Channel scope) and read-only history, each located by `recipient-pseudonym` under the deliverer's key. Grimoire delivers nothing (writer duty). |
 | §5 Delivery | Adopt only if own fold says entitled, deliverer "holds the key's Channel and hasn't banned", epoch ≤1024 past held; "a delivery is never a rotation" | rule | implemented | `access-plane.ts` (`judgeReadDelivery`, `readDelivererCanServe`, `readEpochAdmissible`, `parseReadDelivery`); `concord-read-keys.ts`; `concord-rekey-watch.ts:570-585`; `access-plane-read.test.ts`, `concord-read-keys.test.ts` | A read key is taken only by a reader its fold entitles (VIEW_CHANNEL with READ_MESSAGE_HISTORY), from the owner or an unbanned present member holding VIEW_CHANNEL there or MANAGE_CHANNELS (checked before the decrypt), at an epoch above the held one, ≤1024 past it, ≤1 past what the walk reached (held or sealed edition's epoch), not below the sealed edition's, above any cut. A delivery is never read as a rotation: one carrying `prevepoch`, `prevcommit`, `chunk` or `sever` is refused outright, and nothing it omits removes anyone. Readings 13–18 above. |
@@ -920,7 +1268,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §2 | Migration carries Roles as "the next version of the Role's own chain" | SHOULD | n/a | — | Writer-side; reader groups by `(vsk,eid)` so the continuation is invisible |
 | §2 | Flag day: non-implementing client "drops every action taken under authority it can't see, a Refounding included" | — | implemented | `roles-v2.ts`; `src/services/concord-rekey-watch.ts` | A v2 admin's Refounding is adopted (`concord-rekey-watch.test.ts`) |
 | §2 | Legacy list: switching edition lists ≤256 channels; "unmarked Channel edition counts only for a listed Channel" | MUST | implemented | `src/lib/concord/roles-v2.ts` | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
-| §3 | Permission bits table, "frozen" | MUST | partial | `roles.ts:19-32` | Bits 0–6,8,9,11 named; 13–29 (channel perms, nicknames) absent as constants, though BigInt union preserves them |
+| §3 | Permission bits table, "frozen" | MUST | implemented | `roles.ts:19-32` | Bits 0–6,8,9,11 named; 13–29 (channel perms, nicknames) absent as constants, though BigInt union preserves them Re-audit d9cc3c5: bits 0–29 named at `roles.ts:19-49`. |
 | §3 | Effective permissions = "union of @everyone and their Roles' bits" | MUST | implemented | `src/lib/concord/roles.ts` (`effectivePermissions`) | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
 | §3 | @everyone switching defaults (VIEW_CHANNEL…CHANGE_NICKNAME) | MUST | n/a | — | Writer-side: a reader honors whatever the switching edition carries |
 | §3 | "There is no all-powerful bit" | MUST | implemented | `roles.ts:39-49` | — |
@@ -941,7 +1289,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §3 | Owner's Roles "for display alone"; owner "outranks every Role all the same" | MUST | implemented | `roles.ts:374-394`; `src/services/concord-members.ts:193` | Owner always admin |
 | §3 | Staff = six bits (MANAGE_ROLES, MANAGE_CHANNELS, MANAGE_METADATA, BAN, CREATE_INVITE, PIN_MESSAGES) + owner | MUST | implemented | `roles.ts:62-68,336-343` | — |
 | §3 | Staff "judged on effective permissions, @everyone included" | MUST | implemented | `src/lib/concord/roles.ts` (`isStaff`) | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
-| §3 | `control_wrap`: NIP-44 pairwise, plaintext padded base64 of `epoch_be[8]‖control_root[32]`; recipient tries served editions newest-first, checks epoch and `control_pk` | MUST | missing | `roles.ts:201-213`; `src/lib/concord/types.ts:191-202`; `control-address.ts:54-66` | Round-tripped only; `controlRoot` comes solely from the Community List, so a staffer promoted via Grant can't NIP-42 the plane here |
+| §3 | `control_wrap`: NIP-44 pairwise, plaintext padded base64 of `epoch_be[8]‖control_root[32]`; recipient tries served editions newest-first, checks epoch and `control_pk` | MUST | n/a | `roles.ts:201-213`; `src/lib/concord/types.ts:191-202`; `control-address.ts:54-66` | Round-tripped only; `controlRoot` comes solely from the Community List, so a staffer promoted via Grant can't NIP-42 the plane here Out of scope by owner decision (11 Dec 2026): grimoire writes no `control_wrap`. |
 | §3 | "a wrap empty or longer than 1024 characters is ignored" | MUST | implemented | `roles.ts:222,235-240` | — |
 | §4 | Banlist "honored only if its signer holds BAN" | MUST | implemented | `control.ts:902-904` | — |
 | §4 | Content "isn't an array of strings is no Banlist edition … never reads as an empty list" | MUST | implemented | `src/lib/concord/control.ts:1002-1017` (`banlistOf`, `banlistGate`) | Non-string element makes it no edition; predecessor stands (#467); `control.test.ts` "reads a content that isn't an array of strings". |
@@ -1017,10 +1365,10 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §8 | "Private Channel is closed to `@everyone`"; opens to "nobody but the owner and its creator until let in" | MUST | divergent | `src/lib/concord/channel-access.ts:62-72`; `concord-members.ts:178-191` | Audience = channel-scoped Role holders + observed key holders |
 | §8 | Sealed metadata `creator` let in while holding `MANAGE_CHANNELS` | MUST | implemented | `roles-v2.ts` (`channelPermissionsOf`, `materialOf`) | v2: judged once the seal is opened with a held key; an unopened seal judges nothing (`sealed-channels.test.ts`). |
 | §8 | Reader takes key "from a deliverer its fold entitles or one holding `MANAGE_CHANNELS`" | MUST | partial | `src/services/concord-rekey-watch.ts:573-585` | Rekey path only (CORD-03 §5 rows) |
-| §8 | Sync semantics: category overwrites win; signer must write every touched overwrite; banned signer refused unless Tenure | MUST | missing | — | |
-| §8 | Who may edit: `MANAGE_ROLES` by downward support above target; nobody writes one for owner | MUST | missing | — | |
+| §8 | Sync semantics: category overwrites win; signer must write every touched overwrite; banned signer refused unless Tenure | MUST | implemented | — | Re-audit d9cc3c5: v2 only; the library fold judges sync, consumed at `roles-v2.ts:389`. Legacy has no vsk 17. |
+| §8 | Who may edit: `MANAGE_ROLES` by downward support above target; nobody writes one for owner | MUST | implemented | — | Re-audit d9cc3c5: v2 only; library `authorizeChannelOverwrite` inside `foldControl`, consumed at `roles-v2.ts:390`. |
 | §8 | VIEW_CHANNEL/CONNECT: private "key possession"; public "an honest client hides it" | MUST | partial | `src/lib/concord/channels.ts:218-330` | Private = key held (ok); no public-channel hide |
-| §8 | READ_MESSAGE_HISTORY: "earlier epochs' read keys handed over at delivery" | rule | partial | `types.ts:123-135` (priors) | Key-possession only; no history deliveries |
+| §8 | READ_MESSAGE_HISTORY: "earlier epochs' read keys handed over at delivery" | rule | implemented | `types.ts:123-135` (priors) | Key-possession only; no history deliveries Re-audit d9cc3c5: #499 history deliveries (`access-plane.ts:736,824`). |
 | §8 | Open channel: reader "collapses, never drops, a post whose author lacks SEND_MESSAGES" | MUST | implemented | `src/lib/concord/chat.ts` (`chatModerationOf`); `roles-v2.ts` (`channelPermissionsOf`); `ChatViewer.tsx` | v2: collapsed row with Show (`channel-permissions.test.ts`) |
 | §8 | SPEAK/VIDEO/PRIORITY_SPEAKER "enforced by every receiver in the call" | MUST | missing | `src/lib/concord/voice.ts`, `src/services/concord-call.ts` | No permission check |
 | §8 | MANAGE_MESSAGES: "reader judging a moderation hide… in that Channel" | MUST | partial | `chat.ts:287-296` | Judged server-wide (`canActOnMember` + `vac`), no overwrites |
@@ -1117,7 +1465,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §1 | "verifies both [scope and epoch] against the event's tags before accepting the key" | MUST | implemented | `rekey.ts:99-103, 139-141`; `concord-rekey-watch.ts:427-431, 629-633` | Epoch passed is the set's `newEpoch` |
 | §1 | Staff "requires that new_control_root derive to exactly new_control_pk" | MUST | implemented | `rekey.ts:146-152` | Refused whole; tested `rekey.test.ts:176` |
 | §1 | Wrap key = NIP-44 conv key rotator↔recipient, one `nip44_decrypt` | MUST | implemented | `concord-rekey-watch.ts:426, 628`; `:80-82` (`PairwiseDecryptor`) | |
-| §1 | Writer/certifier scopes (72-byte) and history scope (104-byte) blobs | MUST | partial | `access-plane.ts` (`deliveryScopeId`, `decodeDeliveredSecret`) | Writer and certifier blobs: exactly 72 canonical bytes, scope and epoch checked against the tags, so neither splices in as the other or as a read key. History (104-byte) blobs not read. |
+| §1 | Writer/certifier scopes (72-byte) and history scope (104-byte) blobs | MUST | implemented | `access-plane.ts` (`deliveryScopeId`, `decodeDeliveredSecret`) | Writer and certifier blobs: exactly 72 canonical bytes, scope and epoch checked against the tags, so neither splices in as the other or as a read key. History (104-byte) blobs not read. Re-audit d9cc3c5: #499 reads the 104-byte history form. |
 | §1 | "Deliveries are not rotations… doesn't advance an epoch, and nothing it omits removes anyone" | MUST | partial | `rekey.ts:209-213`; `kinds.ts:226` | No `delivery` tag handling. A delivery lacks `prevepoch`/`prevcommit` so `parseRekey` throws and it is dropped (never a removal) — correct by accident |
 | §1 | "MUST treat a 3303 whose delivery form, or blob width, it doesn't understand as carrying no removal verdict" | MUST | implemented | `src/services/concord-rekey-watch.ts:500-507` | Base path catch no longer marks exclusion (#469); `concord-rekey-watch.test.ts` "treats a blob width it doesn't understand". |
 | §2 | Receiver "either visibly removes them or switches to the new keys" | MUST | partial | `concord-adoptions.ts:226-229` (channel cut hides room); `concord-rekey-watch.ts:472-480` (base) | Base exclusion writes `excludedAtEpoch`; nothing outside adoptions/watch reads it — not surfaced as read-only |
