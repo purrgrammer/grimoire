@@ -135,6 +135,11 @@ export interface PendingInvite {
   alreadyJoined: boolean;
   /** Set by the viewer against the live vault (`inviteStanding`). */
   standing?: InviteStanding;
+  /**
+   * Set by the viewer once accepting this invite refused private keys it
+   * carries (CORD-03 §5): a further "Take keys" would refuse them again.
+   */
+  keysRefused?: boolean;
   /** Where this one came from, for the row's explanation. */
   source: "direct" | "link";
 }

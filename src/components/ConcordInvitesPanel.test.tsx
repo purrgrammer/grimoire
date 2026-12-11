@@ -66,3 +66,42 @@ describe("invite rows (CORD-05 §6)", () => {
     expect(imageHook.mock.calls.filter(([p]) => p !== undefined)).toEqual([]);
   });
 });
+
+describe("an invite whose keys were refused (CORD-03 §5)", () => {
+  it("stops offering Take keys once accepting it kept none of its keys", () => {
+    const refused = {
+      ...invite("direct"),
+      standing: "catch-up" as const,
+      alreadyJoined: true,
+      keysRefused: true,
+    };
+    const html = render(
+      <ConcordInvitesPanel
+        invites={[refused]}
+        loading={false}
+        joinError="One private channel key in this invite was not kept: the community's records do not show the sender may hand it to you."
+        onJoin={() => {}}
+        onOpenLink={async () => {}}
+      />,
+    );
+    // The rejection notice stays.
+    expect(html).toContain("was not kept");
+    expect(html).not.toContain(">Take keys<");
+    expect(html).toContain("keys refused");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*keys refused/);
+  });
+
+  it("still offers Take keys for a catch-up nobody has refused", () => {
+    const html = render(
+      <ConcordInvitesPanel
+        invites={[
+          { ...invite("direct"), standing: "catch-up", alreadyJoined: true },
+        ]}
+        loading={false}
+        onJoin={() => {}}
+        onOpenLink={async () => {}}
+      />,
+    );
+    expect(html).toContain("Take keys");
+  });
+});
