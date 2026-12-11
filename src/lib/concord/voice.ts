@@ -31,6 +31,7 @@ import {
   verifiedAuthorOf,
   type CallReaction,
   type CallRoster,
+  type ElsewhereEntry,
   type RosterEntry,
 } from "@/lib/call/roster";
 
@@ -42,6 +43,16 @@ export const KIND_HTTP_AUTH = 27235;
 export const VOICE_HEARTBEAT_MS = 30_000;
 /** A `joined` older than 90s (three missed heartbeats) counts as absent (§4). */
 export const VOICE_STALE_MS = 90_000;
+/**
+ * A presence dated more than 60s ahead of our clock is dropped (§4): it would
+ * otherwise outlast its author's next `left`.
+ */
+export const VOICE_MAX_AHEAD_MS = 60_000;
+/**
+ * A presence dated more than 5 minutes behind our clock is dropped (§4), so a
+ * replay can't stand in for a live member.
+ */
+export const VOICE_MAX_BEHIND_MS = 5 * 60_000;
 /** Bound the broker candidates taken from (untrusted) presence hints (§5). */
 export const MAX_VOICE_BROKERS = 3;
 
@@ -260,14 +271,34 @@ export async function fetchAvTokenFromAny(
 
 // ── Presence (§4) ────────────────────────────────────────────────────────────
 
+/**
+ * What a member is sharing, from the `video` tag (§4): `screen` while they
+ * share their screen, `camera` while their camera is on.
+ */
+export type VoiceVideo = "screen" | "camera";
+
 /** One member's latest presence, as opened from the Channel's stream. */
 export interface VoicePresenceEntry {
   author: string;
   status: "joined" | "left";
-  /** The broker-assigned SFU identity (joined only). */
+  /** The broker-assigned SFU identity (a brokered joined only). */
   identity?: string;
-  /** The broker origin hint, canonicalized (joined only). */
+  /** The broker origin hint, canonicalized (a brokered joined only). */
   broker?: string;
+  /**
+   * The transport a joined names in place of `identity`/`broker` (§4
+   * Transports), e.g. `iroh`. Absent for a brokered call. Grimoire speaks only
+   * the brokered transport, but MUST NOT drop presence for one it doesn't.
+   */
+  transport?: string;
+  /** An iroh EndpointId, 64 lowercase hex (normalized from either case). */
+  endpoint?: string;
+  /** `["muted"]` — or `["deafened"]`, which implies it (§4). */
+  muted?: boolean;
+  /** `["deafened"]` (§4). */
+  deafened?: boolean;
+  /** `["video", "screen" | "camera"]` (§4); empty when sharing nothing. */
+  video?: VoiceVideo[];
   /**
    * Whether this member has their hand raised (joined only) — an ARMADA CLIENT
    * EXTENSION, not CORD-07. Sticky state: carried on every heartbeat and healed
@@ -276,7 +307,13 @@ export interface VoicePresenceEntry {
   hand?: boolean;
   /** Millisecond ordering basis (CORD-02 §4). */
   ms: number;
-  /** The rumor id — the equal-ms tiebreak. */
+  /**
+   * When this presence ARRIVED, on our own clock. §4 times staleness from
+   * this, not from the author's stamp, so a member whose clock runs behind
+   * isn't aged out between heartbeats.
+   */
+  arrived: number;
+  /** The rumor id. Kept for dedup; it breaks no tie (§4: no later = nothing). */
   rumorId: string;
 }
 
@@ -400,44 +437,108 @@ export function parseReaction(opened: OpenedEvent): VoiceReactionEntry | null {
   };
 }
 
+/** An iroh EndpointId: 64 hex digits, read in either case (§4). */
+const ENDPOINT_RE = /^[0-9a-f]{64}$/i;
+const MAX_TRANSPORT_LEN = 32;
+
 /**
  * Parse an opened kind-23313 rumor into a presence entry, or null when it is
  * malformed. The channel/epoch binding is the caller's job.
+ *
+ * `arrived` is when it reached us, on our clock — the staleness basis (§4).
+ *
+ * A `joined` names one of two shapes (§4 Transports): a brokered call's
+ * `identity` (+ `broker`), or `["transport", <name>]` in their place — iroh
+ * with an `endpoint`. A transport grimoire doesn't speak is still presence:
+ * the member is in the call elsewhere, and dropping them is what §4 forbids.
+ * An iroh `joined` whose endpoint isn't 64 hex digits is dropped (§4).
  */
-export function parsePresence(opened: OpenedEvent): VoicePresenceEntry | null {
+export function parsePresence(
+  opened: OpenedEvent,
+  arrived: number = Date.now(),
+): VoicePresenceEntry | null {
   if (opened.kind !== KIND_VOICE_PRESENCE) return null;
   if (opened.content !== "joined" && opened.content !== "left") return null;
   const status = opened.content;
-  const rawIdentity = opened.tags.find((t) => t[0] === "identity")?.[1];
-  const rawBroker = opened.tags.find((t) => t[0] === "broker")?.[1];
-  const identity =
-    status === "joined" &&
-    typeof rawIdentity === "string" &&
-    rawIdentity.length > 0 &&
-    rawIdentity.length <= MAX_IDENTITY_LEN
-      ? rawIdentity
-      : undefined;
-  // A `joined` naming no identity claims nothing an SFU participant can be
-  // matched against, so it is not a presence at all.
-  if (status === "joined" && !identity) return null;
-  const broker =
-    status === "joined" &&
-    typeof rawBroker === "string" &&
-    rawBroker.length <= MAX_BROKER_LEN
-      ? (canonicalOrigin(rawBroker) ?? undefined)
-      : undefined;
-  const hand =
-    status === "joined" &&
-    opened.tags.some((t) => t[0] === "hand" && t[1] === "1");
-  return {
+  const tag = (name: string) => opened.tags.find((t) => t[0] === name)?.[1];
+  const base = {
     author: opened.author,
     status,
-    identity,
-    broker,
-    hand,
     ms: opened.ms,
+    arrived,
     rumorId: opened.rumorId,
+  } as const;
+  if (status === "left") return { ...base, hand: false };
+
+  const rawTransport = tag("transport");
+  let identity: string | undefined;
+  let broker: string | undefined;
+  let transport: string | undefined;
+  let endpoint: string | undefined;
+  if (rawTransport !== undefined) {
+    if (
+      typeof rawTransport !== "string" ||
+      rawTransport.length === 0 ||
+      rawTransport.length > MAX_TRANSPORT_LEN
+    ) {
+      return null;
+    }
+    transport = rawTransport.toLowerCase();
+    const rawEndpoint = tag("endpoint");
+    if (typeof rawEndpoint === "string" && ENDPOINT_RE.test(rawEndpoint)) {
+      endpoint = rawEndpoint.toLowerCase();
+    }
+    // §4: an iroh joined whose endpoint isn't 64 hex digits is dropped.
+    if (transport === "iroh" && !endpoint) return null;
+  } else {
+    const rawIdentity = tag("identity");
+    identity =
+      typeof rawIdentity === "string" &&
+      rawIdentity.length > 0 &&
+      rawIdentity.length <= MAX_IDENTITY_LEN
+        ? rawIdentity
+        : undefined;
+    // A brokered `joined` naming no identity claims nothing an SFU participant
+    // can be matched against, and names no other transport: not a presence.
+    if (!identity) return null;
+    const rawBroker = tag("broker");
+    broker =
+      typeof rawBroker === "string" && rawBroker.length <= MAX_BROKER_LEN
+        ? (canonicalOrigin(rawBroker) ?? undefined)
+        : undefined;
+  }
+
+  // §4: deafened implies muted — a reader treats `["deafened"]` as muted too.
+  const deafened = opened.tags.some((t) => t[0] === "deafened");
+  const muted = deafened || opened.tags.some((t) => t[0] === "muted");
+  const video: VoiceVideo[] = [];
+  for (const t of opened.tags) {
+    if (t[0] !== "video") continue;
+    if ((t[1] === "screen" || t[1] === "camera") && !video.includes(t[1])) {
+      video.push(t[1]);
+    }
+  }
+  video.sort();
+  const hand = opened.tags.some((t) => t[0] === "hand" && t[1] === "1");
+  return {
+    ...base,
+    ...(identity !== undefined ? { identity } : {}),
+    ...(broker !== undefined ? { broker } : {}),
+    ...(transport !== undefined ? { transport } : {}),
+    ...(endpoint !== undefined ? { endpoint } : {}),
+    muted,
+    deafened,
+    video,
+    hand,
   };
+}
+
+/**
+ * Whether a presence stamped `ms` may be taken at all, judged on our clock at
+ * arrival (§4): not more than 60s ahead, not more than 5 minutes behind.
+ */
+export function presenceInWindow(ms: number, nowMs: number): boolean {
+  return ms <= nowMs + VOICE_MAX_AHEAD_MS && ms >= nowMs - VOICE_MAX_BEHIND_MS;
 }
 
 /**
@@ -449,14 +550,21 @@ export function parsePresence(opened: OpenedEvent): VoicePresenceEntry | null {
  * a staleness window, and a claim that can be contested.
  */
 export type VoicePresent = RosterEntry;
+export type VoiceElsewhere = ElsewhereEntry;
 export type VoicePresenceFold = CallRoster;
 
 /** The stable empty fold, so idle callers keep constant props. */
 export const EMPTY_VOICE_FOLD: VoicePresenceFold = EMPTY_ROSTER;
 
 /**
- * Fold raw presence entries: per author the latest wins (ms basis, rumor-id
- * tiebreak), then a `joined` older than the staleness window counts as absent.
+ * Fold raw presence entries: per author the latest wins (§4 — strictly later
+ * ms; one no later than the held presence changes nothing, so on a tie the
+ * first held stays), then a `joined` that ARRIVED longer ago than the
+ * staleness window counts as absent.
+ *
+ * Brokered members land in `present`; a member on a transport grimoire doesn't
+ * speak lands in `elsewhere` — still in the call, on another transport, and
+ * never a claimant of an SFU identity or a rendezvous hint.
  */
 export function foldVoicePresence(
   entries: VoicePresenceEntry[],
@@ -468,37 +576,95 @@ export function foldVoicePresence(
     if (!prev || newerPresence(e, prev)) latest.set(e.author, e);
   }
   const present: VoicePresent[] = [];
+  const elsewhere: VoiceElsewhere[] = [];
   const claims = new Map<string, string[]>();
   for (const e of latest.values()) {
-    if (e.status !== "joined" || !e.identity) continue;
-    if (nowMs - e.ms > VOICE_STALE_MS) continue;
+    if (e.status !== "joined") continue;
+    if (nowMs - e.arrived > VOICE_STALE_MS) continue;
+    const media = {
+      muted: e.muted ?? false,
+      deafened: e.deafened ?? false,
+      video: e.video ?? [],
+    };
+    if (e.transport !== undefined) {
+      elsewhere.push({
+        author: e.author,
+        transport: e.transport,
+        ...(e.endpoint !== undefined ? { endpoint: e.endpoint } : {}),
+        ...media,
+        ms: e.ms,
+      });
+      continue;
+    }
+    if (!e.identity) continue;
     present.push({
       author: e.author,
       identity: e.identity,
       ...(e.broker !== undefined ? { broker: e.broker } : {}),
       hand: e.hand ?? false,
+      ...media,
       ms: e.ms,
     });
     const list = claims.get(e.identity);
     if (list) list.push(e.author);
     else claims.set(e.identity, [e.author]);
   }
-  present.sort((a, b) => a.ms - b.ms || (a.author < b.author ? -1 : 1));
-  return { present, claims };
+  const order = (a: { ms: number; author: string }, b: typeof a) =>
+    a.ms - b.ms || (a.author < b.author ? -1 : 1);
+  present.sort(order);
+  elsewhere.sort(order);
+  return { present, claims, elsewhere };
 }
 
 /**
- * Whether `next` supersedes `prev` for one author: later ms wins, and an equal
- * ms is broken by the lower rumor id — a total order both clients compute the
- * same way, so a heartbeat and its echo never flip-flop.
+ * Whether `next` supersedes `prev` for one author (§4): only a strictly later
+ * ms. "One dated no later than the presence a receiver holds for its author
+ * changes nothing" — so an equal-ms presence, whatever its rumor id, does not
+ * replace, and a replayed heartbeat cannot refresh its own arrival time.
  */
 export function newerPresence(
   next: VoicePresenceEntry,
   prev: VoicePresenceEntry,
 ): boolean {
-  return (
-    next.ms > prev.ms || (next.ms === prev.ms && next.rumorId < prev.rumorId)
-  );
+  return next.ms > prev.ms;
+}
+
+/**
+ * The authors a member in the call SHOULD answer with its own `joined` (§4):
+ * one it didn't hold as present, or one now on a new identity or endpoint.
+ * `self` is never answered.
+ */
+export function presenceNewcomers(
+  prev: VoicePresenceFold,
+  next: VoicePresenceFold,
+  self: string,
+): string[] {
+  const held = new Map<string, string>();
+  for (const p of prev.present) held.set(p.author, `i:${p.identity}`);
+  for (const p of prev.elsewhere ?? []) {
+    held.set(p.author, `e:${p.transport}:${p.endpoint ?? ""}`);
+  }
+  const out: string[] = [];
+  const check = (author: string, key: string) => {
+    if (author !== self && held.get(author) !== key) out.push(author);
+  };
+  for (const p of next.present) check(p.author, `i:${p.identity}`);
+  for (const p of next.elsewhere ?? []) {
+    check(p.author, `e:${p.transport}:${p.endpoint ?? ""}`);
+  }
+  return out;
+}
+
+/** How soon to answer a newcomer: "within a couple of seconds, jittered" (§4). */
+export function newcomerAnswerDelayMs(
+  random: () => number = Math.random,
+): number {
+  return 500 + random() * 1_500;
+}
+
+/** Everyone a fold shows in the call, on any transport. */
+export function inCallCount(fold: VoicePresenceFold): number {
+  return fold.present.length + (fold.elsewhere?.length ?? 0);
 }
 
 // The author behind an SFU identity is the neutral roster's question, not

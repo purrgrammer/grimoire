@@ -23,7 +23,7 @@ import { Phone } from "lucide-react";
 import { useAccount } from "@/hooks/useAccount";
 import { useChannelVoice } from "@/hooks/useConcordVoice";
 import type { Channel, Community } from "@/lib/concord/types";
-import type { VoiceReactionEntry } from "@/lib/concord/voice";
+import { inCallCount, type VoiceReactionEntry } from "@/lib/concord/voice";
 import { cn } from "@/lib/utils";
 import {
   callReactionsAtom,
@@ -159,9 +159,9 @@ export function CallViewer({
         <span className="truncate text-sm">
           {call.channelName ?? target?.channel.name ?? "Call"}
         </span>
-        {fold.present.length > 0 && (
+        {inCallCount(fold) > 0 && (
           <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-            {fold.present.length}
+            {inCallCount(fold)}
           </span>
         )}
       </div>
@@ -207,6 +207,8 @@ export function CallViewer({
           callsSupported() &&
           !locked
         }
+        // Only a brokered member makes this "join": members on another
+        // transport (iroh) can't be heard from a LiveKit call (CORD-07 §4).
         joinLabel={fold.present.length > 0 ? "Join call" : "Start a call"}
         hand={{
           raised: call.handRaised,

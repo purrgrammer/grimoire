@@ -10,7 +10,11 @@
 import { useEffect, useMemo, useState } from "react";
 
 import type { Channel } from "@/lib/concord/types";
-import { EMPTY_VOICE_FOLD, type VoicePresenceFold } from "@/lib/concord/voice";
+import {
+  EMPTY_VOICE_FOLD,
+  inCallCount,
+  type VoicePresenceFold,
+} from "@/lib/concord/voice";
 import { watchChannelVoice } from "@/services/concord-presence";
 
 const NO_COUNTS: Map<string, number> = new Map();
@@ -74,7 +78,7 @@ export function useCommunityVoiceCounts(
       watchChannelVoice(urls, channel, {
         onFold: (fold) =>
           setCounts((prev) => {
-            const now = fold.present.length;
+            const now = inCallCount(fold);
             if ((prev.get(channel.idHex) ?? 0) === now) return prev;
             const next = new Map(prev);
             if (now === 0) next.delete(channel.idHex);

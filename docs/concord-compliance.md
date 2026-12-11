@@ -37,15 +37,16 @@ where the gaps are.
 `bb70958`, re-scored for every PR since: #465–#471 (checked against the code
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
 of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries, then the re-audit at `d9cc3c5`
-([Gap classification](#gap-classification-re-audit-at-d9cc3c5)). Line numbers in untouched rows still refer
+([Gap classification](#gap-classification-re-audit-at-d9cc3c5)), then plan
+item 8 (CORD-07 §4–§5 call presence, 9 rows). Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 383 (377 before the re-audit) |
-| partial | 69 (76) |
-| missing | 43 (47) |
-| divergent | 20 (20) |
+| implemented | 391 (377 before the re-audit) |
+| partial | 68 (76) |
+| missing | 39 (47) |
+| divergent | 17 (20) |
 | n/a | 63 (58) |
 
 Per section:
@@ -59,7 +60,7 @@ Per section:
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 50 | 11 | 3 | 1 | 13 | role mentions, call moderation |
 | 05 Invites | 45 | 35 | 2 | 1 | 1 | 6 | banned refusal for an already-held Community |
 | 06 Rekeys | 57 | 37 | 7 | 3 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
-| 07 + 08 Calls, Disappearing | 74 | 44 | 4 | 15 | 4 | 7 | call moderation (SPEAK/VIDEO, directives); iroh presence; mute/deafen tags |
+| 07 + 08 Calls, Disappearing | 74 | 52 | 3 | 11 | 1 | 7 | call moderation (SPEAK/VIDEO, directives); joining iroh (later) |
 
 ## Where the implementation comes from
 
@@ -606,6 +607,18 @@ equivalent:
 - **New in 0.4.0:** invite links carry an `epoch`, and a severing Refounding
   retires older links (`last_sever_epoch`, CORD-05 §4 / CORD-06 §3).
   Grimoire refuses a *revoked* link (verified below) but reads no link epoch.
+- **Call presence (`helpers/voice.ts`): four departures from CORD-07 §4.**
+  Verified in the library source (applesauce-concord master = 0.4.0):
+  - `parseVoicePresence` drops a `joined` with no `identity`, so iroh members
+    vanish ("MUST NOT drop presence for a transport it doesn't speak");
+  - `activeVoiceParticipants` lets an equal-ms presence with a lower rumor
+    id replace the held one ("one dated no later … changes nothing");
+  - it times staleness from the rumor `ms`, not from arrival;
+  - it applies no +60 s / −5 min window.
+
+  So plan item 8 keeps grimoire's own presence reader (`voice.ts`
+  `parsePresence`, `foldVoicePresence`, `newerPresence`, `presenceInWindow`)
+  and adopts neither helper. Revisit if upstream item 5 lands.
 
 ### Interop with the reference implementation
 
@@ -876,7 +889,9 @@ OK):
    Timeouts), or take grimoire's stricter readings.
 4. Implement Locked Channels (`rcert`, quiet spans, `seal`) and sealed
    history 3321 (~1,000 lines here).
-5. Keep identity-less iroh `joined` in `parseVoicePresence`.
+5. Keep identity-less iroh `joined` in `parseVoicePresence`, and in
+   `activeVoiceParticipants` replace only on a strictly later ms, time
+   staleness from arrival, and apply the +60 s / −5 min window (CORD-07 §4).
 6. Restore a custom envelope-storage seam, and accept an injected pool with a
    non-wedging AUTH hook. Without these, every "wrap" service stays.
 
@@ -948,11 +963,11 @@ means it depends on Roles v2 and is deferred to the library adoption above.
     kind 33301 event is read, so an older `vsk 9` beside a newer live bundle
     is ignored; the fetch filters on `#d` the spec says not to trust.
     **PR: invite link.**
-12. **Call moderation absent, iroh presence dropped** (CORD-07 §4, §7):
-    SPEAK/VIDEO/PRIORITY_SPEAKER, Timeouts and directives are not applied;
-    a `joined` on a transport grimoire does not speak is dropped instead of
-    shown as "in the call elsewhere"; staleness is timed from the rumor's
-    stamp, not arrival. Presence fix is small; moderation is program.
+12. **Call moderation absent** (CORD-07 §7): SPEAK/VIDEO/PRIORITY_SPEAKER,
+    Timeouts and directives are not applied. ~~iroh presence dropped,
+    staleness from the stamp~~: fixed by plan item 8 — a `joined` on a
+    transport grimoire doesn't speak is shown as "in the call elsewhere",
+    and staleness is timed from arrival.
 13. ~~**Pins ignore deletes and local edits** (CORD-04 §7)~~: fixed — a
     deleted pin hides, a local Edit shows and marks it, and moderation
     suppression reaches the entry.
@@ -1549,22 +1564,22 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | 07 §4 | Kind 23313, content `joined`/`left`; `identity` and `broker` on joined only | MUST | implemented | `src/lib/concord/voice.ts:287-298,407-441` | `voice.test.ts:153-237` |
 | 07 §4 | "On join and every 30 seconds thereafter, publish a joined" | MUST | implemented | `src/services/concord-call.ts:503-516`; `voice.ts:42,58-60` | Jittered 24–30s |
 | 07 §4 | "On leave, best-effort publish a left" | SHOULD | implemented | `src/services/concord-call.ts:110,680-692` | 4s bound |
-| 07 §4 | joined MAY carry `["muted"]`/`["deafened"]`, "re-sent the moment either changes"; "Deafened implies muted" | MAY/MUST | missing | — | No muted/deafened tags anywhere; mute state read from SFU only |
-| 07 §4 | `["video","screen"]` / `["video","camera"]` while sharing | MAY | missing | — | Video state from SFU tracks only |
-| 07 §4 | "Per author, the latest presence wins… one dated no later than the presence a receiver holds… changes nothing" | MUST | divergent | `src/lib/concord/voice.ts:461-469,495-502` | Equal-ms with lower rumor id *does* replace |
+| 07 §4 | joined MAY carry `["muted"]`/`["deafened"]`, "re-sent the moment either changes"; "Deafened implies muted" | MAY/MUST | implemented | `src/lib/concord/voice.ts:510-513`; `CallStage.tsx:174-201` | Read and shown (reader half, item 8). Grimoire announces neither: a MAY, and it has no deafen; `voice.test.ts` "muted, deafened and video tags" |
+| 07 §4 | `["video","screen"]` / `["video","camera"]` while sharing | MAY | implemented | `src/lib/concord/voice.ts:514-521`; `CallStage.tsx:174-201` | Read and shown, from outside the call too; grimoire doesn't announce its own (MAY) |
+| 07 §4 | "Per author, the latest presence wins… one dated no later than the presence a receiver holds… changes nothing" | MUST | implemented | `src/lib/concord/voice.ts:625-630` | Strictly later ms only; equal-ms with a lower rumor id no longer replaces. `voice.test.ts` "keeps the held presence on an equal ms", `concord-presence.test.ts` "an equal-ms presence changes nothing" |
 | 07 §4 | joined not followed within 90s "is stale and counts as absent" | MUST | implemented | `src/lib/concord/voice.ts:44,474`; `concord-presence.ts:44,107-110` | `voice.test.ts:316` |
-| 07 §4 | "A receiver times this from when each presence *arrived*" | MUST | divergent | `src/lib/concord/voice.ts:474`; `src/services/concord-presence.ts:108` | Timed from rumor `ms` stamp; a slow-clock member ages out between heartbeats |
-| 07 §4 | Drop presence "more than 60 seconds ahead of its own clock" | MUST | implemented | `src/services/concord-presence.ts:51,200` | No test |
-| 07 §4 | Drop presence "more than 5 minutes behind" (replay) | MUST | partial | `src/lib/concord/voice.ts:474` | No explicit check; stamp-based 90s staleness subsumes it |
-| 07 §4 | Treat `deafened` as muted; read endpoint hex; drop iroh joined with bad endpoint | MUST | missing | — | No deafened/endpoint parsing |
-| 07 §4 | "SHOULD answer a joined from an author it didn't hold… with its own joined within a couple of seconds, jittered" | SHOULD | missing | `src/services/concord-call.ts:290-302` | Newcomer waits ≤30s |
+| 07 §4 | "A receiver times this from when each presence *arrived*" | MUST | implemented | `src/lib/concord/voice.ts:583`; `src/services/concord-presence.ts:281` | `arrived` stamped on our clock at ingest; `concord-presence.test.ts` "shows a member whose clock runs behind" |
+| 07 §4 | Drop presence "more than 60 seconds ahead of its own clock" | MUST | implemented | `src/lib/concord/voice.ts:540-542`; `src/services/concord-presence.ts:287` | `voice.test.ts` "the §4 presence window"; `concord-presence.test.ts` "drops a replay…" |
+| 07 §4 | Drop presence "more than 5 minutes behind" (replay) | MUST | implemented | `src/lib/concord/voice.ts:540-542`; `src/services/concord-presence.ts:287` | Explicit check; the held memory outlives the 5 min bound so a replay can't re-assert after a `left` (`concord-presence.ts:135-149`) |
+| 07 §4 | Treat `deafened` as muted; read endpoint hex; drop iroh joined with bad endpoint | MUST | implemented | `src/lib/concord/voice.ts:476-492,512` | Endpoint read in either case, normalized lowercase; `voice.test.ts` "transports grimoire doesn't speak" |
+| 07 §4 | "SHOULD answer a joined from an author it didn't hold… with its own joined within a couple of seconds, jittered" | SHOULD | implemented | `src/lib/concord/voice.ts:637-663`; `src/services/concord-call.ts:588-600` | 0.5–2s jitter, one pending answer per burst; only while grimoire is in a (LiveKit) call |
 | 07 §4 | Render SFU participant as member "only if exactly one author's fresh signed presence claims that identity"; contested/unclaimed unverified | MUST | implemented | `src/lib/call/roster.ts:74-80`; `voice.ts:470-488`; `concord-call.ts:486-495` | `voice.test.ts:336,358` |
-| 07 §4 | "A client MUST NOT drop presence for a transport it doesn't speak" (iroh `transport`/`endpoint`/`relay` tags) | MUST | divergent | `src/lib/concord/voice.ts:420-422` | joined without `identity` → `null`; iroh members invisible. `voice.test.ts:177` asserts the violation |
+| 07 §4 | "A client MUST NOT drop presence for a transport it doesn't speak" (iroh `transport`/`endpoint`/`relay` tags) | MUST | implemented | `src/lib/concord/voice.ts:476-492,589-603`; `CallStage.tsx:149-172` | Folded into `elsewhere`, shown as "in the call elsewhere", counted in the call badge; never an SFU claimant or §5 hint. Joining iroh stays later |
 | 07 §5 | Join the transport live presence names; p2p "when presence names both" | MUST | n/a | — | Brokered only; see iroh row |
 | 07 §5 | "If anyone is present, join their broker" | MUST | implemented | `src/lib/concord/voice.ts:515-530`; `concord-call.ts:308-311` | `voice.test.ts:377` |
 | 07 §5 | Tie: smallest `sha256(voice_room[32] ‖ utf8(origin))`, RFC 6454 origin | MUST | implemented | `src/lib/concord/voice.ts:74-113` | `voice.test.ts:71-117` |
 | 07 §5 | "If the room is empty, use your own preferred broker" | MUST | implemented | `src/services/concord-brokers.ts:17,42-45`; `voice.ts:524-529` | Default `https://armada.buzz` |
-| 07 §5 | Joiner "SHOULD listen for one full heartbeat interval (30 seconds)" before concluding empty | SHOULD | divergent | `src/services/concord-call.ts:98-107,305-307` | 1.5s; documented trade-off |
+| 07 §5 | Joiner "SHOULD listen for one full heartbeat interval (30 seconds)" before concluding empty | SHOULD | divergent | `src/services/concord-call.ts:109-122,348-350` | 1.5s; documented trade-off kept (a SHOULD, not a MUST: "joining sooner is safe"); newcomer answers (§4) narrow the split |
 | 07 §5 | "Probe the capability endpoint first and fall back if unreachable" | SHOULD | implemented | `src/lib/concord/voice.ts:177-192`; `concord-call.ts:320-327` | |
 | 07 §5 | Split "heals by the same tie-break: clients… migrate to the winner" | MUST | implemented | `src/lib/concord/voice.ts:547-569`; `concord-call.ts:520-552` | `voice.test.ts:415,429` |
 | 07 §5 | Hint "is untrusted input from a fellow member" | rule | implemented | `src/lib/concord/voice.ts:46,523` | Cap 3 hinted brokers; canonicalized |

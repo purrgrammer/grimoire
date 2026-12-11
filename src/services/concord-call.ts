@@ -66,6 +66,8 @@ import {
   fetchAvTokenFromAny,
   heartbeatDelayMs,
   migrationTarget,
+  newcomerAnswerDelayMs,
+  presenceNewcomers,
   probeAvBroker,
   reactionEmojiTag,
   rendezvousCandidates,
@@ -111,6 +113,11 @@ function floatReaction(reaction: VoiceReactionEntry): void {
  * click does anything is not a call anyone would make, so this waits for a
  * heartbeat already in flight and otherwise joins — and the split that risks is
  * exactly what the migration below heals.
+ *
+ * Kept as a documented trade-off: §5's 30s is a SHOULD ("joining sooner is
+ * safe, it just risks the split below"), not a MUST, and members answering a
+ * newcomer's `joined` within a couple of seconds (§4, `answerNewcomers`)
+ * narrows the split further.
  */
 const EMPTY_ROOM_LISTEN_MS = 1_500;
 
@@ -129,6 +136,17 @@ interface ActiveCall {
   releasePresence: () => void;
   releaseWindows: () => void;
   heartbeat?: ReturnType<typeof setTimeout>;
+  /** The fold we last held, to spot a newcomer worth answering (§4). */
+  heldFold: VoicePresenceFold;
+  /**
+   * Whether the SFU connect finished and our first heartbeat went out. Until
+   * then nothing of ours may be announced: a `joined` from a call that then
+   * fails to connect would leave a phantom member, and its broker hint would
+   * steer everyone else's §5 rendezvous for 90 seconds.
+   */
+  connected: boolean;
+  /** A pending answer to a newcomer's `joined` (§4); one at a time. */
+  answer?: ReturnType<typeof setTimeout>;
   /** Identity → what we last installed for it, so key writes stay idempotent. */
   applied: Map<string, "sender" | "blocked">;
   /** Brokers this call has already tried and left; never migrate back (§5). */
@@ -314,6 +332,7 @@ async function connect(
       patch({ fold });
       syncKeys(call);
       applyVolumes();
+      answerNewcomers(call, fold);
       void maybeMigrate(call, fold);
     },
     // Our own reactions echo back through the same subscription and animate
@@ -394,6 +413,8 @@ async function connect(
       releasePresence,
       releaseWindows: () => {},
       applied: new Map(),
+      heldFold: currentFold(channel),
+      connected: false,
       triedBrokers: new Set([...tried, token.origin]),
       moving: false,
       wireHeld: true,
@@ -459,6 +480,7 @@ async function connect(
       roomEpoch: store().get(callStateAtom).roomEpoch + 1,
     });
     syncKeys(call);
+    call.connected = true;
     beat(call);
   } catch (error) {
     if (owned) {
@@ -554,6 +576,25 @@ function beat(call: ActiveCall): void {
   });
   clearTimeout(call.heartbeat);
   call.heartbeat = setTimeout(() => beat(call), heartbeatDelayMs());
+}
+
+/**
+ * §4: "A member in the call SHOULD answer a `joined` from an author it didn't
+ * hold as present, or from one now on a new identity or endpoint, with its
+ * own `joined` within a couple of seconds, jittered" — so a newcomer learns
+ * the room without waiting out a heartbeat. The answer is an ordinary
+ * heartbeat of ours, nothing more; a burst of newcomers shares one answer.
+ */
+function answerNewcomers(call: ActiveCall, fold: VoicePresenceFold): void {
+  const prev = call.heldFold;
+  call.heldFold = fold;
+  if (call.answer !== undefined || call.moving || !call.connected) return;
+  if (presenceNewcomers(prev, fold, call.pubkey).length === 0) return;
+  call.answer = setTimeout(() => {
+    call.answer = undefined;
+    if (active !== call || call.moving || !call.connected) return;
+    announce(call);
+  }, newcomerAnswerDelayMs());
 }
 
 /** One heartbeat's publish. */
@@ -727,6 +768,7 @@ async function teardown(
   call.torn = true;
   if (active === call) active = undefined;
   clearTimeout(call.heartbeat);
+  clearTimeout(call.answer);
   call.releaseWindows();
 
   try {

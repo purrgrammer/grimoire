@@ -94,6 +94,7 @@ import {
   useChannelVoice,
   useCommunityVoiceCounts,
 } from "@/hooks/useConcordVoice";
+import { inCallCount } from "@/lib/concord/voice";
 import { DirectMessageList } from "./dm/DirectMessageList";
 import { dmRowRef } from "@/lib/dm/row-ref";
 import { markDmRead } from "@/services/dm-reads";
@@ -1559,7 +1560,7 @@ export function ConcordViewer({
                           />
                         )}
                         <CallHeaderButton
-                          count={openCall.present.length}
+                          count={inCallCount(openCall)}
                           active={
                             call.status === "connected" &&
                             call.protocol === "concord" &&
