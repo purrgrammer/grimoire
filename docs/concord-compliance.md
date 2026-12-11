@@ -846,7 +846,7 @@ mergeable, in order, library-first:
 
 | # | PR | Closes | Lines (≈) | Risk |
 | --- | --- | --- | --- | --- |
-| 1 | Bump `@applesauce/concord` to 0.4.0 (exact pin); re-run `roles-v2.test.ts`, `main.eager-imports.test.ts`, the interop tests, bundle check | — | ±10 | low |
+| 1 | **Done (#518).** Bump `@applesauce/concord` to 0.4.0 (exact pin); re-run `roles-v2.test.ts`, `main.eager-imports.test.ts`, the interop tests, bundle check | — | ±10 | low |
 | 2 | Pure codecs from `/helpers`: `derive`, `stream` open/wrap, `invite`, `direct-invite`, `pins`, `disappearing`, `dissolution`, `control-address`, `kinds`, `rumor`, keeping grimoire's signatures as adapters | L790 (`assertEnvelopeCap`) | −2,000 / +300 | medium (crypto paths; covered by A.6 vectors and the interop fixture) |
 | 3 | Legacy Communities folded by `foldControl`, with grimoire guards for library items 1–4 until upstream fixes them; drop the legacy fold, `edition.ts`, `version.ts`, most of `roles.ts` | 23 MUST (legacy fold), L858, L1026 | −1,500 / +250 | **high**: authority for every existing Community; ship behind the differential suite |
 | 4 | Community List and rekey via the library (`community-list` codec, `groupRotations`, `rollForward`), reading `seed` keys and `control_pk` | L736, L1136, L1138, L1146, interop divergences 1–2, L761/L762, L733 | −1,000 / +250 | medium-high (key adoption) |
