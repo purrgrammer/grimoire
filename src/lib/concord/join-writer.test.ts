@@ -343,3 +343,46 @@ describe("reviseEntry (CORD-02 §8 revisions)", () => {
     expect(reviseEntry(held, { ...held, seed: olderSeed }).seed?.rev).toBe(2);
   });
 });
+
+describe("the writer keeps armada extensions verbatim (CORD-02 §8)", () => {
+  it("writes held_roots, priors, refounder and channel_cuts as it read them", () => {
+    const hexKey = "1".repeat(64);
+    const list = {
+      entries: [
+        {
+          community_id: "ab".repeat(32),
+          added_at: 1,
+          channel_cuts: [{ id: "cd".repeat(32), epoch: 2 }],
+          current: {
+            owner: "ef".repeat(32),
+            owner_salt: "01".repeat(32),
+            community_root: "02".repeat(32),
+            root_epoch: 1,
+            refounder: "03".repeat(32),
+            held_roots: [{ epoch: 0, key: hexKey }],
+            channels: [
+              {
+                id: "04".repeat(32),
+                key: "05".repeat(32),
+                epoch: 2,
+                name: "c",
+                priors: [{ key: hexKey, epoch: 1 }],
+              },
+            ],
+            relays: [],
+            name: "x",
+          },
+        },
+      ],
+      tombstones: [],
+    } as unknown as CommunityList;
+    const out = JSON.parse(serializeCommunityList(list, "base64url"));
+    const e = out.entries[0];
+    expect(e.current.held_roots[0].key).toBe(hexKey);
+    expect(e.current.channels[0].priors[0].key).toBe(hexKey);
+    expect(e.current.refounder).toBe("03".repeat(32));
+    expect(e.channel_cuts[0].id).toBe("cd".repeat(32));
+    // A §8-named field is still written in §8's spelling.
+    expect(e.current.community_root).not.toBe("02".repeat(32));
+  });
+});

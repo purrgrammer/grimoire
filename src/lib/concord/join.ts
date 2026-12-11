@@ -241,7 +241,6 @@ const NAMED_ON_MATERIAL = [
   "community_root",
   "control_pk",
   "control_root",
-  "refounder",
 ];
 
 function encodeField(obj: Record<string, unknown>, key: string) {
@@ -259,19 +258,9 @@ function encodeMaterial(jm: Record<string, unknown> | undefined) {
     const channel = ch as Record<string, unknown>;
     encodeField(channel, "id");
     encodeField(channel, "key");
-    for (const prior of Array.isArray(channel.priors) ? channel.priors : []) {
-      if (prior && typeof prior === "object") {
-        encodeField(prior as Record<string, unknown>, "key");
-      }
-    }
   }
-  for (const hr of Array.isArray(jm.held_roots) ? jm.held_roots : []) {
-    if (!hr || typeof hr !== "object") continue;
-    const root = hr as Record<string, unknown>;
-    encodeField(root, "key");
-    encodeField(root, "refounder");
-    encodeField(root, "control_pk");
-  }
+  // The armada extensions (`refounder`, `held_roots[]`, `priors[]`) are not
+  // §8-named: written as they were read (CORD-02 §8, unknown fields verbatim).
 }
 
 /**
@@ -363,13 +352,7 @@ export function serializeCommunityList(
       encodeField(entry as unknown as Record<string, unknown>, "community_id");
       encodeMaterial(entry.seed as unknown as Record<string, unknown>);
       encodeMaterial(entry.current as unknown as Record<string, unknown>);
-      for (const cut of Array.isArray(entry.channel_cuts)
-        ? entry.channel_cuts
-        : []) {
-        if (cut && typeof cut === "object") {
-          encodeField(cut as unknown as Record<string, unknown>, "id");
-        }
-      }
+      // `channel_cuts` is an armada extension: written as read.
     }
     for (const tomb of copy.tombstones) {
       if (tomb && typeof tomb === "object") {

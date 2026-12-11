@@ -855,3 +855,63 @@ describe("channel order (CORD-02 §8: by id bytes, never spelling)", () => {
     ]);
   });
 });
+
+describe("armada extension fields keep their author's spelling (CORD-02 §8)", () => {
+  // "Unknown field keeps its author's encoding verbatim and is never decoded":
+  // `refounder`, `held_roots[]`, `priors[]` and `channel_cuts[]` are not
+  // §8-named, so neither the reader nor the writer re-spells them.
+  const b64 = (hex: string) =>
+    btoa(String.fromCharCode(...hexToBytesLocal(hex)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  function hexToBytesLocal(hex: string): number[] {
+    return hex.match(/../g)!.map((h) => parseInt(h, 16));
+  }
+  const ch = "ab".repeat(32);
+  const heldKey = bytesToHex(random32());
+  const priorKey = "7".repeat(64);
+  const refounder = "cd".repeat(32);
+
+  function document() {
+    const jm = makeJoinMaterial({
+      root_epoch: 2,
+      refounder,
+      held_roots: [{ epoch: 1, key: b64(heldKey) }],
+      channels: [{ ...chan(ch, 3), priors: [{ key: priorKey, epoch: 2 }] }],
+    } as Partial<JoinMaterial>);
+    return {
+      entries: [entryOf(jm, { channel_cuts: [{ id: b64(ch), epoch: 3 }] })],
+      tombstones: [],
+    };
+  }
+
+  it("parses without re-spelling them", () => {
+    const list = parseCommunityList(JSON.stringify(document()));
+    const e = list.entries[0];
+    expect(e.current.held_roots![0].key).toBe(b64(heldKey));
+    expect(e.channel_cuts![0].id).toBe(b64(ch));
+    expect(e.current.refounder).toBe(refounder);
+  });
+
+  it("still reads them in either spelling", () => {
+    const c = rehydrateCommunity(
+      parseCommunityList(JSON.stringify(document())).entries[0],
+    )!;
+    expect(c.heldRoots.map((r) => [r.epoch, bytesToHex(r.key)])).toContainEqual(
+      [1n, heldKey],
+    );
+    expect(c.privateChannels[0].priors?.map((p) => bytesToHex(p.key))).toEqual([
+      priorKey,
+    ]);
+  });
+
+  it("lets a base64url cut floor the channel it names (a revoke still holds)", () => {
+    const doc = document();
+    doc.entries[0].channel_cuts = [{ id: b64(ch), epoch: 4 }];
+    const c = rehydrateCommunity(
+      parseCommunityList(JSON.stringify(doc)).entries[0],
+    )!;
+    expect(c.privateChannels).toEqual([]);
+  });
+});
