@@ -25,7 +25,11 @@ import type { NostrEvent } from "@/types/nostr";
 
 // The vault must be readable with no network and no relay selection at all.
 const requestEvents = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/relay-subscription", () => ({ requestEvents }));
+const requestEventsWithOutcome = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/relay-subscription", () => ({
+  requestEvents,
+  requestEventsWithOutcome,
+}));
 vi.mock("@/services/relay-selection", () => ({
   selectRelaysForFilter: vi.fn(async () => ({
     relays: ["wss://outbox.example"],
@@ -48,6 +52,7 @@ vi.mock("@/lib/concord/notify", () => ({ resetAnnouncedMemory }));
 const {
   _resetDecryptMemoForTests,
   clearCommunities,
+  confirmNoListFragments,
   loadStoredCommunities,
   readJoinedAtMs,
   syncCommunities,
@@ -776,5 +781,63 @@ describe("syncCommunities", () => {
     await db.concordCommunities.put({ ...row, entry: tampered });
 
     expect(await loadStoredCommunities(pubkey)).toEqual([]);
+  });
+});
+
+describe("confirmNoListFragments (CORD-02 §8: absence is never a fact)", () => {
+  const pk = "aa".repeat(32);
+  it("is false when a relay did not finish, even with nothing found", async () => {
+    requestEventsWithOutcome.mockResolvedValue({
+      events: [],
+      relays: { "wss://a": "eose", "wss://b": "timeout" },
+    });
+    expect(await confirmNoListFragments(pk)).toBe(false);
+  });
+  it("is true only when every relay finished and none holds a fragment", async () => {
+    requestEventsWithOutcome.mockResolvedValue({
+      events: [],
+      relays: { "wss://a": "eose" },
+    });
+    expect(await confirmNoListFragments(pk)).toBe(true);
+  });
+  it("is false when a fragment exists", async () => {
+    requestEventsWithOutcome.mockResolvedValue({
+      events: [{ kind: 33302 }],
+      relays: { "wss://a": "eose" },
+    });
+    expect(await confirmNoListFragments(pk)).toBe(false);
+  });
+});
+
+describe("seed-only channel keys get a persisted read cutoff (CORD-02 §8)", () => {
+  it("stamps the first time this device saw the key, and keeps it", async () => {
+    const jm = joinMaterial("Seeded");
+    const ch = "ab".repeat(32);
+    const current = {
+      ...jm,
+      root_epoch: 1,
+      channels: [{ id: ch, key: "6".repeat(64), epoch: 2, name: "s" }],
+    };
+    const seed = {
+      ...jm,
+      root_epoch: 0,
+      channels: [{ id: ch, key: "5".repeat(64), epoch: 1, name: "s" }],
+    };
+    await db.concordCommunities.put({
+      pubkey,
+      idHex: jm.community_id,
+      entry: { community_id: jm.community_id, seed, current, added_at: 1 },
+    } as never);
+    const first = await loadStoredCommunities(pubkey);
+    const cutoff = first.find((c) => c.idHex === jm.community_id)!
+      .privateChannels[0].priors![0].retiredAt;
+    expect(typeof cutoff).toBe("number");
+    vi.setSystemTime(Date.now() + 3_600_000);
+    const again = await loadStoredCommunities(pubkey);
+    vi.useRealTimers();
+    expect(
+      again.find((c) => c.idHex === jm.community_id)!.privateChannels[0]
+        .priors![0].retiredAt,
+    ).toBe(cutoff);
   });
 });

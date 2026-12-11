@@ -45,6 +45,7 @@ import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 
 const readListSlotsForWrite = vi.hoisted(() => vi.fn());
 const mirroredMembershipCount = vi.hoisted(() => vi.fn(async () => 0));
+const confirmNoListFragments = vi.hoisted(() => vi.fn(async () => true));
 const syncCommunities = vi.hoisted(() => vi.fn(async () => ({})));
 const loadStoredCommunities = vi.hoisted(() =>
   vi.fn(async (): Promise<Community[]> => []),
@@ -52,6 +53,7 @@ const loadStoredCommunities = vi.hoisted(() =>
 vi.mock("@/services/concord-communities", () => ({
   readListSlotsForWrite,
   mirroredMembershipCount,
+  confirmNoListFragments,
   syncCommunities,
   loadStoredCommunities,
 }));
@@ -212,8 +214,12 @@ function publishedList(n = 0) {
       }
     >;
     tombstones: Array<{ community_id: string }>;
+    frags?: number;
   };
 }
+
+/** The kinds of every event published so far, in order. */
+const publishedKinds = () => publishEvent.mock.calls.map(([e]) => e.kind);
 
 const chan = (id: string, epoch = 0) => ({
   id,
@@ -227,6 +233,8 @@ beforeEach(() => {
   readListSlotsForWrite.mockResolvedValue({ slots: [], unreadable: 0 });
   mirroredMembershipCount.mockReset();
   mirroredMembershipCount.mockResolvedValue(0);
+  confirmNoListFragments.mockReset();
+  confirmNoListFragments.mockResolvedValue(true);
   loadStoredCommunities.mockReset();
   loadStoredCommunities.mockResolvedValue([]);
   dissolvedAt.mockReset();
@@ -237,16 +245,16 @@ beforeEach(() => {
 });
 
 describe("joinFromInvite", () => {
-  it("writes the membership into the generation the member already uses", async () => {
+  it("keeps the fragment's other memberships when it writes the join into it", async () => {
     const existing = { community_id: "aa".repeat(32) };
     readListSlotsForWrite.mockResolvedValue({
       slots: [
         {
-          kind: KIND_COMMUNITY_LIST_LEGACY,
-          d: "",
+          kind: KIND_COMMUNITY_LIST,
+          d: "0",
           eventId: "x",
           createdAt: 1_700_000_000,
-          list: { entries: [existing], tombstones: [] },
+          list: { frags: 1, entries: [existing], tombstones: [] },
         },
       ],
       unreadable: 0,
@@ -254,12 +262,13 @@ describe("joinFromInvite", () => {
     const bundle = bundleOf();
     const outcome = await join(bundle);
 
-    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
     const list = publishedList();
     // The existing membership survives — this is the whole read-modify-write.
     expect(list.entries.map((e) => e.community_id).sort()).toEqual(
-      [existing.community_id, bundle.community_id].sort(),
+      [b64(existing.community_id), b64(bundle.community_id)].sort(),
     );
+    expect(list.frags).toBe(1);
     // …and the write must outrank the copy it replaces, or a relay resolving on
     // created_at alone can discard it.
     const event = publishEvent.mock.calls[0][0];
@@ -282,10 +291,19 @@ describe("joinFromInvite", () => {
     expect(publishEvent).not.toHaveBeenCalled();
   });
 
-  it("writes a first List when the member genuinely has none", async () => {
+  it("never opens fragment 0 without a complete read proving no fragment exists (§8: absence is never a fact)", async () => {
+    // An unseen fragment 0 would be overwritten and fragments 1.. pushed out
+    // of range by `frags: 1`: an unanswered relay is not an empty one.
+    confirmNoListFragments.mockResolvedValue(false);
+    await expect(join(bundleOf())).rejects.toThrow(/could not be confirmed/);
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it("writes a first List as fragment 0 when the member genuinely has none", async () => {
     await join(bundleOf());
     const event = publishEvent.mock.calls[0][0];
-    expect(event.kind).toBe(KIND_COMMUNITY_LIST_LEGACY);
+    expect(event.kind).toBe(KIND_COMMUNITY_LIST);
+    expect(event.tags).toEqual([["d", "0"]]);
     expect(publishedList().entries).toHaveLength(1);
   });
 
@@ -308,10 +326,10 @@ describe("joinFromInvite", () => {
     expect(event.tags).toEqual([["d", "1"]]);
   });
 
-  it("writes BOTH generations when the member holds both", async () => {
-    // The two documents drift apart otherwise: armada reads only the retired
-    // kind, whoever wrote the fragment reads only fragments, and a join lands
-    // in one of them.
+  it("writes only the fragment, never the union, when the member holds both generations", async () => {
+    // CORD-02 §8, owner decision: 13302 read, never written. The fragment takes
+    // its own page plus the join; the retired List's other memberships stay
+    // where they are, still read.
     const onlyInFragment = {
       community_id: "bb".repeat(32),
       current: { owner: "cc".repeat(32), mystery: 7 },
@@ -330,7 +348,7 @@ describe("joinFromInvite", () => {
           kind: KIND_COMMUNITY_LIST_LEGACY,
           d: "",
           eventId: "x",
-          createdAt: 1_700_000_000,
+          createdAt: 1_700_000_900,
           list: {
             entries: [{ community_id: "aa".repeat(32) }],
             tombstones: [],
@@ -342,36 +360,24 @@ describe("joinFromInvite", () => {
     const bundle = bundleOf();
     const outcome = await join(bundle);
 
-    expect(outcome.listKinds).toEqual([
-      KIND_COMMUNITY_LIST_LEGACY,
-      KIND_COMMUNITY_LIST,
-    ]);
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
+    expect(publishedKinds()).toEqual([KIND_COMMUNITY_LIST]);
 
-    // The retired List takes the whole union — that is what reaches armada —
-    // and the fragment's entry rides through verbatim, unknown fields intact.
-    const legacy = publishedList(0);
-    expect(legacy.entries.map((e) => e.community_id).sort()).toEqual(
-      ["aa".repeat(32), "bb".repeat(32), bundle.community_id].sort(),
-    );
-    expect(
-      legacy.entries.find((e) => e.community_id === "bb".repeat(32)),
-    ).toEqual(onlyInFragment);
-
-    // The fragment takes its own page plus the join, never the union — and it
-    // is spelled the way §8 fixes for the fragmented kind.
-    const fragment = publishedList(1);
+    // Spelled the way §8 fixes for the fragmented kind, and without "aa".
+    const fragment = publishedList(0);
     expect(fragment.entries.map((e) => e.community_id).sort()).toEqual(
       [b64("bb".repeat(32)), b64(bundle.community_id)].sort(),
     );
+    // The page's other entry rides through with its unknown fields intact.
+    expect(
+      fragment.entries.find((e) => e.community_id === b64("bb".repeat(32)))
+        ?.current.mystery,
+    ).toBe(7);
 
-    // Each write outranks the copy IT replaces, not the other one's.
-    expect(publishEvent.mock.calls[0][0].created_at).toBeGreaterThan(
-      1_700_000_000,
-    );
-    expect(publishEvent.mock.calls[1][0].created_at).toBeGreaterThan(
-      1_700_000_500,
-    );
-    expect(publishEvent.mock.calls[1][0].tags).toEqual([["d", "0"]]);
+    // The write outranks the copy IT replaces, not the retired List.
+    const event = publishEvent.mock.calls[0][0];
+    expect(event.created_at).toBeGreaterThan(1_700_000_500);
+    expect(event.tags).toEqual([["d", "0"]]);
   });
 
   it("rewrites the fragment already holding the membership, not the newest", async () => {
@@ -400,9 +406,9 @@ describe("joinFromInvite", () => {
     expect(publishEvent.mock.calls[0][0].tags).toEqual([["d", "0"]]);
   });
 
-  it("keeps the join when only the second generation fails to publish", async () => {
-    // The membership is already in a document every reader unions from, so
-    // telling the member they are not in the community would be a lie.
+  it("fails the join when its one write is refused, even with a retired List held", async () => {
+    // There is no second generation to fall back on: the retired List is never
+    // written, so a refused fragment means nothing landed.
     readListSlotsForWrite.mockResolvedValue({
       slots: [
         {
@@ -422,63 +428,21 @@ describe("joinFromInvite", () => {
       ],
       unreadable: 0,
     });
-    publishEvent.mockImplementationOnce(async () => undefined);
     publishEvent.mockImplementationOnce(async () => {
       throw new Error("every relay refused it");
     });
-    const outcome = await join(bundleOf());
-    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
+    await expect(join(bundleOf())).rejects.toThrow(/could not be saved/);
+    expect(publishedKinds()).toEqual([KIND_COMMUNITY_LIST]);
   });
 
-  it("drops the union rather than the join when it will not fit", async () => {
-    // Convergence is worth one event, never a refused join: the generations
-    // stay apart, which is where they already were.
-    const huge = {
-      community_id: "bb".repeat(32),
-      current: { owner: "cc".repeat(32), name: "x".repeat(70_000) },
-      added_at: 5,
-    };
-    const mine = { community_id: "aa".repeat(32) };
+  it("refuses the join only when nothing fits at all", async () => {
+    // A fragment page has no narrower form: §8 scopes the write to its own
+    // page, so an overflowing one is the member needing a repack.
     readListSlotsForWrite.mockResolvedValue({
       slots: [
         {
           kind: KIND_COMMUNITY_LIST,
           d: "0",
-          eventId: "y",
-          createdAt: 1_700_000_500,
-          list: { entries: [huge], tombstones: [] },
-        },
-        {
-          kind: KIND_COMMUNITY_LIST_LEGACY,
-          d: "",
-          eventId: "x",
-          createdAt: 1_700_000_000,
-          list: { entries: [mine], tombstones: [] },
-        },
-      ],
-      unreadable: 0,
-    });
-    const bundle = bundleOf();
-    const outcome = await join(bundle);
-
-    // The retired List still lands — with its own contents plus the join, and
-    // without the oversized membership the union would have carried across.
-    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
-    expect(
-      publishedList(0)
-        .entries.map((e) => e.community_id)
-        .sort(),
-    ).toEqual([mine.community_id, bundle.community_id].sort());
-    // The fragment write has no narrower form, so it is dropped outright.
-    expect(publishEvent).toHaveBeenCalledTimes(1);
-  });
-
-  it("refuses the join only when nothing fits at all", async () => {
-    readListSlotsForWrite.mockResolvedValue({
-      slots: [
-        {
-          kind: KIND_COMMUNITY_LIST_LEGACY,
-          d: "",
           eventId: "x",
           createdAt: 1_700_000_000,
           list: {
@@ -618,9 +582,9 @@ describe("joinFromInvite", () => {
         unreadable: 0,
       });
       await joinFromInvite(bundle, pubkey, signer);
-      const legacy = publishedList(0).entries[0];
-      const fragment = publishedList(1).entries[0];
-      expect(legacy.current.rev).toBe(4);
+      // Only the fragment is written, but its rev clears the retired copy's.
+      expect(publishedKinds()).toEqual([KIND_COMMUNITY_LIST]);
+      const fragment = publishedList(0).entries[0];
       expect(fragment.current.rev).toBe(4);
       expect(fragment.current.channels?.map((c) => c.id)).toEqual([
         b64(A.id),
@@ -662,18 +626,14 @@ describe("joinFromInvite", () => {
         unreadable: 0,
       });
       await joinFromInvite(bundle, pubkey, signer);
-      const legacy = publishedList(0);
-      const fragment = publishedList(1);
+      expect(publishedKinds()).toEqual([KIND_COMMUNITY_LIST]);
+      const fragment = publishedList(0);
       expect(fragment.entries.map((e) => e.community_id)).toEqual([
         b64(bundle.community_id),
       ]);
       expect(fragment.tombstones.map((t) => t.community_id)).toEqual([
         b64(retired.community_id),
       ]);
-      // The retired generation keeps the shape its readers expect.
-      expect(legacy.entries.map((e) => e.community_id).sort()).toEqual(
-        [retired.community_id, bundle.community_id].sort(),
-      );
     });
 
     it("measures the ceiling in bytes, not UTF-16 units", async () => {
@@ -707,11 +667,127 @@ describe("joinFromInvite", () => {
         ],
         unreadable: 0,
       });
-      await expect(joinFromInvite(bundleOf(), pubkey, plain)).rejects.toThrow(
-        /too large/,
-      );
-      expect(publishEvent).not.toHaveBeenCalled();
+      const bundle = bundleOf();
+      await joinFromInvite(bundle, pubkey, plain);
+      // Counted in UTF-16 units the union would fit and carry "aa" across;
+      // counted in bytes it does not, so fragment 0 carries the join alone.
+      const written = JSON.parse(publishEvent.mock.calls[0][0].content) as {
+        entries: Array<{ community_id: string }>;
+        frags?: number;
+      };
+      expect(written.entries.map((e) => e.community_id)).toEqual([
+        b64(bundle.community_id),
+      ]);
+      expect(written.frags).toBe(1);
     });
+  });
+});
+
+describe("joinFromInvite — CORD-02 §8, owner decision: 13302 read, never written", () => {
+  const retiredSlot = (entries: unknown[], createdAt = 1_700_000_000) => ({
+    kind: KIND_COMMUNITY_LIST_LEGACY,
+    d: "",
+    eventId: "x",
+    createdAt,
+    list: { entries, tombstones: [] },
+  });
+
+  it("(a) gives a member with no List fragment 0 with frags 1, and no 13302", async () => {
+    const outcome = await join(bundleOf());
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
+    expect(publishedKinds()).toEqual([KIND_COMMUNITY_LIST]);
+    expect(publishEvent.mock.calls[0][0].tags).toEqual([["d", "0"]]);
+    const list = publishedList();
+    expect(list.frags).toBe(1);
+    expect(list.entries.map((e) => e.community_id)).toEqual([
+      b64(bundleOf().community_id),
+    ]);
+  });
+
+  it("(b) migrates a 13302-only List's other memberships into fragment 0 with the join", async () => {
+    const other = {
+      community_id: "aa".repeat(32),
+      current: { owner: "cc".repeat(32), mystery: 7 },
+      added_at: 5,
+    };
+    readListSlotsForWrite.mockResolvedValue({
+      slots: [retiredSlot([other])],
+      unreadable: 0,
+    });
+    const bundle = bundleOf();
+    const outcome = await join(bundle);
+
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
+    expect(publishedKinds()).toEqual([KIND_COMMUNITY_LIST]);
+    const event = publishEvent.mock.calls[0][0];
+    expect(event.tags).toEqual([["d", "0"]]);
+    const list = publishedList();
+    expect(list.frags).toBe(1);
+    expect(list.entries.map((e) => e.community_id).sort()).toEqual(
+      [b64(other.community_id), b64(bundle.community_id)].sort(),
+    );
+    expect(
+      list.entries.find((e) => e.community_id === b64(other.community_id))
+        ?.current.mystery,
+    ).toBe(7);
+  });
+
+  it("(c) writes only a fragment for a member holding both, yet keeps the key read from 13302", async () => {
+    const onlyInRetired = chan("dd".repeat(32));
+    const bundle = bundleOf({ channels: [] });
+    const { community_id: _id, ...material } = bundle;
+    readListSlotsForWrite.mockResolvedValue({
+      slots: [
+        {
+          kind: KIND_COMMUNITY_LIST,
+          d: "0",
+          eventId: "y",
+          createdAt: 1_700_000_500,
+          list: { frags: 1, entries: [], tombstones: [] },
+        },
+        retiredSlot([
+          {
+            community_id: bundle.community_id,
+            current: { ...material, channels: [onlyInRetired] },
+            added_at: 1000,
+          },
+        ]),
+      ],
+      unreadable: 0,
+    });
+    const outcome = await join(bundle);
+
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
+    expect(publishedKinds()).toEqual([KIND_COMMUNITY_LIST]);
+    const [entry] = publishedList().entries;
+    expect(entry.community_id).toBe(b64(bundle.community_id));
+    expect(entry.current.channels?.map((c) => c.id)).toEqual([
+      b64(onlyInRetired.id),
+    ]);
+  });
+
+  it("(d) falls back to the join alone when the 13302 union will not fit fragment 0", async () => {
+    // Joining outranks migrating: the retired List keeps the rest, still read.
+    const huge = {
+      community_id: "bb".repeat(32),
+      current: { owner: "cc".repeat(32), name: "x".repeat(70_000) },
+      added_at: 5,
+    };
+    readListSlotsForWrite.mockResolvedValue({
+      slots: [retiredSlot([huge])],
+      unreadable: 0,
+    });
+    const bundle = bundleOf();
+    const outcome = await join(bundle);
+
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
+    expect(publishedKinds()).toEqual([KIND_COMMUNITY_LIST]);
+    const list = publishedList();
+    expect(list.frags).toBe(1);
+    expect(list.tombstones).toEqual([]);
+    expect(list.entries.map((e) => e.community_id)).toEqual([
+      b64(bundle.community_id),
+    ]);
   });
 });
 
@@ -749,7 +825,7 @@ describe("joinFromInvite — authenticating the root (CORD-05 §1, §6)", () => 
 
   it("accepts when the owner's genesis metadata opens under the delivered keys", async () => {
     const outcome = await join(bundleOf());
-    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
   });
 
   it("writes NOTHING when the plane read whole holds no anchor", async () => {
@@ -834,7 +910,7 @@ describe("joinFromInvite — authenticating the root (CORD-05 §1, §6)", () => 
 
     await serve([metadataHead, ownerChannel]);
     const outcome = await join(bundle());
-    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
   });
 
   it("refuses a Community whose Banlist names the joiner", async () => {
@@ -890,7 +966,7 @@ describe("joinFromInvite — authenticating the root (CORD-05 §1, §6)", () => 
         ],
       }),
     );
-    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
   });
 
   it("writes no second Join while the member's own Join stands (CORD-02 §5)", async () => {
@@ -943,7 +1019,7 @@ describe("joinFromInvite — whose Channel keys it keeps (CORD-03 §5, CORD-05 �
     };
     const priv = chan("bb".repeat(32), 1);
     const outcome = await join(bundleOf({ channels: [pub, priv] }));
-    expect(written()).toEqual([priv.id]);
+    expect(written()).toEqual([b64(priv.id)]);
     expect(outcome.refusedChannels).toBeUndefined();
   });
 

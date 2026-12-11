@@ -27,6 +27,7 @@
  */
 
 import {
+  bytesToHex,
   controlSignerGroupKey,
   hex32,
   verifyCommunityId,
@@ -174,6 +175,17 @@ const B64URL32_RE = /^[A-Za-z0-9_-]{43}$/;
  * boundary is what keeps them all untouched. The writer (`join.ts`) re-spells
  * the named fields on the way out, per generation.
  */
+/**
+ * A 32-byte value from an armada extension field, read in either spelling and
+ * returned as lowercase hex. The field itself is never rewritten (CORD-02 §8:
+ * an unknown field keeps its author's encoding); this is how grimoire uses it.
+ * Every comparison of a cut id or a key goes through here, so a cut spelled in
+ * base64url still floors the channel it names.
+ */
+export function ext32(v: unknown): string | undefined {
+  return canonical32(v);
+}
+
 export function canonical32(v: unknown): string | undefined {
   if (typeof v !== "string") return undefined;
   if (HEX32_RE.test(v)) return v.toLowerCase();
@@ -208,7 +220,6 @@ function canonJoinMaterial(jm: Record<string, unknown> | undefined) {
     "community_root",
     "control_pk",
     "control_root",
-    "refounder",
   ]) {
     canonField(jm, key);
   }
@@ -217,19 +228,10 @@ function canonJoinMaterial(jm: Record<string, unknown> | undefined) {
     const channel = ch as Record<string, unknown>;
     canonField(channel, "id");
     canonField(channel, "key");
-    for (const prior of Array.isArray(channel.priors) ? channel.priors : []) {
-      if (prior && typeof prior === "object") {
-        canonField(prior as Record<string, unknown>, "key");
-      }
-    }
   }
-  for (const hr of Array.isArray(jm.held_roots) ? jm.held_roots : []) {
-    if (!hr || typeof hr !== "object") continue;
-    const root = hr as Record<string, unknown>;
-    canonField(root, "key");
-    canonField(root, "refounder");
-    canonField(root, "control_pk");
-  }
+  // Not the armada extensions (`refounder`, `held_roots[]`, `priors[]`,
+  // `channel_cuts[]`): §8 does not name them, so each keeps its author's
+  // spelling verbatim and is decoded only where it is used (`ext32`).
 }
 
 /**
@@ -246,13 +248,6 @@ function canonicalizeList(list: CommunityList): CommunityList {
     canonField(entry as unknown as Record<string, unknown>, "community_id");
     canonJoinMaterial(entry.seed as unknown as Record<string, unknown>);
     canonJoinMaterial(entry.current as unknown as Record<string, unknown>);
-    for (const cut of Array.isArray(entry.channel_cuts)
-      ? entry.channel_cuts
-      : []) {
-      if (cut && typeof cut === "object") {
-        canonField(cut as unknown as Record<string, unknown>, "id");
-      }
-    }
   }
   for (const tomb of list.tombstones) {
     if (tomb && typeof tomb === "object") {
@@ -496,12 +491,14 @@ function unionCuts(
   a: CommunityListEntry["channel_cuts"],
   b: CommunityListEntry["channel_cuts"],
 ): CommunityListEntry["channel_cuts"] {
+  // Keyed by the decoded id, valued by the cut AS WRITTEN: a cut is an
+  // armada extension, so it keeps its author's spelling (CORD-02 §8).
   const out = new Map<string, { id: string; epoch: number }>();
   for (const cut of [...(a ?? []), ...(b ?? [])]) {
     if (!cut || typeof cut.id !== "string") continue;
-    const id = cut.id.toLowerCase();
+    const id = ext32(cut.id) ?? cut.id.toLowerCase();
     const prev = out.get(id);
-    if (!prev || cut.epoch > prev.epoch) out.set(id, { id, epoch: cut.epoch });
+    if (!prev || cut.epoch > prev.epoch) out.set(id, cut);
   }
   return out.size > 0 ? [...out.values()] : undefined;
 }
@@ -706,12 +703,12 @@ export function applyChannelCuts(
     // clients, so the spelling is normalized rather than trusted. A floor that
     // string-compares ids lets an uppercase respelling of a revoked key walk
     // straight past it.
-    const id = cut.id.toLowerCase();
+    const id = ext32(cut.id) ?? cut.id.toLowerCase();
     const prev = floor.get(id);
     if (prev === undefined || cut.epoch > prev) floor.set(id, cut.epoch);
   }
   return held.filter((ch) => {
-    const cut = floor.get(String(ch.id).toLowerCase());
+    const cut = floor.get(ext32(ch.id) ?? String(ch.id).toLowerCase());
     return cut === undefined || ch.epoch >= cut;
   });
 }
@@ -779,8 +776,20 @@ function asCutoff(v: unknown): number | undefined {
  *   only on the community's own relays, so the parameter simply does not exist
  *   here and the mistake is unrepresentable.
  */
+export interface RehydrateOptions {
+  /**
+   * The read cutoff (epoch-seconds) for a Private Channel key held only in the
+   * List's `seed`. The List records no rotation time, so the caller supplies
+   * the moment this device first saw the key, the same rule a rotation this
+   * client adopts itself gets (`retiredAt` at adoption). Without it the key
+   * decodes uncapped, and a former keyholder's later posts would read live.
+   */
+  seedCutoff?: (channelIdHex: string, epoch: bigint) => number | undefined;
+}
+
 export function rehydrateCommunity(
   entry: CommunityListEntry,
+  options: RehydrateOptions = {},
 ): Community | undefined {
   const jm = entry.current;
   try {
@@ -799,7 +808,7 @@ export function rehydrateCommunity(
 
     // The current head's refounder is the top-level field; retained roots carry
     // their own, so historical snapshot authority survives the walk.
-    const currentRefounder = asHex32(jm.refounder);
+    const currentRefounder = ext32(jm.refounder);
     const controlPk = asHex32(jm.control_pk);
     const heldRoots: HeldRoot[] = [
       {
@@ -814,11 +823,11 @@ export function rehydrateCommunity(
         const epoch = BigInt(hr.epoch);
         if (epoch === rootEpoch) continue;
         const retiredAt = asCutoff(hr.retired_at);
-        const refounder = asHex32(hr.refounder);
-        const hrControlPk = asHex32(hr.control_pk);
+        const refounder = ext32(hr.refounder);
+        const hrControlPk = ext32(hr.control_pk);
         heldRoots.push({
           epoch,
-          key: hex32(hr.key),
+          key: hex32(ext32(hr.key) ?? ""),
           ...(retiredAt !== undefined ? { retiredAt } : {}),
           ...(refounder ? { refounder } : {}),
           ...(hrControlPk ? { controlPk: hrControlPk } : {}),
@@ -838,19 +847,34 @@ export function rehydrateCommunity(
         controlRoot = candidate;
       }
     }
-    // Also anchor the seed's root when it's an epoch we don't otherwise hold.
-    if (
-      entry.seed &&
-      entry.seed.community_root &&
-      entry.seed.root_epoch !== jm.root_epoch
-    ) {
+    // The seed is the backfill anchor (CORD-02 §8): "the earliest epoch you
+    // ever held", from which "a member walks forward … and recovers every key
+    // they were ever issued, private Channels included". Its root is held, and
+    // so is its `control_pk`, the split Control address of THAT epoch (§2);
+    // without it the epoch's Control Plane is read at the legacy
+    // member-derived address, where a split Community publishes nothing.
+    const seed = entry.seed;
+    if (seed && seed.community_root && seed.root_epoch !== jm.root_epoch) {
       try {
-        const seedEpoch = BigInt(entry.seed.root_epoch);
-        if (!heldRoots.some((r) => r.epoch === seedEpoch)) {
+        const seedEpoch = BigInt(seed.root_epoch);
+        const seedControlPk = asHex32(seed.control_pk);
+        const seedRefounder = ext32(seed.refounder);
+        const held = heldRoots.find((r) => r.epoch === seedEpoch);
+        if (!held) {
           heldRoots.push({
             epoch: seedEpoch,
-            key: hex32(entry.seed.community_root),
+            key: hex32(seed.community_root),
+            ...(seedRefounder ? { refounder: seedRefounder } : {}),
+            ...(seedControlPk ? { controlPk: seedControlPk } : {}),
           });
+        } else if (
+          !held.controlPk &&
+          seedControlPk &&
+          bytesToHex(held.key) === seed.community_root.toLowerCase()
+        ) {
+          // A retained root for the same epoch that lost its address: the
+          // seed's, for the same root, fills it.
+          held.controlPk = seedControlPk;
         }
       } catch {
         // skip malformed seed
@@ -860,6 +884,20 @@ export function rehydrateCommunity(
       a.epoch > b.epoch ? -1 : a.epoch < b.epoch ? 1 : 0,
     );
 
+    const seedChannelKeys = new Map<
+      string,
+      { key: Uint8Array; epoch: bigint }
+    >();
+    for (const ch of applyChannelCuts(seed?.channels, entry.channel_cuts)) {
+      try {
+        seedChannelKeys.set(String(ch.id).toLowerCase(), {
+          key: hex32(ch.key),
+          epoch: BigInt(ch.epoch),
+        });
+      } catch {
+        // skip a malformed seed channel; current's keys still stand
+      }
+    }
     const privateChannels: PrivateChannelKey[] = [];
     for (const ch of applyChannelCuts(jm.channels, entry.channel_cuts)) {
       try {
@@ -868,7 +906,7 @@ export function rehydrateCommunity(
           try {
             const retiredAt = asCutoff(prior.retired_at);
             priors.push({
-              key: hex32(prior.key),
+              key: hex32(ext32(prior.key) ?? ""),
               epoch: BigInt(prior.epoch),
               ...(retiredAt !== undefined ? { retiredAt } : {}),
             });
@@ -876,10 +914,31 @@ export function rehydrateCommunity(
             // skip a malformed prior; the current key still stands
           }
         }
+        const epoch = BigInt(ch.epoch);
+        // The seed's key for this Channel, when it is from an earlier channel
+        // epoch than any held here (CORD-02 §8, the backfill anchor). Taken
+        // through the same cuts as `current`, so a floor still revokes it. Its
+        // read cutoff comes from the caller (`seedCutoff`): the List records no
+        // rotation time.
+        const seedKey = seedChannelKeys.get(String(ch.id).toLowerCase());
+        if (
+          seedKey &&
+          seedKey.epoch < epoch &&
+          !priors.some((p) => p.epoch === seedKey.epoch)
+        ) {
+          const retiredAt = options.seedCutoff?.(
+            ext32(ch.id) ?? String(ch.id).toLowerCase(),
+            seedKey.epoch,
+          );
+          priors.push({
+            ...seedKey,
+            ...(retiredAt !== undefined ? { retiredAt } : {}),
+          });
+        }
         privateChannels.push({
           id: hex32(ch.id),
           key: hex32(ch.key),
-          epoch: BigInt(ch.epoch),
+          epoch,
           name: typeof ch.name === "string" ? ch.name : "",
           ...(priors.length > 0 ? { priors } : {}),
         });

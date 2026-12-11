@@ -227,8 +227,11 @@ export const DIVERGENCES = [
       "CORD-02 §8: seed 'holds the earliest epoch you ever held, the anchor " +
       "for full-history backfill', and intermediate keys 'do not belong in " +
       "the List' — a member walks forward from seed. The CLI matches the " +
-      "spec; grimoire relies on armada's `priors` extension instead.",
+      "spec; grimoire relied on armada's `priors` extension instead.",
     test: "secret history at channel epoch 1",
+    resolved:
+      "plan item 4: rehydrateCommunity adds the seed's earlier Private " +
+      "Channel keys as priors, through the same channel cuts as current.",
   },
   {
     id: "seed-control-pk",
@@ -245,6 +248,9 @@ export const DIVERGENCES = [
       "spec; grimoire's held_roots[].control_pk is an armada extension the " +
       "CLI does not write.",
     test: "epoch-0 Control Plane address",
+    resolved:
+      "plan item 4: rehydrateCommunity carries seed.control_pk (and " +
+      "refounder) onto the seed's held root.",
   },
   {
     id: "legacy-roster",
@@ -299,11 +305,20 @@ describe("Community List (CORD-02 §8) written by the CLI", () => {
     // control_root rides only when it derives to the held control_pk.
     expect(c.controlPk).toMatch(/^[0-9a-f]{64}$/);
     expect(c.controlRoot).toBeDefined();
-    // The seed's root is anchored as a held epoch-0 root.
+    // The seed's root is anchored as a held epoch-0 root, with its own
+    // Control address (CORD-02 §2/§8).
     expect(c.heldRoots.map((r) => r.epoch)).toEqual([1n, 0n]);
+    expect(c.heldRoots[1].controlPk).toBe(
+      listOf("alice").entries[0].seed!.control_pk,
+    );
+    // secret@2 is held; the seed's secret@1 rides as its prior (CORD-02 §8).
     expect(
-      c.privateChannels.map((p) => [p.name, p.epoch, p.priors?.length ?? 0]),
-    ).toEqual([["secret", 2n, 0]]);
+      c.privateChannels.map((p) => [
+        p.name,
+        p.epoch,
+        (p.priors ?? []).map((q) => q.epoch),
+      ]),
+    ).toEqual([["secret", 2n, [1n]]]);
   });
 
   it("rehydrates bob (Moderator, staff) at epoch 1 with no private channel", () => {
@@ -443,15 +458,12 @@ describe("Control fold (CORD-04) of the CLI's Control Plane", () => {
     expect([...folded.inviteLinks.values()].flat()).toEqual([]);
   });
 
-  it.fails(
-    "epoch-0 Control Plane address — grimoire addresses it from seed.control_pk (DIVERGENCE seed-control-pk)",
-    () => {
-      const c = communityOf("bob");
-      const seed = listOf("bob").entries[0].seed!;
-      const epoch0 = heldControlPlanes(c).find((v) => v.epoch === 0n)!;
-      expect(epoch0.group.pk).toBe(seed.control_pk);
-    },
-  );
+  it("epoch-0 Control Plane address — grimoire addresses it from seed.control_pk (CORD-02 §2/§8; was DIVERGENCE seed-control-pk)", () => {
+    const c = communityOf("bob");
+    const seed = listOf("bob").entries[0].seed!;
+    const epoch0 = heldControlPlanes(c).find((v) => v.epoch === 0n)!;
+    expect(epoch0.group.pk).toBe(seed.control_pk);
+  });
 
   it("harness: the epoch-0 Control wraps do open at seed.control_pk under the root-0 read key", () => {
     const c = communityOf("bob");
@@ -614,28 +626,27 @@ describe("Channels and chat (CORD-03) as written by the CLI", () => {
     ]);
   });
 
-  it("secret: grimoire's view holds only channel epoch 2, where nothing was posted", async () => {
+  it("secret: grimoire's view holds channel epochs 2 and, from the seed, 1", async () => {
     const { community, folded } = await foldAs("alice");
     const secret = channelsView(community, folded).find(
       (c) => c.name === "secret",
     )!;
-    expect(secret.streams.map((s) => s.epoch)).toEqual([2n]);
-    expect(await openChatBatch(wraps, secret)).toEqual([]);
+    expect(secret.streams.map((s) => s.epoch).sort()).toEqual([1n, 2n]);
   });
 
-  it.fails(
-    "secret history at channel epoch 1 — alice reads 'private hello' (DIVERGENCE seed-channels)",
-    async () => {
-      const { community, folded } = await foldAs("alice");
-      const secret = channelsView(community, folded).find(
-        (c) => c.name === "secret",
-      )!;
-      const opened = await openChatBatch(wraps, secret);
-      expect(opened.map((o) => o.content)).toEqual(
-        fixture.expected.messages_secret,
-      );
-    },
-  );
+  it("secret history at channel epoch 1 — alice reads 'private hello' (CORD-02 §8; was DIVERGENCE seed-channels)", async () => {
+    const { community, folded } = await foldAs("alice");
+    const secret = channelsView(community, folded).find(
+      (c) => c.name === "secret",
+    )!;
+    const opened = await openChatBatch(wraps, secret);
+    // The fixture lists them as "<content> (<sender>)".
+    expect(
+      opened.map(
+        (o) => `${o.content} (${o.author === PK.alice ? "alice" : o.author})`,
+      ),
+    ).toEqual(fixture.expected.messages_secret);
+  });
 
   it("harness: with seed's secret@1 key the post and the sealed Pin List open", async () => {
     const { community, folded } = await foldAs("alice");

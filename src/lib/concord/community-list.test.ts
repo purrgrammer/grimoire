@@ -377,6 +377,80 @@ describe("rehydrateCommunity", () => {
   });
 });
 
+describe("rehydrateCommunity and the seed (CORD-02 §8, the backfill anchor)", () => {
+  const ch = "ab".repeat(32);
+  const seedKey = "5".repeat(64);
+  function withSeed(cuts?: CommunityListEntry["channel_cuts"]) {
+    const current = makeJoinMaterial({
+      root_epoch: 1,
+      control_pk: "c1".repeat(32),
+      channels: [chan(ch, 2, "6".repeat(64))],
+    });
+    const seed = {
+      ...current,
+      community_root: bytesToHex(random32()),
+      root_epoch: 0,
+      control_pk: "c0".repeat(32),
+      channels: [chan(ch, 1, seedKey)],
+    };
+    return rehydrateCommunity(
+      entryOf(current, { seed, ...(cuts ? { channel_cuts: cuts } : {}) }),
+    )!;
+  }
+
+  it("holds the seed's root with the seed's own control_pk (§2)", () => {
+    const c = withSeed();
+    const epoch0 = c.heldRoots.find((r) => r.epoch === 0n)!;
+    expect(epoch0.controlPk).toBe("c0".repeat(32));
+  });
+
+  it("adds the seed's earlier Private Channel key as a prior", () => {
+    const c = withSeed();
+    expect(
+      c.privateChannels[0].priors?.map((p) => [p.epoch, bytesToHex(p.key)]),
+    ).toEqual([[1n, seedKey]]);
+  });
+
+  it("caps a seed key at the caller's cutoff, so a former keyholder's later posts don't read live", () => {
+    const current = makeJoinMaterial({
+      root_epoch: 1,
+      channels: [chan(ch, 2, "6".repeat(64))],
+    });
+    const seed = {
+      ...current,
+      root_epoch: 0,
+      community_root: bytesToHex(random32()),
+      channels: [chan(ch, 1, seedKey)],
+    };
+    const asked: Array<[string, bigint]> = [];
+    const c = rehydrateCommunity(entryOf(current, { seed }), {
+      seedCutoff: (id, epoch) => {
+        asked.push([id, epoch]);
+        return 1_700_000_000;
+      },
+    })!;
+    expect(asked).toEqual([[ch, 1n]]);
+    expect(c.privateChannels[0].priors?.[0].retiredAt).toBe(1_700_000_000);
+  });
+
+  it("lets a channel cut revoke the seed's key as it revokes current's", () => {
+    const c = withSeed([{ id: ch, epoch: 2 }]);
+    expect(c.privateChannels[0].priors ?? []).toEqual([]);
+  });
+
+  it("never takes a seed key for a channel current no longer holds", () => {
+    const current = makeJoinMaterial({ root_epoch: 1, channels: [] });
+    const seed = {
+      ...current,
+      root_epoch: 0,
+      community_root: bytesToHex(random32()),
+      channels: [chan(ch, 1, seedKey)],
+    };
+    const c = rehydrateCommunity(entryOf(current, { seed }))!;
+    expect(c.privateChannels).toEqual([]);
+  });
+});
+
 describe("canonical32", () => {
   it("reads both spellings CORD-02 §8 can present, and only those", () => {
     const hex = "ab".repeat(32);
@@ -801,5 +875,65 @@ describe("channel order (CORD-02 §8: by id bytes, never spelling)", () => {
       low,
       high,
     ]);
+  });
+});
+
+describe("armada extension fields keep their author's spelling (CORD-02 §8)", () => {
+  // "Unknown field keeps its author's encoding verbatim and is never decoded":
+  // `refounder`, `held_roots[]`, `priors[]` and `channel_cuts[]` are not
+  // §8-named, so neither the reader nor the writer re-spells them.
+  const b64 = (hex: string) =>
+    btoa(String.fromCharCode(...hexToBytesLocal(hex)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  function hexToBytesLocal(hex: string): number[] {
+    return hex.match(/../g)!.map((h) => parseInt(h, 16));
+  }
+  const ch = "ab".repeat(32);
+  const heldKey = bytesToHex(random32());
+  const priorKey = "7".repeat(64);
+  const refounder = "cd".repeat(32);
+
+  function document() {
+    const jm = makeJoinMaterial({
+      root_epoch: 2,
+      refounder,
+      held_roots: [{ epoch: 1, key: b64(heldKey) }],
+      channels: [{ ...chan(ch, 3), priors: [{ key: priorKey, epoch: 2 }] }],
+    } as Partial<JoinMaterial>);
+    return {
+      entries: [entryOf(jm, { channel_cuts: [{ id: b64(ch), epoch: 3 }] })],
+      tombstones: [],
+    };
+  }
+
+  it("parses without re-spelling them", () => {
+    const list = parseCommunityList(JSON.stringify(document()));
+    const e = list.entries[0];
+    expect(e.current.held_roots![0].key).toBe(b64(heldKey));
+    expect(e.channel_cuts![0].id).toBe(b64(ch));
+    expect(e.current.refounder).toBe(refounder);
+  });
+
+  it("still reads them in either spelling", () => {
+    const c = rehydrateCommunity(
+      parseCommunityList(JSON.stringify(document())).entries[0],
+    )!;
+    expect(c.heldRoots.map((r) => [r.epoch, bytesToHex(r.key)])).toContainEqual(
+      [1n, heldKey],
+    );
+    expect(c.privateChannels[0].priors?.map((p) => bytesToHex(p.key))).toEqual([
+      priorKey,
+    ]);
+  });
+
+  it("lets a base64url cut floor the channel it names (a revoke still holds)", () => {
+    const doc = document();
+    doc.entries[0].channel_cuts = [{ id: b64(ch), epoch: 4 }];
+    const c = rehydrateCommunity(
+      parseCommunityList(JSON.stringify(doc)).entries[0],
+    )!;
+    expect(c.privateChannels).toEqual([]);
   });
 });
