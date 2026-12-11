@@ -93,7 +93,7 @@ export interface BuildChatSendOptions {
   replyTo?: ReplyParent;
   /** The `e`-target of a reaction or delete. */
   target?: string;
-  /** The target's kind, for a delete's NIP-09 `k` tag. Defaults to a message. */
+  /** The target's kind, for a reaction's or delete's `k` tag. Defaults to a message. */
   targetKind?: number;
   /** The target's author, for a reaction's NIP-25 `p` tag. */
   targetPubkey?: string;
@@ -206,7 +206,9 @@ export async function buildChatSend(
   if (kind === KIND_REACTION && opts.targetPubkey) {
     tags.push(["p", opts.targetPubkey]);
   }
-  if (kind === KIND_DELETE && opts.target) {
+  // CORD-03 §3: reactions and deletes "target ... by rumor id (their `k` tag
+  // naming `9` or `1111`)".
+  if ((kind === KIND_DELETE || kind === KIND_REACTION) && opts.target) {
     tags.push(["k", String(opts.targetKind ?? KIND_MESSAGE)]);
   }
   if (opts.extraTags) tags.push(...opts.extraTags);

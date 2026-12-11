@@ -440,6 +440,11 @@ export function channelPermissionsOf(
   }
 }
 
+/** Whether this fold resolves Channel permissions (a Roles v2 Community). */
+export function isRolesV2Fold(folded: FoldedControl): boolean {
+  return states.has(folded) && !!engine;
+}
+
 /**
  * CORD-03 §1: where this Channel's writes go. Defined while its Writers
  * ledger's newest moving entry is a writer entry, so a client posts at the
@@ -853,9 +858,21 @@ function writersOf(
  */
 const continuity = new Map<string, ControlVerification>();
 
+/** Communities whose last Roles v2 fold threw and fell back to legacy. */
+const failedFolds = new Set<string>();
+
+/**
+ * Whether this Community's last Roles v2 fold threw. Its fold then reads as
+ * legacy, which a judge granting more on a legacy Roster must not trust.
+ */
+export function rolesV2FoldFailed(communityIdHex: string): boolean {
+  return failedFolds.has(communityIdHex.toLowerCase());
+}
+
 /** Test seam. */
 export function _resetRolesV2ForTests(): void {
   continuity.clear();
+  failedFolds.clear();
 }
 
 /**
@@ -901,8 +918,10 @@ export function foldRolesV2(
       `[concord] ${cidHex.slice(0, 8)}: Roles v2 fold failed, folding the legacy Roster`,
       err,
     );
+    failedFolds.add(cidHex);
     return undefined;
   }
+  failedFolds.delete(cidHex);
   if (!state.everyone && !state.controlVerification?.activation) {
     return undefined;
   }

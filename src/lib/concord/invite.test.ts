@@ -360,6 +360,18 @@ describe("inviteStanding", () => {
     expect(inviteStanding(matching(), heldOf(0), bytesToHex)).toBe("held");
   });
 
+  it("is held when the only grant is a public one, which repeats the root (CORD-05 §1)", () => {
+    const pub = {
+      id: "aa".repeat(32),
+      key: bytesToHex(ROOT),
+      epoch: 0,
+      name: "general",
+    };
+    expect(
+      inviteStanding(matching({ channels: [pub] }), heldOf(0), bytesToHex),
+    ).toBe("held");
+  });
+
   it("is a MISMATCH at another root epoch, fresher or stale (CORD-05 §1)", () => {
     // "its community_root, control_pk, and root_epoch MUST match the held
     // entry, or the bundle is refused" — the base advances by a rekey whose

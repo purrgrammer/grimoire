@@ -103,6 +103,8 @@ import {
   parseRekey,
   ROOT_SCOPE_HEX,
 } from "@/lib/concord/rekey";
+import { entitledBundle } from "@/lib/concord/bundle-grants";
+import type { InviteBundle } from "@/lib/concord/invite";
 import { hasPermission, isStaff, Permissions } from "@/lib/concord/roles";
 import { nicknamesOf } from "@/lib/concord/roles-v2";
 import { openWrap, type OpenedWireEvent } from "@/lib/concord/stream";
@@ -670,6 +672,63 @@ function baseRotation(root0: Uint8Array) {
   expect(opened.every((o) => o.kind === KIND_REKEY)).toBe(true);
   return groupRotations(opened.map(parseRekey));
 }
+
+describe("Invite bundle grants (CORD-03 §5 Path 1, CORD-05 §1) judged by the CLI's fold", () => {
+  /** A bundle carrying alice's `secret` key and a public grant for `general`. */
+  async function bundle(): Promise<InviteBundle> {
+    const a = await foldAs("alice");
+    const secret = a.community.privateChannels[0];
+    return {
+      community_id: CID,
+      owner: a.community.owner,
+      owner_salt: bytesToHex(a.community.ownerSalt),
+      community_root: bytesToHex(a.community.root),
+      root_epoch: Number(a.community.rootEpoch),
+      name: "Interop Lab",
+      relays: [],
+      channels: [
+        {
+          id: bytesToHex(secret.id),
+          key: bytesToHex(secret.key),
+          epoch: Number(secret.epoch),
+          name: "secret",
+        },
+        {
+          id: channelIdByName(a.folded, "general"),
+          key: bytesToHex(a.community.root),
+          epoch: 0,
+          name: "general",
+        },
+      ],
+    };
+  }
+  const names = (b: InviteBundle) => (b.channels ?? []).map((c) => c.name);
+
+  it("keeps alice's own delivery to herself, and never keeps a public grant as a private key", async () => {
+    const { folded } = await foldAs("alice");
+    const out = entitledBundle(await bundle(), folded, PK.alice, PK.alice);
+    expect(names(out.bundle)).toEqual(["secret"]);
+    expect(out.refused).toBe(0);
+  });
+
+  it("legacy Roster (the CLI's): bob may take secret from alice; key possession is the ACL", async () => {
+    // The CLI's Community never published `@everyone`, so it folds on the
+    // legacy Roster (CORD-04 §2), which resolves no per-Channel VIEW_CHANNEL.
+    // Requiring the bit there would refuse every member, the CLI's own
+    // deliveries included; grimoire judges only the ban and the Channel.
+    const { folded } = await foldAs("bob");
+    const out = entitledBundle(await bundle(), folded, PK.bob, PK.alice);
+    expect(names(out.bundle)).toEqual(["secret"]);
+    expect(out.refused).toBe(0);
+  });
+
+  it("refuses every key a banned sender hands over (carol, banned by the Refounding)", async () => {
+    const { folded } = await foldAs("bob");
+    const out = entitledBundle(await bundle(), folded, PK.bob, PK.carol);
+    expect(names(out.bundle)).toEqual([]);
+    expect(out.refused).toBe(1);
+  });
+});
 
 describe("Refounding (CORD-06 §3) by `ban --refound`", () => {
   it("bob opens the 0→1 base rotation from his seed root: severing, complete, continuous", () => {
