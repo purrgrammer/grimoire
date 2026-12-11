@@ -1,5 +1,10 @@
-import type { ReactNode } from "react";
-import { RichText } from "@/components/nostr/RichText";
+import { useMemo, type ReactNode } from "react";
+import {
+  defaultTransformers,
+  RichText,
+  type ParserOptions,
+} from "@/components/nostr/RichText";
+import { roleMentions as roleMentionTransformer } from "@/lib/role-mention-transformer";
 import type { NostrEvent } from "@/types/nostr";
 
 /**
@@ -14,15 +19,34 @@ import type { NostrEvent } from "@/types/nostr";
 export function ChatMessageBody({
   event,
   replyPreview,
+  roleMentions,
 }: {
   event: NostrEvent;
   replyPreview?: ReactNode;
+  /** Concord role mentions the message honours (CORD-03 §3). */
+  roleMentions?: readonly { name: string; color: number; notifies: boolean }[];
 }) {
+  // Per message, uncached: whether `@name` is a mention depends on the Roster
+  // as it stands, not on the text alone.
+  const parserOptions = useMemo(
+    (): ParserOptions | undefined =>
+      roleMentions && roleMentions.length > 0
+        ? {
+            transformers: [
+              ...defaultTransformers,
+              roleMentionTransformer(roleMentions),
+            ] as ParserOptions["transformers"],
+            cacheKey: null,
+          }
+        : undefined,
+    [roleMentions],
+  );
   return (
     <RichText
       className="text-sm leading-tight"
       event={event}
       options={{ bigEmoji: true }}
+      {...(parserOptions ? { parserOptions } : {})}
     >
       {replyPreview || undefined}
     </RichText>

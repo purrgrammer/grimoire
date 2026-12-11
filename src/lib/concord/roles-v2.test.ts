@@ -175,6 +175,32 @@ describe("activation (CORD-04 §2)", () => {
     expect(isStaff(folded.roster, admin.pk, c.owner.pk)).toBe(true);
   });
 
+  it("carries a Role's `mentionable` onto the Roster (CORD-04 §8 role mentions)", () => {
+    const c = v2Community();
+    const { events, roleId } = activated(c);
+    const pingable = random32();
+    const folded = fold(c, [
+      ...events,
+      c.edition({
+        vsk: "13",
+        eid: pingable,
+        content: {
+          role_id: bytesToHex(pingable),
+          name: "Builders",
+          rank: "Z",
+          permissions: "0",
+          color: 0,
+          display: false,
+          mentionable: true,
+        },
+        by: c.owner,
+      }).event,
+    ]);
+    const byId = new Map(folded.roster.roles.map((r) => [r.roleId, r]));
+    expect(byId.get(bytesToHex(pingable))?.mentionable).toBe(true);
+    expect(byId.get(bytesToHex(roleId))?.mentionable).toBeUndefined();
+  });
+
   it("leaves a Community whose @everyone is forged on the legacy Roster", () => {
     // Anyone holding the control key can publish at the coordinate; only the
     // owner's edition (or one authorized from it) moves the Community.

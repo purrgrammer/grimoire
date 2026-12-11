@@ -654,7 +654,9 @@ const MessageItem = memo(function MessageItem({
     !!activePubkey &&
     message.author !== activePubkey &&
     !!message.event &&
-    mentionsPubkey(message.event.tags, activePubkey);
+    (mentionsPubkey(message.event.tags, activePubkey) ||
+      // A Concord role mention of a Role the reader holds (CORD-04 §8).
+      message.metadata?.mentionsReaderByRole === true);
 
   // Determine if the reply target is a chat message (not a reaction, repost, etc.)
   // Extract event ID from reply pointer
@@ -966,6 +968,7 @@ const MessageItem = memo(function MessageItem({
           {message.event ? (
             <ChatMessageBody
               event={message.event}
+              roleMentions={message.metadata?.roleMentions}
               replyPreview={
                 message.replyTo &&
                 isChatKindReply &&

@@ -753,6 +753,7 @@ function rosterOf(
     scope: { kind: "server" },
     color: typeof r.color === "number" ? r.color : 0,
     ...(r.display === true ? { display: true } : {}),
+    ...(r.mentionable === true ? { mentionable: true } : {}),
   }));
   const known = new Set(roles.map((r) => r.roleId));
 

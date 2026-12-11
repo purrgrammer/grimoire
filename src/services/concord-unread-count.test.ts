@@ -20,6 +20,7 @@ import {
   KIND_REACTION,
 } from "@/lib/concord/kinds";
 import { channelUnreadSummary, writeChatRumors } from "./concord-rumor-store";
+import { communityUnread } from "./concord-reads";
 import db from "./db";
 
 const COMMUNITY = "aa".repeat(32);
@@ -153,6 +154,42 @@ describe("channelUnreadSummary", () => {
     expect((await summary(NOW - 1000)).mention).toBe(false);
     await seed([{ at: NOW - 200, tags: [["p", ME]] }]);
     expect((await summary(NOW - 1000)).mention).toBe(true);
+  });
+
+  it("flags a mention when a row pings the reader through a Role they hold (CORD-04 §8)", async () => {
+    const role = "cc".repeat(32);
+    await seed([{ at: NOW - 200, tags: [["role", role]] }]);
+    const read = (roleMention?: (row: { tags: string[][] }) => boolean) =>
+      channelUnreadSummary(COMMUNITY, CHANNEL, {
+        after: NOW - 1000,
+        nowSecs: NOW,
+        maxFutureSecs: SKEW,
+        selfPubkey: ME,
+        ...(roleMention ? { roleMention } : {}),
+      });
+    expect((await read()).mention).toBe(false);
+    expect(
+      (await read((row) => row.tags.some((t) => t[1] === role))).mention,
+    ).toBe(true);
+  });
+
+  it("raises the Community total's `@` for a role ping too", async () => {
+    const role = "dd".repeat(32);
+    await seed([{ at: NOW - 200, tags: [["role", role]] }]);
+    const total = (roleMention?: (row: { tags: string[][] }) => boolean) =>
+      communityUnread(
+        ME,
+        COMMUNITY,
+        [CHANNEL],
+        NOW,
+        undefined,
+        undefined,
+        roleMention,
+      );
+    expect((await total()).mention).toBe(false);
+    expect(
+      (await total((row) => row.tags.some((t) => t[1] === role))).mention,
+    ).toBe(true);
   });
 
   it("does not flag a mention of somebody else", async () => {

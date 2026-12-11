@@ -28,6 +28,7 @@ import {
 import { foldStoredControl, readStoredState } from "@/services/concord-state";
 import { controlWriteTouches } from "@/services/concord-channel-resolve";
 import { channelsView } from "@/lib/concord/channels";
+import { roleMentionJudgeOf } from "@/lib/concord/role-mentions";
 import { guestbookRowCount, queryPlane } from "@/services/concord-rumor-store";
 import { rowJudgesOf, type RowStands } from "@/services/concord-writer-judge";
 import accountManager from "@/services/accounts";
@@ -55,6 +56,8 @@ export function useConcordUnread(
    * Guestbook is read inside the query, from the table it already watches.
    */
   writers?: { community: Community; folded: FoldedControl },
+  /** The fold, so a row pinging the reader through a Role they hold badges `@` (CORD-04 §8). */
+  roles?: FoldedControl,
 ): Map<string, ChannelUnread> {
   const pubkey = use$(accountManager.active$)?.pubkey;
   // The channel list is a prop rather than something this closure reads,
@@ -74,6 +77,7 @@ export function useConcordUnread(
       const stamps = await readCommunityLastReads(pubkey, communityIdHex);
       const nowSecs = Math.floor(Date.now() / 1000);
       const judges = await judgesFor(writers, pubkey);
+      const roleMention = roles ? roleMentionJudgeOf(roles, pubkey) : undefined;
       const out = new Map<string, ChannelUnread>();
       for (const channelId of channelIdsHex) {
         const id = channelId.toLowerCase();
@@ -86,6 +90,7 @@ export function useConcordUnread(
             selfPubkey: pubkey,
             ...(banned ? { bannedAuthors: banned } : {}),
             ...(judges?.has(id) ? { stands: judges.get(id) } : {}),
+            ...(roleMention ? { roleMention } : {}),
           }),
         );
       }
@@ -94,7 +99,7 @@ export function useConcordUnread(
     // `channelIdsHex` and `banned` are rebuilt from the fold on every read; the
     // joined keys are their identity.
     // The fold's identity: a new fold can move the ledger under a badge.
-    [pubkey, communityIdHex, key, bannedKey, writers?.folded],
+    [pubkey, communityIdHex, key, bannedKey, writers?.folded, roles],
   );
 
   return summaries ?? EMPTY;
@@ -166,6 +171,7 @@ export function useConcordUnreadTotals(
           nowSecs,
           fold.banned,
           await judgesFor(fold.source, pubkey),
+          roleMentionJudgeOf(fold.source.folded, pubkey),
         ),
       );
     }

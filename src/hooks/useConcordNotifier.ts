@@ -18,6 +18,7 @@ import { useEffect, useRef } from "react";
 import { use$ } from "applesauce-react/hooks";
 
 import { mentionsPubkey } from "@/lib/chat/mentions";
+import { roleMentionJudgeOf } from "@/lib/concord/role-mentions";
 import {
   notificationBody,
   shouldNotify,
@@ -137,13 +138,16 @@ export function useConcordNotifier(): void {
       const nowSecs = Math.floor(Date.now() / 1000);
       // A held post is never "notified" (CORD-03 §1); a certified writer post
       // is. A channel this can't resolve falls back to skipping writer rows.
-      const stands = await resolveFold(entry.communityId, channelIdHex)
-        .then(async ({ community, folded }) =>
-          (await readRowJudges(community, folded, pubkey)).get(
+      const resolved = await resolveFold(entry.communityId, channelIdHex)
+        .then(async ({ community, folded }) => ({
+          stands: (await readRowJudges(community, folded, pubkey)).get(
             channelIdHex.toLowerCase(),
           ),
-        )
+          // CORD-04 §8: a role mention pings the holders of the Role.
+          roleMention: roleMentionJudgeOf(folded, pubkey),
+        }))
         .catch(() => undefined);
+      const stands = resolved?.stands;
       if (!live) return;
       const rows = await channelRumorsSince(entry.communityId, channelIdHex, {
         // The floor and the stamp both bound the scan, so a channel read an
@@ -168,7 +172,9 @@ export function useConcordNotifier(): void {
           rumorId: row.id,
           author: row.pubkey,
           createdAt: row.created_at,
-          isMention: mentionsPubkey(row.tags, pubkey),
+          isMention:
+            mentionsPubkey(row.tags, pubkey) ||
+            resolved?.roleMention?.(row) === true,
           channelIdHex,
         };
         const admitted = shouldNotify(candidate, {

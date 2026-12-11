@@ -38,15 +38,15 @@ where the gaps are.
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
 of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries, then the re-audit at `d9cc3c5`
 ([Gap classification](#gap-classification-re-audit-at-d9cc3c5)), then plan
-item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows) and plan item 6 (leaving a Community). Line numbers in untouched rows still refer
+item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display, then role mentions), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows) and plan item 6 (leaving a Community). Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 420 (419 before plan item 6; 406 before plan item 9; 404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
-| partial | 61 (60; 62; 64; 64; 68; 76) |
-| missing | 23 (24; 35; 38; 39; 47) |
-| divergent | 11 (12; 16; 17; 20) |
+| implemented | 423 (420 before plan item 7b; 419 before plan item 6; 406 before plan item 9; 404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
+| partial | 61 (61; 60; 62; 64; 64; 68; 76) |
+| missing | 20 (23; 24; 35; 38; 39; 47) |
+| divergent | 11 (11; 12; 16; 17; 20) |
 | n/a | 63 (58) |
 
 Per section:
@@ -55,9 +55,9 @@ Per section:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 2 | 4 | 1 | 5 | `concord/wrap-owner` deletions; relay deletion policy |
 | 02 Communities | 121 | 94 | 11 | 5 | 2 | 9 | Community List fragment split on overflow; restoring a lost Join |
-| 03 Channels | 66 | 44 | 11 | 5 | 1 | 5 | pre-conversion history in a converted Channel; Categories on legacy Communities; forum and titled-post presentation |
+| 03 Channels | 66 | 45 | 11 | 4 | 1 | 5 | pre-conversion history in a converted Channel; Categories on legacy Communities; forum and titled-post presentation |
 | 04 §1–5 Roles, Banlist, citations | 96 | 62 | 18 | 3 | 4 | 9 | fork siblings and withheld-head rules on the legacy Roster |
-| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 54 | 8 | 2 | 1 | 13 | role mentions |
+| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 56 | 8 | 0 | 1 | 13 | partial rows only (see the table) |
 | 05 Invites | 45 | 38 | 1 | 0 | 0 | 6 | untagged Direct Invite in the general giftwrap inbox |
 | 06 Rekeys | 57 | 37 | 7 | 3 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
 | 07 + 08 Calls, Disappearing | 74 | 62 | 3 | 1 | 1 | 7 | voice view (MAY); joining iroh (later) |
@@ -1265,7 +1265,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §3 | Reactions, edits, deletes target by rumor id, "their `k` tag naming 9 or 1111" | MUST | implemented | `src/lib/concord/send.ts:209-213`; `concord-adapter.ts` (`sendReaction` passes `targetKind`); `chat.ts:492-531` | Plan item 5: `k` on reactions as on deletes (`send.test.ts`). Reads stay lenient and don't require `k`. |
 | §3 Titled posts | `subject` MAY mark a titled post; MUST NOT exceed 256 bytes; receiver truncates for display and "MUST NOT drop the message" | MUST | partial | `chat.ts:600-612` (not dropped) | Not dropped, but no Concord-side truncation or title rendering; grimoire never sends `subject`. |
 | §3 | Forum view: subject-bearing roots as feed; client without forum support renders as normal message with thread | MUST | partial | `concord-adapter.ts:1546-1548` | Thread off `E` root works; no forum presentation. |
-| §3 | Role mention `["role", id]` rendered as `@`+name; at most 16 per message | rule | missing | — | Tag ignored; no cap enforced on read. |
+| §3 | Role mention `["role", id]` rendered as `@`+name; at most 16 per message | rule | implemented | `role-mentions.ts` (`roleMentionsOf`, `MAX_ROLE_MENTIONS`); `role-mention-transformer.ts`; `RichText/RoleMention.tsx`; `concord-adapter.ts` | Item 7b: `@name` renders as a mention in the Role's colour, muted when it notifies nobody. Only the first 16 distinct ids count, unresolved ones included. Tests: `role-mentions.test.ts`. Grimoire writes no role mentions. |
 | §3 Moderation | MANAGE_MESSAGES *in the Channel*, strictly outranking author, kind 5 with `e`/`k` + `vac`; honored "judged against the Roster as it stands"; undone if later stripped | MUST | partial | `chat.ts:284-300`; `chat.ts:578-596` | Strict outrank + `vac` + re-judged every fold. But `effectivePermissions` (`roles.ts:280-285`) unions roles of every scope, so a MANAGE_MESSAGES role scoped to channel A hides messages in channel B. Grimoire never issues hides. |
 | §3 Moderation | Hide is "a reader's courtesy, never an erasure" | rule | implemented | `chat.ts:405-418,578-596` | Rows kept; tombstone surfaced via `removed`. |
 | §4 | Category = Control entity vsk 15 at random `category_id`, `{name ≤64 cut, position rank key}`, `deleted` terminal, ≤100 lowest ids, aimed-elsewhere rule, round-trip | rule | partial | `roles-v2.ts:829` (library `foldControl` `state.categories`); `control.ts` (`FoldedControl.categories`) | Item 7: Roles v2 Communities fold Categories through the library (name cut, rank key, tombstone wins, 100 lowest ids). Legacy Communities fold none, so their Channels render uncategorized; folding them waits on item 3 (legacy fold through the library). No round-trip: grimoire writes no Category. |
@@ -1443,8 +1443,8 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §8 | Exactly one `p`/`until`, u64 decimal; malformed/repeated/owner-naming dropped; past `until` lifts, writer lifts with `"0"` | MUST | implemented | `src/lib/concord/roles-v2.ts` (`timeoutsOf`) | Malformed, repeated or owner-naming dropped; `until` 0 lifts (`timeouts.test.ts`) |
 | §8 | Timeout "judged against the Roster as it stands" | MUST | implemented | `src/lib/concord/roles-v2.ts` (`timeoutsOf`) | Folded against the current library state each read |
 | §8 | Refounder re-issues running Timeouts dated as first issued | MUST | n/a | — | Refounder-side |
-| §8 | Mentions: `["role", id]` tags; notify when Role `mentionable` or author holds MENTION_EVERYONE; "otherwise… plain text" | MUST | missing | `src/lib/chat/mentions.ts:76-80` (`p` only); `src/lib/concord/notify.ts:108-121` | No `role` tag handling anywhere |
-| §8 | Tag counts only beside "`@` followed by the Role's current name byte for byte"; 64 lowercase hex; first 16 distinct; holder must hold Role; banned author pings nobody; Edit pings nobody | MUST | missing | — | Banned-author half holds incidentally (`chat.ts:455`) |
+| §8 | Mentions: `["role", id]` tags; notify when Role `mentionable` or author holds MENTION_EVERYONE; "otherwise… plain text" | MUST | implemented | `role-mentions.ts` (`roleMentionContextOf`, `roleMentionsReader`, `roleMentionJudgeOf`); `useConcordNotifier.ts`; `useConcordUnread.ts` / `concord-rumor-store.ts` (`roleMention`); `ChatViewer.tsx` (row highlight) | Item 7b. The notification, the unread `@` badge and the row highlight answer the same question. v2 `mentionable` is carried onto the Roster (`roles-v2.ts`). A legacy Role has no `mentionable`, so only a MENTION_EVERYONE holder pings it. The notifying ids are pinned to the library's `effectiveRoleMentions` (`role-mentions.test.ts`). The per-Community total badge counts them too (`communityUnread`). MENTION_EVERYONE is judged server-wide only, so a legacy Role scoped to one Channel grants nothing. The row highlight judges the current text (an edited message), as the library's "current eligibility" does; notifications and badges judge the original row. |
+| §8 | Tag counts only beside "`@` followed by the Role's current name byte for byte"; 64 lowercase hex; first 16 distinct; holder must hold Role; banned author pings nobody; Edit pings nobody | MUST | implemented | `role-mentions.ts` (`roleMentionsOf`, `heldRolesOf`) | Item 7b: no case folding; uppercase hex is ignored; an Edit (3302) carries none; a banned author's mention renders but pings nobody; the reader's own messages never ping them. |
 | §9 | Tenure entity vsk 16 at `tenure_locator(community_id, member, sealer)`; ignore if coordinate names another sealer | MUST | implemented | `roles-v2.ts` (library fold) | v2: library fold; coordinate pinned to A.6 vector |
 | §9 | Listed editions "judged as if their author held `permissions` through a Role at `rank`"; lends nothing at/above rank; `vac` need not resolve | MUST | implemented | `roles-v2.ts` (library fold) | v2: a banned admin's sealed Channel stands (`channel-permissions.test.ts`) |
 | §9 | Tenure only on Roles v2; "marked"; "an unmarked one is ignored" | MUST | implemented | `roles-v2.ts` (library fold) | v2: library fold |

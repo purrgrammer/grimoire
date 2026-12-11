@@ -218,6 +218,19 @@ export interface MessageMetadata {
    * (CORD-03 §1 "Held posts").
    */
   collapsed?: "no-permission" | "timed-out" | "unauthorized";
+  /**
+   * Concord role mentions this message honours (CORD-03 §3, CORD-04 §8):
+   * each renders as `@name` where the text carries it. `notifies` says whether
+   * it pings the Role's holders.
+   */
+  roleMentions?: Array<{
+    id: string;
+    name: string;
+    color: number;
+    notifies: boolean;
+  }>;
+  /** It pings the reader through a Role they hold. */
+  mentionsReaderByRole?: boolean;
   // Zap-specific metadata (for type: "zap" messages)
   zapAmount?: number; // Amount in sats
   zapRecipient?: string; // Pubkey of zap recipient
