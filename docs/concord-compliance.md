@@ -1060,10 +1060,20 @@ where no guard reaches.
   legacy mode does none of that. They stay open against grimoire's own fold.
 - **What unblocks it.** Upstream change 1 below, widened to readings 20–26.
   The differential file fails on the library's side the day one is fixed.
-- **What waited on it.** Legacy Categories and the legacy Role name cut
-  are taken in grimoire's own fold instead, in the PR after this one. So is
-  one thing the library has and grimoire lacked: a member already on the
-  Banlist does not head it (CORD-04 §4).
+- **What waited on it.**
+  - *The §4 rule that a member already on the Banlist does not head it.*
+    The library has it and grimoire lacked it (a banned moderator could lift
+    their own ban). Taken in grimoire's own fold, in the PR after this one.
+  - *Legacy Role name cut at 64 bytes: left.* The library's legacy mode and
+    grimoire's port of armada's parser both refuse an over-cap name. Cutting
+    it would seat a Role, and its holders' authority, that the other legacy
+    readers drop. The row stays divergent, fail-closed.
+  - *Legacy Categories: left.* `vsk 15` is a marked kind, and grimoire's
+    legacy parser reads no `eh`/`eb` and computes no marked hash. Armada
+    files legacy Channels by `custom["armada.category"]`, which grimoire
+    reads; the library's legacy mode seats owner-signed Categories only. It
+    needs marked-edition parsing in the legacy fold and sidebar captures:
+    its own PR.
 
 **Plan item 4b outcome.**
 - **Replaced by the library:** the 3303 parser, chunk grouping, the
