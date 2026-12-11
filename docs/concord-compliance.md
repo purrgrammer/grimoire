@@ -39,7 +39,7 @@ where the gaps are.
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
 of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries, then the re-audit at `d9cc3c5`
 ([Gap classification](#gap-classification-re-audit-at-d9cc3c5)), then plan
-item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display, then role mentions), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows), plan item 6 (leaving a Community), plan item 4a (Community List: seed reads, 13302 no longer written, extensions verbatim) and plan item 4b (CORD-06 rotations read through the library's codec, 7 rows). Line numbers in untouched rows still refer
+item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display, then role mentions), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows), plan item 6 (leaving a Community), plan item 4a (Community List: seed reads, 13302 no longer written, extensions verbatim) and plan item 4b (CORD-06 rotations read through the library's codec, 7 rows). Plan item 3 changed no row: the legacy fold was not migrated ([Plan item 3 outcome](#plan-item-3-outcome)). Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
@@ -204,7 +204,7 @@ against its source at `c2eb843` (0.3.0 plus CLI-only commits):
 
 | Layer | Decision | Why |
 | --- | --- | --- |
-| `/helpers` `foldControl`, the Control fold | **Adopt for Communities on Roles v2**, wrapped by `src/lib/concord/roles-v2.ts`; **keep grimoire's** for the legacy Roster | Roles v2's authority graph (rank keys, `@everyone`, marked editions, fork siblings, the legacy list, Tenure, ACL, Writers) is the program this ledger's missing rows add up to, and the library implements it to `7e4eb23`. A v2 Community is folded by the library *whole*: activation changes who is authorized for every entity, so a mixed fold has no single answer. Legacy Communities keep grimoire's fold: it was hardened against this ledger (#465–#471), and the differential run below found the library's legacy mode diverging from the spec in four places. No spec reason to change behaviour for existing users |
+| `/helpers` `foldControl`, the Control fold | **Adopt for Communities on Roles v2**, wrapped by `src/lib/concord/roles-v2.ts`; **keep grimoire's** for the legacy Roster | Roles v2's authority graph (rank keys, `@everyone`, marked editions, fork siblings, the legacy list, Tenure, ACL, Writers) is the program this ledger's missing rows add up to, and the library implements it to `7e4eb23`. A v2 Community is folded by the library *whole*: activation changes who is authorized for every entity, so a mixed fold has no single answer. Legacy Communities keep grimoire's fold: it was hardened against this ledger (#465–#471), and the differential run below found the library's legacy mode diverging from the spec in four places (eleven, after plan item 3). No spec reason to change behaviour for existing users |
 | `/helpers` permission math (`resolveStanding`, `canActOn`, `refoundAuthority`) | **Reached through the mapping, not called** | `roles-v2.ts` maps the library's standing Roster onto grimoire's `CommunityRoles`: rank keys become dense positions, which preserve strict order and equality; suspended support maps to nothing, as `refoundAuthority` reads it. Every existing gate (`hasPermission`, `canActOnMember`, `citationSatisfied`, the rekey watch) then judges a v2 Community correctly without a second code path |
 | `/helpers` channel permissions, Guestbook fold (`foldMembers`: Timeouts 3314, Nicknames 3315) | **Next slice** (CORD-04 §8–§10) | Needs the library's `CommunityState` kept beside `FoldedControl`, and the Guestbook ingest to stop refusing 3314/3315 |
 | `/helpers` sealed private-channel metadata | **Adopted** (CORD-03 §2) | `roles-v2.ts` hands the fold every held channel key (current and priors); the library opens each seal under its own epoch, checks `prev`, and reads `creator` for §8 |
@@ -232,6 +232,42 @@ matches the spec on all four, pinned in `roles-v2.test.ts`:
 
 Noted for upstream. None reaches grimoire, which keeps its own legacy fold.
 No divergence was found on the Roles v2 fold itself.
+
+Plan item 3 ran the migration for real (see
+[Plan item 3 outcome](#plan-item-3-outcome)) and found seven more legacy-mode
+departures, numbered 20–26 after the readings below. Each is pinned, both folds'
+answers side by side, in
+`src/lib/concord/interop/legacy-fold-differential.test.ts`:
+
+20. CORD-04 §1 "Folding across a Refounding": a fresh joiner "accepts the
+    highest authority-verified head as its baseline despite the dangling
+    `prev`". The library refuses a non-owner **Grant** at version 2 or later
+    whose predecessor is not held (`helpers/control.ts:1409-1411`), so after a
+    compaction every Grant an admin last edited is dropped.
+21. CORD-04 §1, the same for a non-owner **Role** edition (`:1538-1544`).
+22. CORD-04 §3 "the fold resolves top-down from the owner and has exactly one
+    answer". An admin handing a member the Role that member minted is a cycle
+    in the library's dependency graph (the Role rests on the member's Grant
+    entity, whose next version names the Role). It parks the Role and every
+    Grant naming it (`:1590-1598`, "support-cycle").
+23. CORD-04 §3 "A Grant naming a Role that resolves to nothing still stands,
+    handing out the rest." The library requires every named Role to stand
+    (`:1395-1399`) and falls back to the predecessor.
+24. CORD-03 §2 "A reader cuts a `name` past 64 bytes". The library refuses a
+    legacy Channel edition whose name is over the cap (`:901`), and a legacy
+    Role's likewise (`:768`).
+25. CORD-04 §4: the list is "replaced entire on every edit", and its
+    "removals no rank checks" (§2). The library carries forward every entry
+    the editor could not have banned (`:1863`), so a moderator's edit cannot
+    lift a superior's ban.
+26. CORD-04 §3: a Grant is "never to the signer themselves". The library lets
+    a member strip their own Roles (`isSelfRemoval`, `:1107-1112`,
+    `:1526-1531`).
+
+Readings 1, 2, 4, 25 and 26 are editions (or entries) the library seats and
+the spec refuses; an adapter can drop them. Readings 3 and 20–24 are editions
+the spec seats and the library refuses. Reading 3 can still be guarded,
+because `vac` sits outside the edition hash; 20–24 cannot.
 
 The ported CORD-03 §1 judge (`judgeChannelChat` → `writers.ts`) departs from
 the library where the library departs from the spec. Grimoire follows the
@@ -659,6 +695,8 @@ equivalent:
 
 ### Library vs spec, re-checked at 0.4.0
 
+- **Items 20–26 (legacy fold, found by plan item 3): present at 0.4.0.**
+  Line numbers in the list above are 0.4.0's.
 - **Items 1–4 (legacy fold): unchanged.**
   - 1: `helpers/control.ts:1858` still caps the Banlist at 500 for v2 only.
   - 2: `:1534-1543` checks only MANAGE_ROLES and rank, not the signer's bits.
@@ -839,6 +877,8 @@ Line numbers below are this file's at `d9cc3c5`, before this section was added
   L838, L845, L878, L881, L886, L887, L892, L896–L900, L906, L907, L912, L915,
   L927, L937, L938, L950, L952, L968. That is 23 rows closed by one change,
   folding legacy Communities through the library as v2 ones already are.
+  *Not so:* see [Plan item 3 outcome](#plan-item-3-outcome). The rows stay
+  open against grimoire's own fold.
 - **Moderation hides judged per Channel** (`communityChannelPermissions`):
   L858, L1026.
 - **Who may hand us a key:**
@@ -930,7 +970,7 @@ mergeable, in order, library-first:
 | --- | --- | --- | --- | --- |
 | 1 | **Done (#518).** Bump `@applesauce/concord` to 0.4.0 (exact pin); re-run `roles-v2.test.ts`, `main.eager-imports.test.ts`, the interop tests, bundle check | — | ±10 | low |
 | 2 | Pure codecs from `/helpers`: `derive`, `stream` open/wrap, `invite`, `direct-invite`, `pins`, `disappearing`, `dissolution`, `control-address`, `kinds`, `rumor`, keeping grimoire's signatures as adapters | L790 (`assertEnvelopeCap`) | −2,000 / +300 | medium (crypto paths; covered by A.6 vectors and the interop fixture) |
-| 3 | Legacy Communities folded by `foldControl`, with grimoire guards for library items 1–4 until upstream fixes them; drop the legacy fold, `edition.ts`, `version.ts`, most of `roles.ts` | 23 MUST (legacy fold), L858, L1026 | −1,500 / +250 | **high**: authority for every existing Community; ship behind the differential suite |
+| 3 | **Not adopted** (see [Plan item 3 outcome](#plan-item-3-outcome)). Was: legacy Communities folded by `foldControl`, with grimoire guards for library items 1–4; drop the legacy fold, `edition.ts`, `version.ts`, most of `roles.ts` | none; the differential suite gained readings 20–26 | +470 (tests), 0 production | **high**: authority for every existing Community. The library's legacy mode regresses Refounded Communities and ordinary delegation |
 | 4 | **4a done (#527), 4b done.** Community List and rekey via the library (`community-list` codec, `groupRotations`, `rollForward`), reading `seed` keys and `control_pk` | L736, L1136, L1138, L1146, interop divergences 1–2, L761/L762, L733 | −1,000 / +250 | medium-high (key adoption) |
 | 5 | Member write hygiene and key entitlement: `k` on reactions, invite icon only after consent, Direct Invite and Grant key entitlement (own code) | L854, L1097, L864, L1019, L1059 | +250 | low-medium |
 | 6 | Leave a Community: Guestbook Leave (3306), List tombstone, local key capture; self-kick teardown and the membership rows | CORD-02 §8, L703, L709, L713–L715, L976 | +350 | low-medium |
@@ -976,6 +1016,55 @@ member-side features across PRs 5–9.
   - **`kinds`:** imported by feed renderers outside the Concord stack.
   - **`rumor`:** no library equivalent.
 
+#### Plan item 3 outcome
+
+**Not adopted at 0.4.0. Legacy Communities keep grimoire's fold.** The owner's
+call was to migrate now with local guards for readings 1–4. The migration was
+built and run; the guards work, and the library's legacy mode still fails
+where no guard reaches.
+
+- **What was built.** An adapter folding a legacy plane through `foldControl`
+  with four guards:
+  - reading 3 as an input guard: the edition hash does not cover `vac`
+    (CORD-04 §1), so an uncited Role or Grant edition was handed over citing
+    its signer's own Grant head;
+  - readings 2 and 4 as output guards: every Role and Grant head the library
+    seated was judged again by the spec's rule, the most senior failure
+    taken out of the input, and the plane folded again;
+  - reading 1 by reading the Banlist head again entry by entry.
+- **What it measured.** With the guards on, 51 of the 56 cases in
+  `control.test.ts` passed, and 6,071 of the 6,082 in the whole suite. Two of
+  the five failures were the floors API. Three were readings 23 and 24.
+- **What stopped it.** Readings 20, 21 and 22 are not in any existing test,
+  and each changes the Roster of a real Community:
+  - 20 and 21: after a Refounding, a reader holding only the compacted heads
+    loses every Grant and Role an admin last edited. Grimoire's head floors
+    are session-only, so that is every session start.
+  - 22: an admin handing a member the Role that member minted loses the Role
+    for everyone who holds it.
+
+  Legacy Communities are armada's. Grimoire's snapshot bootstrap and
+  delegation fixpoint are ports of armada's (`bc19d1f`), so moving them to
+  the library would, as far as that port is faithful, make grimoire disagree
+  with the client that wrote these Communities on who holds authority.
+- **Why no guard.** The library refuses these editions, and its fold is one
+  closed function. The only lever a caller has is to hand the edition over as
+  if the owner had signed it (an unmarked edition's hash does not cover its
+  signer). Grimoire would then be the sole judge of exactly the editions that
+  matter most, with the library as a pass-through: the old fold again, less
+  tested. Rejected.
+- **The 23 MUST rows.** The re-audit counted them as closed by this change.
+  They are not: the library implements most of them behind `v2 &&` (fork
+  siblings judged together, refused editions that still link, a malformed
+  edition that still stands as head, the refused-settled-head fallback). Its
+  legacy mode does none of that. They stay open against grimoire's own fold.
+- **What unblocks it.** Upstream change 1 below, widened to readings 20–26.
+  The differential file fails on the library's side the day one is fixed.
+- **What waited on it.** Legacy Categories and the legacy Role name cut
+  are taken in grimoire's own fold instead, in the PR after this one. So is
+  one thing the library has and grimoire lacked: a member already on the
+  Banlist does not head it (CORD-04 §4).
+
 **Plan item 4b outcome.**
 - **Replaced by the library:** the 3303 parser, chunk grouping, the
   continuity check, both blob decoders, base64, the race rule, and the
@@ -1002,15 +1091,17 @@ member-side features across PRs 5–9.
   library's readers could be taken whole.
 
 **Owner decisions still open:**
-- whether PR 3 waits for upstream fixes 1–4 or ships with local guards;
+- ~~whether PR 3 waits for upstream fixes 1–4 or ships with local guards~~:
+  decided (owner, 11 Dec 2026): ship with local guards. Then found not
+  shippable; see the outcome above. It now waits on upstream;
 - ~~when to stop writing the retired 13302 (L796)~~: decided (owner, 11 Dec
   2026): stop writing, keep reading. Done in plan item 4a, joins and leaves alike;
 - whether to file the upstream list below.
 
 **Upstream changes that would delete more** (not filed, pending the owner's
 OK):
-1. Fix legacy items 1–4 in `helpers/control.ts`. This removes the PR 3
-   guards.
+1. Fix legacy items 1–4 and 20–26 in `helpers/control.ts`. This is what
+   plan item 3 waits on.
 2. Export `writers.ts` and `channel-chat.ts` (`judgeChannelChat`, the
    departure fold, `routeChannelChat`), and fix judge items 5–7. This deletes
    `writers.ts` (~250).
