@@ -20,6 +20,7 @@ import {
   KIND_REACTION,
 } from "@/lib/concord/kinds";
 import { channelUnreadSummary, writeChatRumors } from "./concord-rumor-store";
+import { communityUnread } from "./concord-reads";
 import db from "./db";
 
 const COMMUNITY = "aa".repeat(32);
@@ -169,6 +170,25 @@ describe("channelUnreadSummary", () => {
     expect((await read()).mention).toBe(false);
     expect(
       (await read((row) => row.tags.some((t) => t[1] === role))).mention,
+    ).toBe(true);
+  });
+
+  it("raises the Community total's `@` for a role ping too", async () => {
+    const role = "dd".repeat(32);
+    await seed([{ at: NOW - 200, tags: [["role", role]] }]);
+    const total = (roleMention?: (row: { tags: string[][] }) => boolean) =>
+      communityUnread(
+        ME,
+        COMMUNITY,
+        [CHANNEL],
+        NOW,
+        undefined,
+        undefined,
+        roleMention,
+      );
+    expect((await total()).mention).toBe(false);
+    expect(
+      (await total((row) => row.tags.some((t) => t[1] === role))).mention,
     ).toBe(true);
   });
 

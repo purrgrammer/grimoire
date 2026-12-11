@@ -289,6 +289,8 @@ export async function communityUnread(
    * held post is "never counted as unread".
    */
   judges?: ReadonlyMap<string, RowStands>,
+  /** Whether a row pings the reader through a Role they hold (CORD-04 §8). */
+  roleMention?: Parameters<typeof channelUnreadSummary>[2]["roleMention"],
 ): Promise<CommunityUnread> {
   const total: CommunityUnread = { count: 0, mention: false };
   if (!pubkey || !communityId || channelIdsHex.length === 0) return total;
@@ -302,6 +304,7 @@ export async function communityUnread(
       selfPubkey: pubkey,
       ...(bannedAuthors ? { bannedAuthors } : {}),
       ...(judges?.has(id) ? { stands: judges.get(id) } : {}),
+      ...(roleMention ? { roleMention } : {}),
     });
     total.count += summary.count;
     total.mention = total.mention || summary.mention;

@@ -148,6 +148,24 @@ describe("CORD-04 §8: who a role mention notifies", () => {
     expect(fromOwner.notifies).toBe(true);
   });
 
+  it("MENTION_EVERYONE counts server-wide only: a legacy Role scoped to one Channel grants nothing", () => {
+    const f = fold();
+    const SCOPED = id(0xb4);
+    const SCOPER = "f".repeat(64);
+    f.roster.roles.push(
+      role(SCOPED, "Scoped", {
+        permissions: Permissions.MENTION_EVERYONE,
+        scope: { kind: "channel", channelId: "9".repeat(64) },
+      }),
+    );
+    f.roster.grants.push({ member: SCOPER, roleIds: [SCOPED] });
+    const [m] = roleMentionsOf(
+      msg("@Quiet", [["role", QUIET]], SCOPER),
+      roleMentionContextOf(f),
+    );
+    expect(m.notifies).toBe(false);
+  });
+
   it("a banned author pings nobody", () => {
     const [m] = roleMentionsOf(
       msg("@Builders", [["role", BUILDERS]], BANNED),

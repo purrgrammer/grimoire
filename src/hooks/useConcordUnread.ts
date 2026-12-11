@@ -171,6 +171,7 @@ export function useConcordUnreadTotals(
           nowSecs,
           fold.banned,
           await judgesFor(fold.source, pubkey),
+          roleMentionJudgeOf(fold.source.folded, pubkey),
         ),
       );
     }

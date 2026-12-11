@@ -12,7 +12,8 @@
  * This mirrors the library's `effectiveRoleMentions`, which this module cannot
  * import: the notifier and the unread scan are in the eager graph, and the
  * library is kept out of the entry chunk (`roles-v2.ts`).
- * `library-differential.test.ts` pins the two to the same answers.
+ * The differential cases in `role-mentions.test.ts` pin the two to the same
+ * notifying ids.
  *
  * Grimoire writes no role mentions: it reads and renders them.
  */
@@ -68,9 +69,14 @@ export function roleMentionContextOf(
   }
   return {
     roles,
+    // Server-wide only (CORD-04 §8): a legacy Role scoped to one Channel
+    // grants nothing here. Roles v2 Roles are all server-scoped.
     mayMentionAll: (author) =>
       isAuthorized(
-        folded.roster,
+        {
+          ...folded.roster,
+          roles: folded.roster.roles.filter((r) => r.scope.kind === "server"),
+        },
         author,
         folded.ownerHex,
         Permissions.MENTION_EVERYONE,
