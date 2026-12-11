@@ -807,6 +807,7 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         kind: KIND_REACTION,
         target: messageId,
         targetPubkey: target.pubkey,
+        targetKind: target.kind,
         ...(customEmoji ? { extraTags: [emojiTag(customEmoji)] } : {}),
       },
     );

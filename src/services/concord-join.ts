@@ -24,10 +24,12 @@ import type {
   CommunityList,
   CommunityListEntry,
 } from "@/lib/concord/community-list";
+import { entitledBundle } from "@/lib/concord/bundle-grants";
 import {
   foldControlState,
   openControlEditions,
   prepareControlFold,
+  type FoldedControl,
 } from "@/lib/concord/control";
 import { controlPlaneViewFor } from "@/lib/concord/control-address";
 import {
@@ -53,7 +55,7 @@ import {
 import { openPlaneWraps, pageScope } from "@/lib/concord/plane-sync";
 import { buildRumor, sealRumor, wrapSeal } from "@/lib/concord/stream";
 import type { StreamSigner } from "@/lib/concord/stream";
-import { capRelays } from "@/lib/concord/types";
+import { capRelays, type PrivateChannelKey } from "@/lib/concord/types";
 import {
   loadStoredCommunities,
   mirroredMembershipCount,
@@ -61,6 +63,7 @@ import {
   syncCommunities,
 } from "@/services/concord-communities";
 import { dissolvedAt } from "@/services/concord-dissolution";
+import { foldStoredControl } from "@/services/concord-state";
 import { publishWrap } from "@/services/concord-publish";
 import { publishEvent } from "@/services/hub";
 import type { NostrEvent } from "@/types/nostr";
@@ -80,6 +83,11 @@ export interface JoinOutcome {
   /** The Guestbook is off-consensus: a failure here costs visibility only. */
   guestbook: "published" | "failed";
   guestbookError?: string;
+  /**
+   * Private Channel grants dropped because this reader's fold does not
+   * entitle it, or the sender, to them (CORD-03 §5). The join stands.
+   */
+  refusedChannels?: number;
 }
 
 export class JoinError extends Error {
@@ -320,7 +328,7 @@ async function writeMembership(
 /** What reading the Control Plane under an invite's keys established. */
 export type RootVerdict =
   /** The genesis anchor opened under the delivered keys: they are the Community's. */
-  | { outcome: "anchored" }
+  | { outcome: "anchored"; folded: FoldedControl }
   /** Anchored, and the Banlist it folds to names the joiner (CORD-05 §6). */
   | { outcome: "banned" }
   /** No relay gave a complete answer, so absence proves nothing yet. */
@@ -346,6 +354,10 @@ export async function authenticateRoot(
     root: hex32(bundle.community_root),
     rootEpoch: BigInt(bundle.root_epoch),
     ...(bundle.control_pk ? { controlPk: bundle.control_pk } : {}),
+    // The bundle's own grants open their Channels' sealed metadata (CORD-03
+    // §2), so the fold knows a private Channel's `creator`. A forged key opens
+    // nothing and leaves the lower bound.
+    privateChannels: bundleChannelKeys(bundle),
   };
   const view = controlPlaneViewFor(material);
   const relays = capRelays(Array.isArray(bundle.relays) ? bundle.relays : []);
@@ -397,12 +409,35 @@ export async function authenticateRoot(
     material,
   );
   if (folded.banned.has(pubkey.toLowerCase())) return { outcome: "banned" };
-  return { outcome: "anchored" };
+  return { outcome: "anchored", folded };
+}
+
+/** A bundle's grants as fold keys; a malformed one is skipped. */
+function bundleChannelKeys(bundle: InviteBundle): PrivateChannelKey[] {
+  const keys: PrivateChannelKey[] = [];
+  for (const ch of Array.isArray(bundle.channels) ? bundle.channels : []) {
+    try {
+      if (ch.key.toLowerCase() === bundle.community_root.toLowerCase()) {
+        continue;
+      }
+      keys.push({
+        id: hex32(ch.id),
+        key: hex32(ch.key),
+        epoch: BigInt(ch.epoch),
+        name: "",
+      });
+    } catch {
+      // not a key; judged and dropped below
+    }
+  }
+  return keys;
 }
 
 export interface JoinOptions {
   /** Relay pool for the Control Plane read; a test hands in its own. */
   pool?: RelayPool;
+  /** A Direct Invite's proven sender: the deliverer of its Channel keys. */
+  sender?: string;
 }
 
 /**
@@ -444,6 +479,7 @@ export async function joinFromInvite(
   const held = (await loadStoredCommunities(pubkey).catch(() => [])).find(
     (c) => c.idHex === communityId,
   );
+  let refused = 0;
   if (held) {
     // Already a member: the only thing a bundle may add is Channel keys. The
     // base moves by a rekey whose `prevcommit` proves it extends the key held,
@@ -455,11 +491,30 @@ export async function joinFromInvite(
       );
     }
     // The held root was authenticated when it was first accepted, or arrived by
-    // a verified rotation; nothing here is new material to anchor.
+    // a verified rotation; nothing here is new material to anchor. What the
+    // bundle adds is Channel keys, judged by the fold this client holds.
+    const folded = await foldStoredControl(held);
+    if (!folded) {
+      throw new JoinError(
+        "This community's records are not loaded yet, so the invite's channel keys could not be checked. Open the community, then try again.",
+      );
+    }
+    if (folded.banned.has(pubkey.toLowerCase())) {
+      throw new JoinError(
+        "You are banned from this community, so its invite cannot seat you.",
+      );
+    }
+    ({ bundle, refused } = entitledBundle(bundle, folded, pubkey, opts.sender));
   } else {
     const verdict = await authenticateRoot(bundle, pubkey, opts.pool);
     switch (verdict.outcome) {
       case "anchored":
+        ({ bundle, refused } = entitledBundle(
+          bundle,
+          verdict.folded,
+          pubkey,
+          opts.sender,
+        ));
         break;
       case "banned":
         throw new JoinError(
@@ -513,6 +568,7 @@ export async function joinFromInvite(
     communityId,
     listKinds: written,
     guestbook: "published",
+    ...(refused > 0 ? { refusedChannels: refused } : {}),
   };
   try {
     await publishGuestbookJoin(bundle, pubkey, signer);

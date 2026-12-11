@@ -13,6 +13,7 @@ import {
   blobFor,
   decodeDeliveredSecret,
   deliveryScopeId,
+  judgeBundleGrant,
   judgeReadDelivery,
   parseReadDelivery,
   parseWriterDelivery,
@@ -381,5 +382,103 @@ describe("judgeReadDelivery (CORD-03 §5)", () => {
     expect(judge({ cutEpoch: EPOCH })).toBeUndefined();
     expect(judge({ cutEpoch: EPOCH + 1 })).toBeUndefined();
     expect(judge({ cutEpoch: EPOCH - 1 })).toBeDefined();
+  });
+});
+
+describe("invite bundle grants (CORD-03 §5 Path 1, CORD-05 §1)", () => {
+  const ROOT = "77".repeat(32);
+  const grant = { id: CHANNEL, key: bytesToHex(READ_KEY) };
+  const priv = { isPrivate: true, deleted: false };
+  const judge = (
+    over: Partial<Parameters<typeof judgeBundleGrant>[1]> = {},
+    g = grant,
+  ) =>
+    judgeBundleGrant(g, {
+      root: ROOT,
+      sender: HOLDER.pk,
+      rolesV2: true,
+      channel: priv,
+      authority: authority(),
+      ...over,
+    });
+
+  it("reads a grant whose key is the community_root as public, never a private key", () => {
+    // "A Public Channel's grant carries the `community_root` itself as `key`,
+    // which is how a reader tells it from a Private one."
+    expect(judge({}, { id: CHANNEL, key: ROOT.toUpperCase() })).toBe("public");
+  });
+
+  it("keeps a key from a sender holding the Channel, to a reader entitled to it", () => {
+    expect(judge()).toBe("private");
+    expect(judge({ sender: OWNER.pk })).toBe("private");
+    // MANAGE_CHANNELS stands in for holding it (CORD-04 §8).
+    expect(
+      judge({
+        sender: STRANGER.pk,
+        authority: authority({ manages: (m) => m === STRANGER.pk }),
+      }),
+    ).toBe("private");
+  });
+
+  it("refuses a key from a sender the fold does not say holds the Channel", () => {
+    // "from a deliverer it says holds the key's Channel and hasn't banned"
+    expect(judge({ sender: STRANGER.pk })).toBe("refused");
+    expect(
+      judge({ authority: authority({ isBanned: (m) => m === HOLDER.pk }) }),
+    ).toBe("refused");
+  });
+
+  it("refuses a key this reader's fold does not entitle it to", () => {
+    // "adopted only by a member the reader's own fold says is entitled";
+    // without READ_MESSAGE_HISTORY "such a member is never handed it, by a
+    // delivery or an invite bundle".
+    expect(
+      judge({
+        authority: authority({
+          permissions: (m) => (m === ME.pk ? VIEW : VIEW | HISTORY),
+        }),
+      }),
+    ).toBe("refused");
+    expect(
+      judge({ authority: authority({ permissions: () => undefined }) }),
+    ).toBe("refused");
+  });
+
+  it("refuses a Channel the fold calls public, deleted or does not define", () => {
+    expect(judge({ channel: { isPrivate: false, deleted: false } })).toBe(
+      "refused",
+    );
+    expect(judge({ channel: { isPrivate: true, deleted: true } })).toBe(
+      "refused",
+    );
+    expect(judge({ channel: undefined })).toBe("refused");
+  });
+
+  it("judges only the reader on a link, which has no deliverer", () => {
+    expect(judge({ sender: undefined })).toBe("private");
+    expect(
+      judge({
+        sender: undefined,
+        authority: authority({ permissions: () => 0n }),
+      }),
+    ).toBe("refused");
+  });
+
+  it("on a legacy Roster, refuses only a banned sender and a public or deleted Channel", () => {
+    const legacy = {
+      rolesV2: false,
+      authority: authority({ permissions: () => undefined }),
+    };
+    expect(judge({ ...legacy, sender: STRANGER.pk })).toBe("private");
+    expect(judge({ ...legacy, channel: undefined })).toBe("private");
+    expect(
+      judge({
+        ...legacy,
+        authority: authority({ isBanned: (m) => m === HOLDER.pk }),
+      }),
+    ).toBe("refused");
+    expect(
+      judge({ ...legacy, channel: { isPrivate: false, deleted: false } }),
+    ).toBe("refused");
   });
 });

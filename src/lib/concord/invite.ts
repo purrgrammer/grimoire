@@ -519,6 +519,13 @@ export function inviteStanding(
   );
   for (const channel of Array.isArray(bundle.channels) ? bundle.channels : []) {
     if (!channel || typeof channel.id !== "string") continue;
+    // A public grant repeats the root (CORD-05 §1): nothing to catch up on.
+    if (
+      typeof channel.key === "string" &&
+      channel.key.toLowerCase() === bundle.community_root.toLowerCase()
+    ) {
+      continue;
+    }
     const mine = heldChannels.get(channel.id.toLowerCase());
     let offered: bigint;
     try {

@@ -583,11 +583,19 @@ export function ConcordViewer({
           invite.bundle,
           account.pubkey,
           account.signer,
+          invite.sender ? { sender: invite.sender } : {},
         );
         refreshList();
         refreshInvites();
         setSelectedId(outcome.communityId);
         setShowInvites(false);
+        if (outcome.refusedChannels) {
+          // CORD-03 §5: a key is taken only from someone the community's own
+          // records say holds it, by a member they say may read it.
+          setJoinError(
+            `${outcome.refusedChannels === 1 ? "One private channel key" : `${outcome.refusedChannels} private channel keys`} in this invite were not kept: the community's records do not show the sender may hand them to you.`,
+          );
+        }
         if (outcome.guestbook === "failed") {
           // The membership is real regardless: the Guestbook is off-consensus,
           // and a missing Join costs a row in the members list, never access.

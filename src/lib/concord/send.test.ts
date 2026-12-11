@@ -179,9 +179,9 @@ describe("buildChatSend", () => {
     expect(built.rumor.kind).toBe(KIND_COMMENT);
   });
 
-  it("names the reacted-to author on a reaction, and its kind on a delete", async () => {
-    // Armada's split, and the plan had it wrong: `p` is a reaction's (NIP-25),
-    // `k` is a delete's (NIP-09). Neither gets both.
+  it("names the target's kind on a reaction and a delete, and the author on a reaction", async () => {
+    // CORD-03 §3: "reactions, edits, and deletes target either by rumor id
+    // (their `k` tag naming `9` or `1111`)". `p` stays a reaction's (NIP-25).
     const target = "ee".repeat(32);
     const targetAuthor = "ff".repeat(32);
 
@@ -193,12 +193,20 @@ describe("buildChatSend", () => {
         kind: KIND_REACTION,
         target,
         targetPubkey: targetAuthor,
+        targetKind: KIND_COMMENT,
       },
       signer,
     );
     expect(tagValue(reaction.rumor.tags, "e")).toBe(target);
     expect(tagValue(reaction.rumor.tags, "p")).toBe(targetAuthor);
-    expect(tagValue(reaction.rumor.tags, "k")).toBeUndefined();
+    expect(tagValue(reaction.rumor.tags, "k")).toBe(String(KIND_COMMENT));
+
+    // Unknown target kind: a message, as for a delete.
+    const plain = await buildChatSend(
+      { channel, pubkey: AUTHOR, content: "+", kind: KIND_REACTION, target },
+      signer,
+    );
+    expect(tagValue(plain.rumor.tags, "k")).toBe(String(KIND_MESSAGE));
 
     const del = await buildChatSend(
       {

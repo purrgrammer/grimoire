@@ -17,9 +17,7 @@ import { Input } from "@/components/ui/input";
 import Timestamp from "@/components/Timestamp";
 import { UserName } from "@/components/nostr/UserName";
 import { Button } from "@/components/ui/button";
-import { useConcordImage } from "@/hooks/useConcordImage";
 import { formatTimestamp, useLocale } from "@/hooks/useLocale";
-import type { ImagePointer } from "@/lib/concord/types";
 import type { PendingInvite } from "@/services/concord-invites";
 import { useSidebarKeyRow } from "@/components/chat/list-pane-keys";
 
@@ -174,10 +172,13 @@ function InviteRow({
 }) {
   const { locale } = useLocale();
   const [expanded, setExpanded] = useState(false);
-  const icon = useConcordImage(invite.bundle.icon as ImagePointer | undefined);
-  const channels = Array.isArray(invite.bundle.channels)
-    ? invite.bundle.channels
-    : [];
+  // A public grant carries the root itself as its key (CORD-05 §1).
+  const root = invite.bundle.community_root.toLowerCase();
+  const channels = (
+    Array.isArray(invite.bundle.channels) ? invite.bundle.channels : []
+  ).filter(
+    (ch) => typeof ch?.key !== "string" || ch.key.toLowerCase() !== root,
+  );
   const name = invite.bundle.name || invite.bundle.community_id.slice(0, 8);
   // Nothing to act on: the vault already holds everything this bundle carries.
   // It stays listed — an invite you were sent is a fact — but it stops being
@@ -196,20 +197,16 @@ function InviteRow({
       )}
     >
       <div className="flex items-center gap-2">
-        {icon ? (
-          <img
-            src={icon}
-            alt=""
-            className="size-6 shrink-0 rounded-sm object-cover"
-          />
-        ) : (
-          <span
-            aria-hidden
-            className="flex size-6 shrink-0 items-center justify-center rounded-sm border border-dotted text-[10px] text-muted-foreground"
-          >
-            {name.slice(0, 1).toUpperCase()}
-          </span>
-        )}
+        {/* CORD-05 §6: "Nothing — no relay connection, no icon fetch, no
+            Join — happens before the user decides." The bundle's icon is an
+            HTTP fetch to a host the inviter chose, so the row shows the
+            initial; the icon appears once the community is joined. */}
+        <span
+          aria-hidden
+          className="flex size-6 shrink-0 items-center justify-center rounded-sm border border-dotted text-[10px] text-muted-foreground"
+        >
+          {name.slice(0, 1).toUpperCase()}
+        </span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm">{name}</div>
           <div className="flex items-center gap-1 text-xs text-muted-foreground">

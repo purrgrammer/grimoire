@@ -667,6 +667,60 @@ export function readerEntitled(
 }
 
 /**
+ * What one Channel grant in an invite bundle is to this reader.
+ * - `public`: its `key` is the bundle's `community_root`, "which is how a
+ *   reader tells it from a Private one" (CORD-05 §1). Never kept as a
+ *   private key; the Channel comes from the Control Plane fold.
+ * - `private`: a Private Channel key this reader keeps.
+ * - `refused`: dropped, the rest of the bundle still stands.
+ */
+export type BundleGrantVerdict = "public" | "private" | "refused";
+
+/**
+ * Judge one bundle grant (CORD-03 §5 Delivery, Path 1; CORD-04 §8). A bundle
+ * key is a delivered key: "adopted only by a member the reader's own fold
+ * says is entitled, from a deliverer it says holds the key's Channel and
+ * hasn't banned". The deliverer is a Direct Invite's proven seal author; a
+ * link has none (its signer is a throwaway, CORD-05 §1), so only the reader's
+ * own entitlement is judged there.
+ *
+ * A legacy fold resolves no Channel permissions, so there only a banned
+ * deliverer and a Channel the fold calls public or deleted are refused.
+ */
+export function judgeBundleGrant(
+  grant: { id: string; key: string },
+  ctx: {
+    /** The bundle's `community_root`, hex. */
+    root: string;
+    /** A Direct Invite's seal author; absent for a link. */
+    sender?: string;
+    /** The fold resolves Channel permissions (Roles v2). */
+    rolesV2: boolean;
+    /** The fold's definition of this Channel, if any. */
+    channel?: { isPrivate: boolean; deleted: boolean };
+    authority: Pick<
+      ReadAdoptionAuthority,
+      "self" | "owner" | "permissions" | "manages" | "isBanned" | "isMember"
+    >;
+  },
+): BundleGrantVerdict {
+  if (grant.key.toLowerCase() === ctx.root.toLowerCase()) return "public";
+  if (ctx.channel && (!ctx.channel.isPrivate || ctx.channel.deleted)) {
+    return "refused";
+  }
+  const sender = ctx.sender?.toLowerCase();
+  const a = ctx.authority;
+  if (sender && sender !== a.owner && a.isBanned(sender)) return "refused";
+  if (!ctx.rolesV2) return "private";
+  if (!ctx.channel) return "refused";
+  if (!readerEntitled(a)) return "refused";
+  if (sender && !readDelivererCanServe({ deliverer: sender }, a)) {
+    return "refused";
+  }
+  return "private";
+}
+
+/**
  * Whether the epoch a read key is delivered at is one this reader may move
  * to: past the held one by at most 1024, no more than one past what its walk
  * reached ("taking only an epoch its rekey walk has reached or the one

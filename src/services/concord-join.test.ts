@@ -58,6 +58,13 @@ const dissolvedAt = vi.hoisted(() =>
   vi.fn(async (): Promise<number | undefined> => undefined),
 );
 vi.mock("@/services/concord-dissolution", () => ({ dissolvedAt }));
+const foldStoredControl = vi.hoisted(() => vi.fn());
+vi.mock("@/services/concord-state", async (importActual) => {
+  const actual =
+    await importActual<typeof import("@/services/concord-state")>();
+  foldStoredControl.mockImplementation(actual.foldStoredControl);
+  return { foldStoredControl };
+});
 const publishEvent = vi.hoisted(() =>
   vi.fn(async (_event: NostrEvent) => undefined),
 );
@@ -868,5 +875,77 @@ describe("joinFromInvite — authenticating the root (CORD-05 §1, §6)", () => 
       }),
     );
     expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST_LEGACY]);
+  });
+});
+
+describe("joinFromInvite — whose Channel keys it keeps (CORD-03 §5, CORD-05 §1)", () => {
+  afterEach(async () => {
+    await serve([await genesis()]);
+  });
+
+  const written = () =>
+    (publishedList().entries[0].current.channels ?? []).map((c) => c.id);
+
+  it("never stores a public grant (key = community_root) as a private key", async () => {
+    const pub = {
+      id: "aa".repeat(32),
+      key: bytesToHex(ROOT),
+      epoch: 0,
+      name: "general",
+    };
+    const priv = chan("bb".repeat(32), 1);
+    const outcome = await join(bundleOf({ channels: [pub, priv] }));
+    expect(written()).toEqual([priv.id]);
+    expect(outcome.refusedChannels).toBeUndefined();
+  });
+
+  it("drops the Channel keys a banned sender hands over, and keeps the join", async () => {
+    // "from a deliverer it says holds the key's Channel and hasn't banned"
+    const sender = getPublicKey(generateSecretKey());
+    await serve([
+      await genesis(),
+      await controlWrap({
+        vsk: VSK_BANLIST,
+        entityId: banlistLocator(CID),
+        content: [sender],
+        createdAtSecs: 1_700_000_001,
+      }),
+    ]);
+    const outcome = await joinFromInvite(
+      bundleOf({ channels: [chan("bb".repeat(32), 1)] }),
+      pubkey,
+      signer,
+      { pool, sender },
+    );
+    expect(outcome.refusedChannels).toBe(1);
+    expect(written()).toEqual([]);
+  });
+
+  it("refuses a catch-up bundle for a held Community whose Banlist names the reader", async () => {
+    // CORD-05 §6: "A recipient refuses a Direct Invite to a Community that has
+    // banned it" — a held one too.
+    loadStoredCommunities.mockResolvedValue([
+      {
+        id: CID,
+        idHex: bytesToHex(CID),
+        owner: OWNER,
+        ownerSalt: SALT,
+        root: ROOT,
+        rootEpoch: 0n,
+        heldRoots: [],
+        privateChannels: [],
+        relays: [relay.url],
+        name: "Test",
+      },
+    ]);
+    foldStoredControl.mockResolvedValueOnce({
+      ownerHex: OWNER,
+      banned: new Set([pubkey]),
+      channels: new Map(),
+    });
+    await expect(
+      join(bundleOf({ channels: [chan("bb".repeat(32), 1)] })),
+    ).rejects.toThrow(/banned/);
+    expect(publishEvent).not.toHaveBeenCalled();
   });
 });

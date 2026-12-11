@@ -440,6 +440,11 @@ export function channelPermissionsOf(
   }
 }
 
+/** Whether this fold resolves Channel permissions (a Roles v2 Community). */
+export function isRolesV2Fold(folded: FoldedControl): boolean {
+  return states.has(folded) && !!engine;
+}
+
 /**
  * CORD-03 §1: where this Channel's writes go. Defined while its Writers
  * ledger's newest moving entry is a writer entry, so a client posts at the
