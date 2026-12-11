@@ -190,7 +190,10 @@ function InviteRow({
   const mismatch = invite.standing === "mismatch";
   // CORD-03 §5: accepting it already refused the keys it still offers; the
   // same keys from the same sender would be refused again.
-  const refused = invite.standing === "catch-up" && !!invite.keysRefused;
+  // (Also while the vault re-read that follows a join still calls it "new".)
+  const refused =
+    !!invite.keysRefused &&
+    (invite.standing === "catch-up" || invite.standing === "new");
 
   return (
     <div
@@ -239,7 +242,7 @@ function InviteRow({
                 : mismatch
                   ? "This invite's keys do not match the community you already hold, so it is refused: a membership's base moves only by a rekey, never by a bundle."
                   : refused
-                    ? "These keys were not kept: the community's records do not show the sender may hand them to you."
+                    ? "These keys were not kept: the community's records do not show the sender may hand them to you. If those records change, the invite is offered again."
                     : invite.standing === "catch-up"
                       ? "You are in this community, and this bundle carries a private channel key you lack."
                       : "Verify these keys against the community's own records, keep them, and announce yourself in its guestbook."
