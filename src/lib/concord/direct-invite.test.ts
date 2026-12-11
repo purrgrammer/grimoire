@@ -13,6 +13,7 @@ import {
 } from "nostr-tools/pure";
 import type { NostrEvent } from "nostr-tools/pure";
 
+import { internalGiftWrapEvents } from "applesauce-common/helpers/gift-wrap";
 import { unwrapDirectInvite } from "./direct-invite";
 import { KIND_DIRECT_INVITE, KIND_WRAP } from "./kinds";
 
@@ -134,5 +135,35 @@ describe("unwrapDirectInvite", () => {
 
   it("yields nothing for a signer that cannot decrypt", async () => {
     expect(await unwrapDirectInvite(giftWrap(rumorOf()), {})).toBeUndefined();
+  });
+});
+
+describe("what opening a Direct Invite leaves behind", () => {
+  // The bundle carries a `community_root`. Opening must not leave its
+  // plaintext on the caller's wrap (an EventStore object that outlives the
+  // account) or in applesauce's module-level gift-wrap memory, which no
+  // logout can reach.
+  it("caches nothing on the caller's wrap", async () => {
+    const wrap = giftWrap(rumorOf({ content: '{"community_root":"SECRET"}' }));
+    const before = Object.getOwnPropertySymbols(wrap).length;
+    expect(await unwrapDirectInvite(wrap, signer)).toBeDefined();
+    expect(Object.getOwnPropertySymbols(wrap)).toHaveLength(before);
+  });
+
+  it("leaves neither the seal nor the rumor in the gift-wrap memory", async () => {
+    const rumor = rumorOf({ content: '{"community_root":"SECRET"}' });
+    expect(await unwrapDirectInvite(giftWrap(rumor), signer)).toBeDefined();
+    expect(internalGiftWrapEvents.getEvent(rumor.id!)).toBeUndefined();
+    expect(
+      internalGiftWrapEvents
+        .getByFilters({ kinds: [13], authors: [inviterPk] })
+        .some((e) => e.content.length > 0),
+    ).toBe(false);
+  });
+
+  it("keeps the Armada id-less rumor out of it too", async () => {
+    const { id, ...idless } = rumorOf({ content: '{"community_root":"S2"}' });
+    expect(await unwrapDirectInvite(giftWrap(idless), signer)).toBeDefined();
+    expect(internalGiftWrapEvents.getEvent(id!)).toBeUndefined();
   });
 });

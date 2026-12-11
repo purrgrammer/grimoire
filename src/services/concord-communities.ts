@@ -47,10 +47,7 @@ import {
   initGroupKeyPersistence,
 } from "@/lib/concord/group-key-persist";
 import { registerStreamKeys } from "@/lib/concord/stream-auth";
-import {
-  clearWriterKeys,
-  pruneWriterKeys,
-} from "@/services/concord-writer-keys";
+import { pruneWriterKeys } from "@/services/concord-writer-keys";
 import type { Community } from "@/lib/concord/types";
 import { requestEvents } from "@/lib/relay-subscription";
 import {
@@ -63,8 +60,8 @@ import { invalidateChannelDirectory } from "@/services/concord-channel-directory
 import { resetNotifPrefsMemory } from "@/services/concord-notif-prefs";
 import { resetConcordPrefs } from "@/services/concord-prefs";
 import { resetDraftCache } from "@/services/chat-drafts";
-import { clearReads } from "@/services/concord-reads";
 import db, { type ConcordCommunityRow } from "@/services/db";
+import { wipeConcordTables } from "@/services/logout-concord-wipe";
 import eventStore from "@/services/event-store";
 import { startConcordStreamAuth } from "@/services/concord-stream-auth";
 import { resetDissolutionMemory } from "@/services/concord-dissolution";
@@ -632,51 +629,9 @@ export function registerControlAddresses(communities: Community[]): void {
  * — otherwise one logout takes the other account's history with it.
  */
 export async function clearCommunities(pubkey: string): Promise<void> {
-  // allSettled, NOT all, and NOT sequential awaits: a rejection anywhere in a
-  // `Promise.all` — or a throw from an earlier `await` — abandons every wipe
-  // after it, which on a wipe is precisely backwards. One table erroring would
-  // silently leave the rest full. Every table gets its attempt, and whatever
-  // failed is reported rather than swallowed.
-  const wipes = await Promise.allSettled([
-    db.concordCommunities.where("pubkey").equals(pubkey).delete(),
-    // Adoptions hold decrypted roots and channel keys of their own — leaving
-    // them behind would keep this account's key material after the vault is
-    // gone.
-    clearAdoptions(pubkey),
-    // Writer and certifier secrets (CORD-03 §1): key material too.
-    clearWriterKeys(pubkey),
-    // Decrypted rumors, control snapshots, parked wraps, and every cursor,
-    // fold, seen-memo, dissolution verdict and notification level in
-    // `concordKv`. The table is emptied WHOLE and is treated as Concord-owned,
-    // which the notification levels now qualify rather than contradict: their
-    // keys carry a protocol so a NIP-29 container cannot collide with a
-    // community, but the rows still live here and a Concord logout still takes
-    // them. A family that must outlive one needs its own table, not a
-    // different key.
-    db.concordRumors.clear(),
-    db.concordSnapshots.clear(),
-    db.concordPendingWraps.clear(),
-    db.concordKv.clear(),
-    // Read state is account-scoped, so unlike the rest of these it can be
-    // deleted for the account that left and nobody else. It says which channels
-    // this person was reading and when they last looked.
-    clearReads(pubkey),
-    // Queued sends and half-typed drafts are the most plainly personal rows
-    // here: prose this account WROTE, that no relay has even seen. Both are
-    // account-scoped — the outbox by column, the drafts by key prefix, since
-    // the account is the first segment of a draft's key. Written out here
-    // rather than called through their own services, which would import this
-    // module back and close a cycle around the community loader.
-    db.concordOutbox.where("pubkey").equals(pubkey).delete(),
-    db.chatDrafts.where("key").startsWith(`${pubkey}:`).delete(),
-  ]);
-  const failed = wipes.filter((r) => r.status === "rejected");
-  if (failed.length > 0) {
-    console.warn(
-      "[concord] some tables survived the logout wipe:",
-      failed.map((r) => r.reason),
-    );
-  }
+  // The tables: the same wipe the user menu runs statically, so a logout
+  // that cannot load this chunk still forgets the account's keys.
+  await wipeConcordTables(pubkey);
   // In-memory, and outliving the tables otherwise: the derivation memo holds
   // stream secrets, and the sweep memos hold wrap ids from the account that
   // just left.

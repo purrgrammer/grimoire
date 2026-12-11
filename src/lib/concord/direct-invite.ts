@@ -25,6 +25,10 @@ import {
   readDirectInviteRumor,
   unlockDirectInvite,
 } from "@applesauce/concord/helpers";
+import {
+  getGiftWrapSeal,
+  internalGiftWrapEvents,
+} from "applesauce-common/helpers/gift-wrap";
 import type { NostrEvent } from "nostr-tools/pure";
 
 import { KIND_DIRECT_INVITE, KIND_WRAP } from "@/lib/concord/kinds";
@@ -77,29 +81,55 @@ export async function unwrapDirectInvite(
 ): Promise<UnwrappedInvite | undefined> {
   const nip44 = signer.nip44;
   if (giftWrap.kind !== KIND_WRAP || !nip44) return undefined;
+  // A throwaway copy, never the caller's object: applesauce caches each layer's
+  // plaintext on the wrap it opened (and the wraps come from the shared
+  // EventStore, which outlives the account), and the bundle inside carries a
+  // `community_root`. The copy's caches die with it.
+  const wrap: NostrEvent = { ...giftWrap };
   try {
-    await unlockDirectInvite(giftWrap, {
+    await unlockDirectInvite(wrap, {
       nip44: {
         // Receiving never encrypts; the signer surface here is decrypt-only.
         encrypt: () => Promise.reject(new Error("decrypt-only signer")),
         decrypt: (pubkey, ciphertext) => nip44.decrypt(pubkey, ciphertext),
       },
     });
+    const rumor = readDirectInviteRumor(wrap);
+    if (!rumor) return undefined;
+    return {
+      rumor: {
+        kind: rumor.kind,
+        content: rumor.content,
+        tags: rumor.tags,
+        created_at: rumor.created_at,
+        pubkey: rumor.pubkey,
+      },
+      sender: rumor.pubkey,
+    };
   } catch {
     return undefined;
+  } finally {
+    forgetOpenedLayers(wrap);
   }
-  const rumor = readDirectInviteRumor(giftWrap);
-  if (!rumor) return undefined;
-  return {
-    rumor: {
-      kind: rumor.kind,
-      content: rumor.content,
-      tags: rumor.tags,
-      created_at: rumor.created_at,
-      pubkey: rumor.pubkey,
-    },
-    sender: rumor.pubkey,
-  };
+}
+
+/**
+ * Evict what opening a wrap left in applesauce's module-level
+ * `internalGiftWrapEvents`: an unbounded memory a logout cannot reach, holding
+ * the seal and the rumor in cleartext (`dm-inbox.ts` `discardPlaintext` does
+ * the same for direct messages). The rumor goes by id, since evicting the seal
+ * does not reach it. Never throws.
+ */
+function forgetOpenedLayers(wrap: NostrEvent): void {
+  try {
+    const seal = getGiftWrapSeal(wrap);
+    if (!seal) return;
+    const rumorId = readDirectInviteRumor(wrap)?.id;
+    if (rumorId) internalGiftWrapEvents.remove(rumorId);
+    internalGiftWrapEvents.remove(seal);
+  } catch {
+    // Nothing opened, so nothing was kept.
+  }
 }
 
 /**
