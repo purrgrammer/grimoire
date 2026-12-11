@@ -18,11 +18,13 @@ import {
   decodeWrappedBaseKey,
   decodeWrappedKey,
   findBlob,
+  findBlobs,
   groupRotations,
   lowerKeyWins,
   myLocator,
   parseRekey,
   rekeyScopeId,
+  retirementSecond,
   ROOT_SCOPE_HEX,
   rotationExcludesMe,
   rotationPublishedAtMs,
@@ -179,9 +181,15 @@ describe("decodeWrappedBaseKey", () => {
   it("refuses a staff blob whose control_root does not derive to its control_pk", () => {
     // CORD-02 §5: refuse the pair WHOLE rather than adopt a plane split from
     // its own readers.
-    const plain = encodeWrappedBaseKey(2n, newRoot, random32(), controlRoot);
+    const other = controlSignerGroupKey(random32(), communityId, 2n).pk;
+    const plain = encodeWrappedBaseKey(
+      2n,
+      newRoot,
+      Uint8Array.from(Buffer.from(other, "hex")),
+      controlRoot,
+    );
     expect(() => decodeWrappedBaseKey(plain, communityId, 2n)).toThrow(
-      /control_root/,
+      /pair mismatch/,
     );
   });
 
@@ -194,7 +202,7 @@ describe("decodeWrappedBaseKey", () => {
     for (const width of [0, 71, 73, 103, 105, 120, 135]) {
       expect(() =>
         decodeWrappedBaseKey(new Uint8Array(width), communityId, 2n),
-      ).toThrow(/bytes/);
+      ).toThrow(/width/);
     }
   });
 
@@ -595,5 +603,130 @@ describe("lowerKeyWins", () => {
     const high = new Uint8Array(32).fill(2);
     expect(bytesToHex(lowerKeyWins(low, high))).toBe(bytesToHex(low));
     expect(bytesToHex(lowerKeyWins(high, low))).toBe(bytesToHex(low));
+  });
+});
+
+// ── Plan item 4b: the library's codec, with the guards the spec asks for ────
+
+describe("parseRekey guards over the library's parser", () => {
+  const base = {
+    rotator,
+    scopeIdHex: ROOT_SCOPE_HEX,
+    newEpoch: 2n,
+    prevEpoch: 1n,
+    prevCommit: "cc".repeat(32),
+  };
+
+  it("never reads a delivery as a rotation, whatever else it carries (CORD-06 §1)", () => {
+    // "A 3303 rumor carrying ["delivery", "<form>"] … is never a rotation: it
+    // doesn't advance an epoch, and nothing it omits removes anyone". One
+    // dressed with the rotation tags must not group into a set.
+    for (const form of ["access", "history", "a-form-from-the-future"]) {
+      expect(() =>
+        parseRekey(rekeyEvent({ ...base, tags: [["delivery", form]] })),
+      ).toThrow();
+    }
+  });
+
+  it("refuses an epoch or chunk number that is not canonical decimal", () => {
+    const retag = (name: string, values: string[]) => {
+      const event = rekeyEvent(base);
+      return {
+        ...event,
+        tags: event.tags.map((t) => (t[0] === name ? [name, ...values] : t)),
+      };
+    };
+    expect(() => parseRekey(retag("newepoch", ["02"]))).toThrow(/epoch/);
+    expect(() => parseRekey(retag("prevepoch", ["01"]))).toThrow(/epoch/);
+    expect(() => parseRekey(retag("chunk", ["01", "1"]))).toThrow(/chunk/);
+  });
+});
+
+describe("groupRotations guards over the library's grouping", () => {
+  const commit = "cc".repeat(32);
+  const grant = "dd".repeat(32);
+  const chunk = (c: [number, number], vac?: string[]) =>
+    parseRekey(
+      rekeyEvent({
+        rotator,
+        scopeIdHex: ROOT_SCOPE_HEX,
+        newEpoch: 2n,
+        prevEpoch: 1n,
+        prevCommit: commit,
+        chunk: c,
+        vac,
+      }),
+    );
+
+  it("keeps EVERY chunk's citation, not the first chunk's (CORD-06 §2, §3)", () => {
+    // "A non-owner rotation without a vac, or citing a Grant not yet synced,
+    // waits": the caller must be able to judge each chunk's.
+    const [set] = groupRotations([
+      chunk([1, 2], ["vac", grant, "1", "ab".repeat(32)]),
+      chunk([2, 2], ["vac", grant, "9", "ab".repeat(32)]),
+    ]);
+    expect(set.authorities.map((a) => a?.version)).toEqual([1n, 9n]);
+    const [uncited] = groupRotations([
+      chunk([1, 2], ["vac", grant, "1", "ab".repeat(32)]),
+      chunk([2, 2]),
+    ]);
+    expect(uncited.authorities).toContain(undefined);
+  });
+
+  it("completes a set whose chunks cite two editions of a Grant", () => {
+    // The spec asks for identical CONTINUITY fields, and for each citation to
+    // be satisfied. The library calls differing `vac` an inconsistency and
+    // never completes the set.
+    const [set] = groupRotations([
+      chunk([1, 2], ["vac", grant, "1", "ab".repeat(32)]),
+      chunk([2, 2], ["vac", grant, "2", "ef".repeat(32)]),
+    ]);
+    expect(set.inconsistencies).toContain("vac");
+    expect(set.complete).toBe(true);
+  });
+
+  it("never completes a set whose chunks disagree on prevepoch", () => {
+    // "all chunks of one rotation carrying identical continuity fields"
+    // (CORD-06 §2). `parseRekey` pins prevepoch to newepoch − 1, so this takes
+    // a chunk that bypassed it.
+    const [set] = groupRotations([
+      chunk([1, 2]),
+      { ...chunk([2, 2]), prevEpoch: 0n },
+    ]);
+    expect(set.consistent).toBe(false);
+    expect(set.complete).toBe(false);
+  });
+
+  it("finds every blob at one locator across chunks claiming one index", () => {
+    const at = (wrapped: string) =>
+      parseRekey(
+        rekeyEvent({
+          rotator,
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: 2n,
+          prevEpoch: 1n,
+          prevCommit: commit,
+          blobs: [{ locator: "aa".repeat(32), wrapped }],
+        }),
+      );
+    const [set] = groupRotations([at("first"), at("second")]);
+    expect(
+      findBlobs(set, "aa".repeat(32))
+        .map((b) => b.wrapped)
+        .sort(),
+    ).toEqual(["first", "second"]);
+  });
+});
+
+describe("retirementSecond", () => {
+  it("is the rotation's publish time in seconds", () => {
+    expect(retirementSecond(1_700_000_000_999)).toBe(1_700_000_000);
+  });
+
+  it("puts no cutoff on a rotation carrying no usable time", () => {
+    // A cutoff of 0 would refuse everything ever sealed under the old key.
+    expect(retirementSecond(0)).toBeUndefined();
+    expect(retirementSecond(-5)).toBeUndefined();
+    expect(retirementSecond(Number.NaN)).toBeUndefined();
   });
 });
