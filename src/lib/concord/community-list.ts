@@ -776,8 +776,20 @@ function asCutoff(v: unknown): number | undefined {
  *   only on the community's own relays, so the parameter simply does not exist
  *   here and the mistake is unrepresentable.
  */
+export interface RehydrateOptions {
+  /**
+   * The read cutoff (epoch-seconds) for a Private Channel key held only in the
+   * List's `seed`. The List records no rotation time, so the caller supplies
+   * the moment this device first saw the key, the same rule a rotation this
+   * client adopts itself gets (`retiredAt` at adoption). Without it the key
+   * decodes uncapped, and a former keyholder's later posts would read live.
+   */
+  seedCutoff?: (channelIdHex: string, epoch: bigint) => number | undefined;
+}
+
 export function rehydrateCommunity(
   entry: CommunityListEntry,
+  options: RehydrateOptions = {},
 ): Community | undefined {
   const jm = entry.current;
   try {
@@ -905,16 +917,23 @@ export function rehydrateCommunity(
         const epoch = BigInt(ch.epoch);
         // The seed's key for this Channel, when it is from an earlier channel
         // epoch than any held here (CORD-02 §8, the backfill anchor). Taken
-        // through the same cuts as `current`, so a floor still revokes it. No
-        // `retiredAt`: the List records no rotation time, so it decodes
-        // uncapped, as a prior retired before cutoffs were recorded does.
+        // through the same cuts as `current`, so a floor still revokes it. Its
+        // read cutoff comes from the caller (`seedCutoff`): the List records no
+        // rotation time.
         const seedKey = seedChannelKeys.get(String(ch.id).toLowerCase());
         if (
           seedKey &&
           seedKey.epoch < epoch &&
           !priors.some((p) => p.epoch === seedKey.epoch)
         ) {
-          priors.push(seedKey);
+          const retiredAt = options.seedCutoff?.(
+            ext32(ch.id) ?? String(ch.id).toLowerCase(),
+            seedKey.epoch,
+          );
+          priors.push({
+            ...seedKey,
+            ...(retiredAt !== undefined ? { retiredAt } : {}),
+          });
         }
         privateChannels.push({
           id: hex32(ch.id),

@@ -38,6 +38,7 @@ vi.mock("@/services/concord-communities", () => ({
   syncCommunities,
   loadStoredCommunities,
   mirroredMembershipCount: vi.fn(async () => 0),
+  confirmNoListFragments: vi.fn(async () => true),
 }));
 const publishEvent = vi.hoisted(() =>
   vi.fn(async (_event: NostrEvent) => undefined),

@@ -49,7 +49,10 @@ import {
 import { registerStreamKeys } from "@/lib/concord/stream-auth";
 import { pruneWriterKeys } from "@/services/concord-writer-keys";
 import type { Community } from "@/lib/concord/types";
-import { requestEvents } from "@/lib/relay-subscription";
+import {
+  requestEvents,
+  requestEventsWithOutcome,
+} from "@/lib/relay-subscription";
 import {
   applyAdoption,
   clearAdoptions,
@@ -188,6 +191,32 @@ async function fetchListEvents(
     }
   }
   return newest;
+}
+
+/**
+ * Whether this member provably has NO §8 fragment: a read every relay finished
+ * (EOSE from each, none timed out or refused) that found none.
+ *
+ * Opening the fragment generation writes fragment "0" with `frags: 1`, which
+ * would overwrite an unseen fragment 0 and push every other fragment out of
+ * range for every reader. "Nothing came back" is not "nothing is there"
+ * (§8: absence is never a fact), so that write waits for proof.
+ */
+export async function confirmNoListFragments(pubkey: string): Promise<boolean> {
+  const filter = {
+    kinds: [KIND_COMMUNITY_LIST],
+    authors: [pubkey],
+    limit: MAX_FRAGMENTS,
+  };
+  const { relays } = await selectRelaysForFilter(eventStore, filter);
+  if (relays.length === 0) return false;
+  const outcome = await requestEventsWithOutcome(relays, [filter]);
+  const results = Object.values(outcome.relays);
+  return (
+    outcome.events.length === 0 &&
+    results.length > 0 &&
+    results.every((r) => r === "eose")
+  );
 }
 
 async function decryptList(
@@ -359,8 +388,27 @@ export async function loadStoredCommunities(
   ]);
   const out: Community[] = [];
   const spent: string[] = [];
+  // Seed-only Private Channel keys get the moment this device first saw them
+  // as their read cutoff, persisted so it never moves later (see
+  // `RehydrateOptions.seedCutoff`).
+  const cutoffKey = `concordSeedCutoffs:${pubkey}`;
+  const cutoffs = await db.concordKv
+    .get(cutoffKey)
+    .then((row) => (row?.value ?? {}) as Record<string, number>)
+    .catch(() => ({}) as Record<string, number>);
+  let cutoffsChanged = false;
+  const now = Math.floor(Date.now() / 1000);
   for (const row of rows) {
-    const rehydrated = rehydrateCommunity(row.entry as CommunityListEntry);
+    const rehydrated = rehydrateCommunity(row.entry as CommunityListEntry, {
+      seedCutoff: (channelIdHex, epoch) => {
+        const key = `${row.idHex}:${channelIdHex}:${epoch}`;
+        if (typeof cutoffs[key] !== "number") {
+          cutoffs[key] = now;
+          cutoffsChanged = true;
+        }
+        return cutoffs[key];
+      },
+    });
     if (!rehydrated) continue;
     // Layer on anything this device adopted from a rotation the list has not
     // caught up with yet. A row the list HAS caught up with is spent — dropped
@@ -373,6 +421,11 @@ export async function loadStoredCommunities(
     out.push(community);
   }
   for (const idHex of spent) void clearAdoptions(pubkey, idHex);
+  if (cutoffsChanged) {
+    await db.concordKv
+      .put({ key: cutoffKey, value: cutoffs })
+      .catch(() => undefined);
+  }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 

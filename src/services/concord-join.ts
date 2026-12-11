@@ -56,6 +56,7 @@ import type { StreamSigner } from "@/lib/concord/stream";
 import { capRelays, type PrivateChannelKey } from "@/lib/concord/types";
 import {
   loadStoredCommunities,
+  confirmNoListFragments,
   mirroredMembershipCount,
   readListSlotsForWrite,
   syncCommunities,
@@ -122,6 +123,12 @@ interface ListWrite {
    * refused join. They stay readable in the retired List either way.
    */
   ifTooLarge?: CommunityList;
+  /**
+   * Opens the fragment generation (fragment "0", `frags: 1`) because no
+   * fragment was read. Published only once a complete read proves none exists
+   * ({@link confirmNoListFragments}).
+   */
+  opensGeneration?: true;
 }
 
 /**
@@ -165,7 +172,12 @@ function planWrites(
   const justJoined: CommunityList = { entries: [entry], tombstones: [] };
   if (slots.length === 0) {
     return [
-      { kind: KIND_COMMUNITY_LIST, d: "0", list: { ...justJoined, frags: 1 } },
+      {
+        kind: KIND_COMMUNITY_LIST,
+        d: "0",
+        list: { ...justJoined, frags: 1 },
+        opensGeneration: true,
+      },
     ];
   }
 
@@ -202,6 +214,7 @@ function planWrites(
         d: "0",
         list: { ...withJoined(mergeCommunityLists(ranked)), frags: 1 },
         ifTooLarge: { entries: [joined], tombstones: [], frags: 1 },
+        opensGeneration: true,
       },
     ];
   }
@@ -312,6 +325,7 @@ function planLeave(
         frags: 1,
       },
       ifTooLarge: { ...withLeft(EMPTY_LIST), frags: 1 },
+      opensGeneration: true,
     },
   ];
 }
@@ -365,8 +379,17 @@ export async function writeMembership(
   const fits = (event: NostrEvent) =>
     utf8.encode(JSON.stringify(event)).length <= LIST_MAX_BYTES;
 
+  const plan = planWrites(slots, change, communityId);
+  if (
+    plan.some((write) => write.opensGeneration) &&
+    !(await confirmNoListFragments(pubkey))
+  ) {
+    throw new JoinError(
+      "Your Community List could not be confirmed on your relays (one did not answer), so nothing was written. Try again.",
+    );
+  }
   const signed: NostrEvent[] = [];
-  for (const write of planWrites(slots, change, communityId)) {
+  for (const write of plan) {
     let event = await sign(write, write.list);
     if (!fits(event) && write.ifTooLarge) {
       event = await sign(write, write.ifTooLarge);

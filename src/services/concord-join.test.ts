@@ -45,6 +45,7 @@ import { startMockRelay, type MockRelay } from "@/test/mock-relay";
 
 const readListSlotsForWrite = vi.hoisted(() => vi.fn());
 const mirroredMembershipCount = vi.hoisted(() => vi.fn(async () => 0));
+const confirmNoListFragments = vi.hoisted(() => vi.fn(async () => true));
 const syncCommunities = vi.hoisted(() => vi.fn(async () => ({})));
 const loadStoredCommunities = vi.hoisted(() =>
   vi.fn(async (): Promise<Community[]> => []),
@@ -52,6 +53,7 @@ const loadStoredCommunities = vi.hoisted(() =>
 vi.mock("@/services/concord-communities", () => ({
   readListSlotsForWrite,
   mirroredMembershipCount,
+  confirmNoListFragments,
   syncCommunities,
   loadStoredCommunities,
 }));
@@ -231,6 +233,8 @@ beforeEach(() => {
   readListSlotsForWrite.mockResolvedValue({ slots: [], unreadable: 0 });
   mirroredMembershipCount.mockReset();
   mirroredMembershipCount.mockResolvedValue(0);
+  confirmNoListFragments.mockReset();
+  confirmNoListFragments.mockResolvedValue(true);
   loadStoredCommunities.mockReset();
   loadStoredCommunities.mockResolvedValue([]);
   dissolvedAt.mockReset();
@@ -284,6 +288,14 @@ describe("joinFromInvite", () => {
     readListSlotsForWrite.mockResolvedValue({ slots: [], unreadable: 0 });
     mirroredMembershipCount.mockResolvedValue(3);
     await expect(join(bundleOf())).rejects.toThrow(/could not be read/);
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it("never opens fragment 0 without a complete read proving no fragment exists (§8: absence is never a fact)", async () => {
+    // An unseen fragment 0 would be overwritten and fragments 1.. pushed out
+    // of range by `frags: 1`: an unanswered relay is not an empty one.
+    confirmNoListFragments.mockResolvedValue(false);
+    await expect(join(bundleOf())).rejects.toThrow(/could not be confirmed/);
     expect(publishEvent).not.toHaveBeenCalled();
   });
 

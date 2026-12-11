@@ -411,6 +411,28 @@ describe("rehydrateCommunity and the seed (CORD-02 §8, the backfill anchor)", (
     ).toEqual([[1n, seedKey]]);
   });
 
+  it("caps a seed key at the caller's cutoff, so a former keyholder's later posts don't read live", () => {
+    const current = makeJoinMaterial({
+      root_epoch: 1,
+      channels: [chan(ch, 2, "6".repeat(64))],
+    });
+    const seed = {
+      ...current,
+      root_epoch: 0,
+      community_root: bytesToHex(random32()),
+      channels: [chan(ch, 1, seedKey)],
+    };
+    const asked: Array<[string, bigint]> = [];
+    const c = rehydrateCommunity(entryOf(current, { seed }), {
+      seedCutoff: (id, epoch) => {
+        asked.push([id, epoch]);
+        return 1_700_000_000;
+      },
+    })!;
+    expect(asked).toEqual([[ch, 1n]]);
+    expect(c.privateChannels[0].priors?.[0].retiredAt).toBe(1_700_000_000);
+  });
+
   it("lets a channel cut revoke the seed's key as it revokes current's", () => {
     const c = withSeed([{ id: ch, epoch: 2 }]);
     expect(c.privateChannels[0].priors ?? []).toEqual([]);
