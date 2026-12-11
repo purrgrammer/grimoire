@@ -9,12 +9,12 @@
  *     reader consumes. This Community never published `@everyone`, so this is
  *     grimoire's OWN legacy-Roster fold, not the library's Roles v2 one;
  *   - the library's `foldControl` (`@applesauce/concord/helpers`), at the
- *     version pinned in package.json (0.3.0).
+ *     version pinned in package.json (0.4.0).
  *
  * Both are projected onto one neutral shape (roles, holders, banlist,
  * channels, metadata, invite links) and compared. Nicknames are compared
  * only on grimoire's side here: the library's nickname fold
- * (`foldGuestbookPolicy`) is not exported from `/helpers` at 0.3.0, so there
+ * (`foldGuestbookPolicy`) is not exported from `/helpers` at 0.3.0 or 0.4.0, so there
  * is no public library entry point to diff against.
  *
  * The fixture's secret keys are THROWAWAY keys from a local-relay run (see
@@ -216,7 +216,7 @@ beforeEach(() => {
   _resetControlMemosForTests();
 });
 
-describe("grimoire foldControlState vs @applesauce/concord foldControl (pinned 0.3.0), CLI 0.4.0 editions", () => {
+describe("grimoire foldControlState vs @applesauce/concord foldControl (pinned 0.4.0), CLI 0.4.0 editions", () => {
   it.each(["alice", "bob"] as const)(
     "as %s: identical roles, holders, banlist, channels, metadata, invite links",
     async (who) => {
