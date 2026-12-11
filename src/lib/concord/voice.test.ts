@@ -19,7 +19,12 @@ import {
   canonicalOrigin,
   foldVoicePresence,
   heartbeatDelayMs,
+  inCallCount,
   KIND_HTTP_AUTH,
+  newcomerAnswerDelayMs,
+  newerPresence,
+  presenceInWindow,
+  presenceNewcomers,
   migrationTarget,
   orderBrokers,
   parsePresence,
@@ -57,14 +62,28 @@ function opened(over: Partial<OpenedEvent> = {}): OpenedEvent {
 }
 
 function entry(over: Partial<VoicePresenceEntry> = {}): VoicePresenceEntry {
+  const ms = over.ms ?? 1_000_000;
   return {
     author: "b".repeat(64),
     status: "joined",
     identity: "PA-abc",
-    ms: 1_000_000,
+    ms,
+    // Arrived the moment it was stamped unless a test says otherwise.
+    arrived: ms,
     rumorId: "a".repeat(64),
     ...over,
   };
+}
+
+const ENDPOINT = "c".repeat(64);
+function irohTags(endpoint: string = ENDPOINT): string[][] {
+  return [
+    ["channel", bytesToHex(CHANNEL)],
+    ["epoch", "0"],
+    ["transport", "iroh"],
+    ["endpoint", endpoint],
+    ["relay", "https://relay.iroh.example"],
+  ];
 }
 
 describe("origins (§5)", () => {
@@ -174,7 +193,7 @@ describe("presence parsing (§4)", () => {
     expect(p?.identity).toBeUndefined();
   });
 
-  it("rejects a joined with no identity — it claims no SFU participant", () => {
+  it("rejects a joined naming neither an identity nor a transport", () => {
     expect(
       parsePresence(
         opened({
@@ -302,15 +321,24 @@ describe("the presence fold (§4)", () => {
     expect(fold.present[0].identity).toBe("new");
   });
 
-  it("breaks an equal-ms tie on the lower rumor id", () => {
-    const fold = foldVoicePresence(
-      [
-        entry({ ms: now, identity: "z", rumorId: "f".repeat(64) }),
-        entry({ ms: now, identity: "a", rumorId: "0".repeat(64) }),
-      ],
-      now,
-    );
-    expect(fold.present[0].identity).toBe("a");
+  it("keeps the held presence on an equal ms, even a lower rumor id (§4)", () => {
+    // §4: "one dated no later than the presence a receiver holds for its
+    // author changes nothing".
+    const held = entry({ ms: now, identity: "z", rumorId: "f".repeat(64) });
+    const tie = entry({ ms: now, identity: "a", rumorId: "0".repeat(64) });
+    expect(newerPresence(tie, held)).toBe(false);
+    expect(foldVoicePresence([held, tie], now).present[0].identity).toBe("z");
+    expect(newerPresence(entry({ ms: now + 1 }), held)).toBe(true);
+    expect(newerPresence(entry({ ms: now - 1 }), held)).toBe(false);
+  });
+
+  it("times staleness from arrival, not from the author's stamp (§4)", () => {
+    // A member whose clock runs two minutes behind, heartbeating on time.
+    const slow = entry({ ms: now - 120_000, arrived: now - 1_000 });
+    expect(foldVoicePresence([slow], now).present).toHaveLength(1);
+    // And one stamped "now" that arrived over 90s ago is stale.
+    const old = entry({ ms: now, arrived: now - VOICE_STALE_MS - 1 });
+    expect(foldVoicePresence([old], now).present).toHaveLength(0);
   });
 
   it("ages a joined out after three missed heartbeats", () => {
@@ -368,6 +396,182 @@ describe("the presence fold (§4)", () => {
       now,
     );
     expect(verifiedAuthorOf(fold, "PA-x")).toBe("1".repeat(64));
+  });
+});
+
+describe("the §4 presence window", () => {
+  const now = 10_000_000;
+  it("drops a presence more than 60s ahead or 5 minutes behind our clock", () => {
+    expect(presenceInWindow(now + 60_000, now)).toBe(true);
+    expect(presenceInWindow(now + 60_001, now)).toBe(false);
+    expect(presenceInWindow(now - 300_000, now)).toBe(true);
+    expect(presenceInWindow(now - 300_001, now)).toBe(false);
+  });
+});
+
+describe("muted, deafened and video tags (§4)", () => {
+  it("reads muted, and deafened as muted too", () => {
+    const muted = parsePresence(
+      opened({ tags: [...identityTags("PA-abc"), ["muted"]] }),
+    );
+    expect(muted).toMatchObject({ muted: true, deafened: false });
+    const deaf = parsePresence(
+      opened({ tags: [...identityTags("PA-abc"), ["deafened"]] }),
+    );
+    expect(deaf).toMatchObject({ muted: true, deafened: true });
+    expect(parsePresence(opened())).toMatchObject({
+      muted: false,
+      deafened: false,
+      video: [],
+    });
+  });
+
+  it("reads screen and camera, ignoring an unknown video value", () => {
+    const p = parsePresence(
+      opened({
+        tags: [
+          ...identityTags("PA-abc"),
+          ["video", "screen"],
+          ["video", "camera"],
+          ["video", "hologram"],
+          ["video", "screen"],
+        ],
+      }),
+    );
+    expect(p?.video).toEqual(["camera", "screen"]);
+  });
+
+  it("carries them into the fold", () => {
+    const fold = foldVoicePresence(
+      [entry({ deafened: true, muted: true, video: ["screen"] })],
+      1_000_000,
+    );
+    expect(fold.present[0]).toMatchObject({
+      muted: true,
+      deafened: true,
+      video: ["screen"],
+    });
+  });
+});
+
+describe("transports grimoire doesn't speak (§4 Transports)", () => {
+  it("keeps an iroh joined, with its endpoint, in place of identity", () => {
+    const p = parsePresence(opened({ tags: irohTags() }));
+    expect(p).toMatchObject({
+      status: "joined",
+      transport: "iroh",
+      endpoint: ENDPOINT,
+    });
+    expect(p?.identity).toBeUndefined();
+  });
+
+  it("reads the endpoint hex in either case", () => {
+    const p = parsePresence(opened({ tags: irohTags("AB".repeat(32)) }));
+    expect(p?.endpoint).toBe("ab".repeat(32));
+  });
+
+  it("drops an iroh joined whose endpoint isn't 64 hex digits", () => {
+    expect(parsePresence(opened({ tags: irohTags("ab".repeat(31)) }))).toBe(
+      null,
+    );
+    expect(parsePresence(opened({ tags: irohTags("zz".repeat(32)) }))).toBe(
+      null,
+    );
+    const noEndpoint = irohTags().filter((t) => t[0] !== "endpoint");
+    expect(parsePresence(opened({ tags: noEndpoint }))).toBeNull();
+  });
+
+  it("keeps a joined on a transport nobody here knows", () => {
+    const p = parsePresence(
+      opened({
+        tags: [
+          ["channel", bytesToHex(CHANNEL)],
+          ["epoch", "0"],
+          ["transport", "carrier-pigeon"],
+        ],
+      }),
+    );
+    expect(p).toMatchObject({ status: "joined", transport: "carrier-pigeon" });
+  });
+
+  it("folds them as in the call elsewhere: no SFU claim, no broker hint", () => {
+    const now = 1_000_000;
+    const iroh = parsePresence(
+      opened({
+        author: "1".repeat(64),
+        ms: now,
+        tags: [...irohTags(), ["identity", "PA-stolen"], ["muted"]],
+      }),
+      now,
+    )!;
+    const fold = foldVoicePresence([iroh, entry({ ms: now })], now);
+    expect(fold.present.map((p) => p.author)).toEqual(["b".repeat(64)]);
+    expect(fold.elsewhere).toEqual([
+      expect.objectContaining({
+        author: "1".repeat(64),
+        transport: "iroh",
+        endpoint: ENDPOINT,
+        muted: true,
+      }),
+    ]);
+    // An iroh presence vouches for no SFU identity, even one it names.
+    expect(fold.claims.has("PA-stolen")).toBe(false);
+    expect(inCallCount(fold)).toBe(2);
+    // Nor is it a §5 broker hint.
+    expect(rendezvousCandidates(ROOM.pk, { ...fold, present: [] }, [])).toEqual(
+      [],
+    );
+  });
+
+  it("ages an elsewhere member out like any other", () => {
+    const now = 1_000_000;
+    const iroh = parsePresence(
+      opened({ tags: irohTags() }),
+      now - VOICE_STALE_MS - 1,
+    )!;
+    expect(foldVoicePresence([iroh], now).elsewhere).toEqual([]);
+  });
+});
+
+describe("answering newcomers (§4)", () => {
+  const now = 1_000_000;
+  const SELF = "9".repeat(64);
+  it("names an author not held, or one on a new identity or endpoint", () => {
+    const prev = foldVoicePresence(
+      [
+        entry({ author: "1".repeat(64), identity: "PA-1", ms: now }),
+        entry({ author: SELF, identity: "PA-self", ms: now }),
+      ],
+      now,
+    );
+    const next = foldVoicePresence(
+      [
+        entry({ author: "1".repeat(64), identity: "PA-1b", ms: now + 1 }),
+        entry({ author: "2".repeat(64), identity: "PA-2", ms: now }),
+        entry({ author: SELF, identity: "PA-self", ms: now }),
+        {
+          ...entry({ author: "3".repeat(64), ms: now }),
+          identity: undefined,
+          transport: "iroh",
+          endpoint: ENDPOINT,
+        },
+      ],
+      now,
+    );
+    expect(presenceNewcomers(prev, next, SELF).sort()).toEqual([
+      "1".repeat(64),
+      "2".repeat(64),
+      "3".repeat(64),
+    ]);
+    expect(presenceNewcomers(next, next, SELF)).toEqual([]);
+  });
+
+  it("answers within a couple of seconds, jittered", () => {
+    expect(newcomerAnswerDelayMs(() => 0)).toBeGreaterThanOrEqual(500);
+    expect(newcomerAnswerDelayMs(() => 0.999)).toBeLessThanOrEqual(2_000);
+    expect(newcomerAnswerDelayMs(() => 0)).not.toBe(
+      newcomerAnswerDelayMs(() => 0.5),
+    );
   });
 });
 

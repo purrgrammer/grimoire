@@ -30,8 +30,10 @@ import {
   newerPresence,
   parsePresence,
   parseReaction,
+  presenceInWindow,
   presenceTags,
   reactionTag,
+  VOICE_MAX_BEHIND_MS,
   VOICE_STALE_MS,
   type VoicePresenceEntry,
   type VoicePresenceFold,
@@ -43,13 +45,6 @@ import { announcesPresenceAt } from "@/lib/concord/call-sync";
 
 /** How often the fold is recomputed so stale members age out on their own. */
 const DECAY_MS = VOICE_STALE_MS / 6;
-
-/**
- * How far ahead of our clock a presence stamp may be. A forged future stamp
- * would otherwise squat "latest" for its author forever, freezing them in the
- * roster; a minute of tolerance covers ordinary clock skew.
- */
-const MAX_SKEW_MS = 60_000;
 
 /** How long a reaction floats before it is aged out, and the dedup bound. */
 const REACTION_TTL_MS = 4_000;
@@ -96,26 +91,61 @@ function stateFor(streamPk: string): ChannelPresence {
   return state;
 }
 
+function sameMedia(
+  p: { muted?: boolean; deafened?: boolean; video?: string[] },
+  q: typeof p,
+): boolean {
+  return (
+    p.muted === q.muted &&
+    p.deafened === q.deafened &&
+    (p.video ?? []).join(",") === (q.video ?? []).join(",")
+  );
+}
+
 function sameFold(a: VoicePresenceFold, b: VoicePresenceFold): boolean {
   if (a.present.length !== b.present.length) return false;
-  return a.present.every((p, i) => {
-    const q = b.present[i];
-    return (
-      p.author === q.author &&
-      p.identity === q.identity &&
-      p.broker === q.broker &&
-      p.hand === q.hand
-    );
-  });
+  const ae = a.elsewhere ?? [];
+  const be = b.elsewhere ?? [];
+  if (ae.length !== be.length) return false;
+  return (
+    a.present.every((p, i) => {
+      const q = b.present[i];
+      return (
+        p.author === q.author &&
+        p.identity === q.identity &&
+        p.broker === q.broker &&
+        p.hand === q.hand &&
+        sameMedia(p, q)
+      );
+    }) &&
+    ae.every((p, i) => {
+      const q = be[i];
+      return (
+        p.author === q.author &&
+        p.transport === q.transport &&
+        p.endpoint === q.endpoint &&
+        sameMedia(p, q)
+      );
+    })
+  );
 }
 
 function recompute(state: ChannelPresence): void {
   const now = Date.now();
-  // Prune long-stale entries so the shared map stays bounded by live-ish
-  // members. Anything a pruned entry could out-rank is even older, so dropping
-  // it can never let an older presence re-assert.
+  // Prune held entries so the shared map stays bounded by live-ish members.
+  // Staleness is timed from ARRIVAL (§4) and the fold applies it; the memory
+  // itself is kept until the entry is stale by arrival AND its STAMP is past
+  // the 5-minute replay bound.
+  // Anything it out-ranks is dated no later, so is refused at ingest from then
+  // on: dropping it earlier would let a replayed older heartbeat re-assert a
+  // member who already left.
   for (const [author, entry] of state.latest) {
-    if (now - entry.ms > VOICE_STALE_MS) state.latest.delete(author);
+    if (
+      now - entry.arrived > VOICE_STALE_MS &&
+      now - entry.ms > VOICE_MAX_BEHIND_MS
+    ) {
+      state.latest.delete(author);
+    }
   }
   const next = foldVoicePresence([...state.latest.values()], now);
   if (sameFold(state.fold, next)) return;
@@ -247,9 +277,14 @@ function ingest(
     return;
   }
 
-  const entry = parsePresence(opened);
+  // Arrival is the staleness basis (§4), so it is read on OUR clock, now.
+  const arrived = Date.now();
+  const entry = parsePresence(opened, arrived);
   if (!entry) return;
-  if (entry.ms > Date.now() + MAX_SKEW_MS) return;
+  // §4: drop a presence more than 60s ahead of our clock (a forged future
+  // stamp would squat "latest" past its author's next `left`) or more than
+  // 5 minutes behind it (a replay standing in for a live member).
+  if (!presenceInWindow(entry.ms, arrived)) return;
   // A Locked window's presence is judged like any other write before it is
   // counted (CORD-03 §1): at the read address only the owner, a manager, or
   // a CONNECT holder inside the move's grace shows; at the writer address,

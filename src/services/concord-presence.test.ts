@@ -76,6 +76,9 @@ async function presenceWrap(opts: {
   ms?: number;
   /** Wrap at this writer address (signed by it, under the read key). */
   writer?: { pk: string; sk: Uint8Array; epoch: number };
+  /** Replace identity/broker with these (an iroh joined, §4 Transports). */
+  transportTags?: string[][];
+  extraTags?: string[][];
 }): Promise<NostrEvent> {
   const sk = opts.sk ?? memberSk;
   const stream = opts.stream ?? chatKey;
@@ -84,10 +87,13 @@ async function presenceWrap(opts: {
     ["epoch", "0"],
   ];
   if (opts.writer) tags.push(["wepoch", String(opts.writer.epoch)]);
-  if (opts.status === "joined") {
+  if (opts.status === "joined" && opts.transportTags) {
+    tags.push(...opts.transportTags);
+  } else if (opts.status === "joined") {
     tags.push(["identity", opts.identity ?? "PA-1"]);
     if (opts.broker) tags.push(["broker", opts.broker]);
   }
+  tags.push(...(opts.extraTags ?? []));
   const rumor = buildRumor({
     kind: KIND_VOICE_PRESENCE,
     content: opts.status,
@@ -333,6 +339,113 @@ describe("the retained memory", () => {
     });
     probe();
     expect(seeded?.present).toHaveLength(0);
+  });
+});
+
+describe("CORD-07 §4 timing, over the wire", () => {
+  it("shows a member whose clock runs behind, timed from arrival", async () => {
+    // Stamped 2 minutes behind our clock, arriving now: the old stamp-based
+    // staleness aged them out on arrival.
+    const stop = watchChannelVoice([relay.url], channel, { onFold: () => {} });
+    await live();
+    relay.push(
+      await presenceWrap({
+        status: "joined",
+        identity: "PA-slow",
+        ms: Date.now() - 120_000,
+      }),
+    );
+    await until(() => voicePresenceOf(chatKey.pk).present.length === 1);
+    stop();
+  });
+
+  it("drops a replay more than 5 minutes behind and one 60s ahead", async () => {
+    const stop = watchChannelVoice([relay.url], channel, { onFold: () => {} });
+    await live();
+    const other = generateSecretKey();
+    relay.push(
+      await presenceWrap({
+        status: "joined",
+        identity: "PA-replay",
+        ms: Date.now() - 301_000,
+      }),
+    );
+    relay.push(
+      await presenceWrap({
+        status: "joined",
+        identity: "PA-future",
+        sk: other,
+        ms: Date.now() + 61_000,
+      }),
+    );
+    // A third, in-window one proves the two above were read and refused.
+    relay.push(
+      await presenceWrap({
+        status: "joined",
+        identity: "PA-now",
+        sk: generateSecretKey(),
+      }),
+    );
+    await until(() => voicePresenceOf(chatKey.pk).present.length === 1);
+    expect(voicePresenceOf(chatKey.pk).present[0].identity).toBe("PA-now");
+    stop();
+  });
+
+  it("an equal-ms presence changes nothing, whatever its rumor id", async () => {
+    const stop = watchChannelVoice([relay.url], channel, { onFold: () => {} });
+    await live();
+    const ms = Date.now();
+    relay.push(await presenceWrap({ status: "joined", identity: "PA-a", ms }));
+    await until(() => voicePresenceOf(chatKey.pk).present.length === 1);
+    // Several same-ms rivals: rumor ids are random, so at least one sorts
+    // lower than the held one's. None may replace it.
+    for (let i = 0; i < 6; i++) {
+      relay.push(
+        await presenceWrap({ status: "joined", identity: `PA-b${i}`, ms }),
+      );
+    }
+    relay.push(
+      await presenceWrap({
+        status: "joined",
+        identity: "PA-marker",
+        sk: generateSecretKey(),
+      }),
+    );
+    await until(() => voicePresenceOf(chatKey.pk).present.length === 2);
+    const mine = voicePresenceOf(chatKey.pk).present.find(
+      (p) => p.author === MEMBER,
+    );
+    expect(mine?.identity).toBe("PA-a");
+    stop();
+  });
+
+  it("keeps an iroh member as in the call elsewhere, with muted/video", async () => {
+    const stop = watchChannelVoice([relay.url], channel, { onFold: () => {} });
+    await live();
+    relay.push(
+      await presenceWrap({
+        status: "joined",
+        transportTags: [
+          ["transport", "iroh"],
+          ["endpoint", "AB".repeat(32)],
+        ],
+        extraTags: [["deafened"], ["video", "camera"]],
+      }),
+    );
+    await until(
+      () => (voicePresenceOf(chatKey.pk).elsewhere ?? []).length === 1,
+    );
+    const fold = voicePresenceOf(chatKey.pk);
+    expect(fold.present).toHaveLength(0);
+    expect(fold.elsewhere?.[0]).toMatchObject({
+      author: MEMBER,
+      transport: "iroh",
+      endpoint: "ab".repeat(32),
+      muted: true,
+      deafened: true,
+      video: ["camera"],
+    });
+    stop();
   });
 });
 

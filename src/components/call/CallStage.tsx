@@ -8,16 +8,24 @@
  * why an unverified tile shows no picture rather than a picture nobody vouched
  * for.
  *
- * Speaking, muted and the video itself come from the SFU rather than presence,
+ * Speaking and the video itself come from the SFU rather than presence,
  * because they are properties of media no relay ever sees — so they show only
- * while we are in the room. From outside, the roster is all there is, which is
- * still enough to decide whether to join.
+ * while we are in the room. What a member ANNOUNCES — `muted`, `deafened`,
+ * `video` (CORD-07 §4) — shows from outside too, so the roster says who is
+ * listening and who can be heard before anyone joins.
+ *
+ * A member on a transport grimoire doesn't speak (iroh, §4 Transports) is not
+ * a tile — there is no SFU participant to match — but is never dropped: they
+ * are listed as in the call elsewhere, since the two groups can't hear each
+ * other.
  */
 
 import {
   Hand,
+  HeadphoneOff,
   MicOff,
   MonitorUp,
+  Video,
   ShieldAlert,
   Volume1,
   Volume2,
@@ -39,6 +47,7 @@ import { VideoSurface } from "@/components/call/VideoSurface";
 import type { IdentityTracks } from "@/components/call/useRoomTracks";
 import {
   verifiedAuthorOf,
+  type VoiceElsewhere,
   type VoicePresenceFold,
   type VoiceReactionEntry,
 } from "@/lib/concord/voice";
@@ -75,7 +84,17 @@ export interface StageProps {
 
 export function CallStage(props: StageProps) {
   const { fold, tracks } = props;
-  if (fold.present.length === 0) return <EmptyStage {...props} />;
+  const elsewhere = fold.elsewhere ?? [];
+  if (fold.present.length === 0) {
+    return (
+      <div className="flex h-full min-h-0 flex-col gap-2">
+        <div className="min-h-0 flex-1">
+          <EmptyStage {...props} />
+        </div>
+        {elsewhere.length > 0 && <Elsewhere members={elsewhere} />}
+      </div>
+    );
+  }
 
   // At most one screen is spotlighted: two people sharing at once is rare, and
   // the alternative — shrinking every screen to a thumbnail — makes the one
@@ -121,7 +140,63 @@ export function CallStage(props: StageProps) {
           />
         ))}
       </div>
+      {elsewhere.length > 0 && <Elsewhere members={elsewhere} />}
     </div>
+  );
+}
+
+/** Members in the call on a transport grimoire doesn't join (§4). */
+function Elsewhere({ members }: { members: VoiceElsewhere[] }) {
+  return (
+    <div className="shrink-0 rounded border border-dashed px-3 py-2 text-xs text-muted-foreground">
+      <p className="mb-1">
+        In the call elsewhere — on a transport this client doesn&apos;t join
+        yet, so you can&apos;t hear each other:
+      </p>
+      <ul className="flex flex-wrap gap-x-3 gap-y-1">
+        {members.map((m) => (
+          <li key={m.author} className="flex items-center gap-1">
+            <UserName pubkey={m.author} className="text-xs" />
+            <span className="text-[10px] uppercase">{m.transport}</span>
+            <AnnouncedIcons entry={m} className="size-3" />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * What a member announced in presence (§4): deafened (which implies muted, so
+ * it replaces the mic icon), muted, and what they share. Shown whether or not
+ * we are in the room.
+ */
+function AnnouncedIcons({
+  entry,
+  className,
+  skipMuted,
+}: {
+  entry: Pick<VoiceElsewhere, "muted" | "deafened" | "video">;
+  className: string;
+  skipMuted?: boolean;
+}) {
+  return (
+    <>
+      {entry.deafened ? (
+        <span title="Deafened" className="contents">
+          <HeadphoneOff className={className} aria-label="Deafened" />
+        </span>
+      ) : (
+        entry.muted &&
+        !skipMuted && <MicOff className={className} aria-label="Muted" />
+      )}
+      {entry.video?.includes("camera") && (
+        <Video className={className} aria-label="Camera on" />
+      )}
+      {entry.video?.includes("screen") && (
+        <MonitorUp className={className} aria-label="Sharing screen" />
+      )}
+    </>
   );
 }
 
@@ -142,7 +217,10 @@ function Tile({
 }) {
   const verified = verifiedAuthorOf(fold, present.identity) === present.author;
   const isSpeaking = connected && speaking.has(present.identity);
-  const isMuted = connected && muted.has(present.identity);
+  // Muted as the SFU reports it while we are in the room, or as the member
+  // announced it (§4) — `deafened` implies muted.
+  const isMuted =
+    (connected && muted.has(present.identity)) || Boolean(present.muted);
   const isSelf = present.identity === ownIdentity;
   const camera = verified ? tracks.get(present.identity)?.camera : undefined;
   const mine = reactions.filter((r) => r.author === present.author);
@@ -203,8 +281,11 @@ function Tile({
           <VideoSurface track={camera} mirror={isSelf} />
           <div className="absolute bottom-1 left-1 flex items-center gap-1 rounded bg-background/80 px-1.5 py-0.5 text-[11px]">
             {isSpeaking && <Volume2 className="size-3 text-primary" />}
-            {isMuted && !isSpeaking && <MicOff className="size-3" />}
+            {isMuted && !isSpeaking && !present.deafened && (
+              <MicOff className="size-3" />
+            )}
             <UserName pubkey={present.author} className="text-[11px]" />
+            <AnnouncedIcons entry={present} className="size-3" skipMuted />
             {present.hand && <Hand className="size-3" />}
           </div>
         </>
@@ -213,7 +294,10 @@ function Tile({
           <UserName pubkey={present.author} className="truncate text-sm" />
           <div className="flex items-center gap-1 text-muted-foreground">
             {isSpeaking && <Volume2 className="size-3.5 text-primary" />}
-            {isMuted && !isSpeaking && <MicOff className="size-3.5" />}
+            {isMuted && !isSpeaking && !present.deafened && (
+              <MicOff className="size-3.5" />
+            )}
+            <AnnouncedIcons entry={present} className="size-3.5" skipMuted />
             {volume === 0 && <VolumeX className="size-3.5" />}
             {volume > 0 && volume < 1 && <Volume1 className="size-3.5" />}
             {present.hand && <Hand className="size-3.5" />}

@@ -33,7 +33,30 @@ export interface RosterEntry {
   broker?: string;
   /** Whether this member's hand is up. Concord only; no NIP-29 carrier exists. */
   hand: boolean;
+  /** Announced muted (Concord `["muted"]`, or `["deafened"]`, which implies it). */
+  muted?: boolean;
+  /** Announced deafened (Concord `["deafened"]`). */
+  deafened?: boolean;
+  /** What this member announced sharing (Concord `["video", …]`). */
+  video?: ("screen" | "camera")[];
   /** Millisecond ordering basis. */
+  ms: number;
+}
+
+/**
+ * A member in the call on a transport this client doesn't speak (CORD-07 §4
+ * Transports, e.g. iroh). Shown as "in the call elsewhere": the two groups
+ * can't hear each other, but the member is not absent.
+ */
+export interface ElsewhereEntry {
+  author: string;
+  /** The transport named, lowercased (`iroh`, or one we don't know). */
+  transport: string;
+  /** The iroh EndpointId, 64 lowercase hex, when one was named. */
+  endpoint?: string;
+  muted?: boolean;
+  deafened?: boolean;
+  video?: ("screen" | "camera")[];
   ms: number;
 }
 
@@ -47,6 +70,8 @@ export interface CallRoster {
    * identities render as unverified.
    */
   claims: Map<string, string[]>;
+  /** Members in the call on another transport; Concord only. */
+  elsewhere?: ElsewhereEntry[];
 }
 
 /** The stable empty roster, so idle callers keep constant props. */
