@@ -38,13 +38,13 @@ where the gaps are.
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
 of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries, then the re-audit at `d9cc3c5`
 ([Gap classification](#gap-classification-re-audit-at-d9cc3c5)), then plan
-item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement) and plan item 7 (channel display). Line numbers in untouched rows still refer
+item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display) and plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`). Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 404 (397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
-| partial | 64 (64; 68; 76) |
+| implemented | 406 (404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
+| partial | 62 (64; 64; 68; 76) |
 | missing | 35 (38; 39; 47) |
 | divergent | 12 (16; 17; 20) |
 | n/a | 63 (58) |
@@ -54,10 +54,10 @@ Per section:
 | CORD | Rules | implemented | partial | missing | divergent | n/a | What is missing, in one line |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 2 | 4 | 1 | 5 | `concord/wrap-owner` deletions; relay deletion policy |
-| 02 Communities | 121 | 91 | 12 | 6 | 3 | 9 | Community List fragment split on overflow; leaving a Community |
+| 02 Communities | 121 | 92 | 11 | 6 | 3 | 9 | Community List fragment split on overflow; leaving a Community |
 | 03 Channels | 66 | 44 | 11 | 5 | 1 | 5 | pre-conversion history in a converted Channel; Categories on legacy Communities; forum and titled-post presentation |
 | 04 §1–5 Roles, Banlist, citations | 96 | 62 | 18 | 3 | 4 | 9 | fork siblings and withheld-head rules on the legacy Roster |
-| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 51 | 10 | 3 | 1 | 13 | role mentions, call moderation |
+| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 52 | 9 | 3 | 1 | 13 | role mentions, call moderation |
 | 05 Invites | 45 | 38 | 1 | 0 | 0 | 6 | untagged Direct Invite in the general giftwrap inbox |
 | 06 Rekeys | 57 | 37 | 7 | 3 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
 | 07 + 08 Calls, Disappearing | 74 | 52 | 3 | 11 | 1 | 7 | call moderation (SPEAK/VIDEO, directives); joining iroh (later) |
@@ -873,6 +873,40 @@ mergeable, in order, library-first:
 Net: about −4,650 / +2,560 lines across PRs 2–4, and +1,600 of new
 member-side features across PRs 5–9.
 
+**Plan item 2 outcome.**
+- **The split.** Grimoire's whole Concord stack was in the entry graph, through
+  three static imports from the shell: the user menu (logout), a call window's
+  title, and the `chat`/`call` argument parser. They are now loader thunks, so
+  the stack, and the library it imports statically, leave the entry chunk.
+  `main.eager-imports.test.ts` guards `services/concord-*`, `derive` and
+  `stream`.
+- **Replaced:**
+  - `derive.ts`: A.1–A.5 and every coordinate. Grimoire's persisted memo and
+    a 32-byte guard on each input stay. Logout also clears the library's
+    group-key cache.
+  - `pins.ts`: §7 proof steps 1–5 and the list form, via `verifyPinEntry` and
+    `describePinList`. These are stricter in ways §7 requires.
+  - `direct-invite.ts`: the NIP-59 open, via `unlockDirectInvite`. It now
+    verifies the seal signature and the rumor id.
+  - `invite.ts`: bundle decryption, the relay dictionary and the caps.
+  - `stream.ts`: `assertEnvelopeCap` and `parseMs`. The new App. B
+    serialized-event guard is grimoire's: the library has none for wraps.
+- **Kept, with the reason:**
+  - **`openWrap`:** the library's `decodeWrap` returns `null` without a reason,
+    and has neither the wrap-author = address check, nor the write-restricted
+    signature check, nor strict `ms`.
+  - **The fragment decoder and `validateBundle`:** the library refuses padded
+    or standard-alphabet links and non-ws relay URLs, with no CORD-05 §3 rule
+    requiring that. It also drops an uppercase `control_pk`, so a split
+    Community would read as legacy. Grimoire's error codes are kept as well.
+  - **`dissolution`:** the library's `isDissolution` refuses a tombstone
+    carrying `ms`.
+  - **`control-address`:** `controlKeyFor` throws where grimoire falls back to
+    read-only.
+  - **`disappearing`:** fractional `expiration` is parsed differently.
+  - **`kinds`:** imported by feed renderers outside the Concord stack.
+  - **`rumor`:** no library equivalent.
+
 **Owner decisions still open:**
 - whether PR 3 waits for upstream fixes 1–4 or ships with local guards;
 - when to stop writing the retired 13302 (L796);
@@ -1050,7 +1084,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 
 | Section | Rule (≤25 words, quote key spec phrase) | Level | Status | Grimoire (file:line) | Note |
 |---|---|---|---|---|---|
-| §1 | `community_id = sha256("concord/community" ‖ owner_xonly ‖ owner_salt)` | rule | implemented | `src/lib/concord/derive.ts:603-615` | Plain SHA-256, not hkdf; spec vector reproduces. |
+| §1 | `community_id = sha256("concord/community" ‖ owner_xonly ‖ owner_salt)` | rule | implemented | `src/lib/concord/derive.ts:613` (library `communityId`) | Plain SHA-256, not hkdf; spec vector reproduces. |
 | §1 | `owner_salt` travels in invites, "letting any member recompute the community_id and confirm the founder" | rule | implemented | `src/lib/concord/invite.ts:111-122`, `src/lib/concord/community-list.ts:697-700` | Bundle and List entry both fail closed on mismatch. |
 | §1 | Genesis is "exactly two owner-signed editions" (metadata + `general`) at epoch 0 | rule | n/a | `src/lib/concord/control.ts:5-7` | Grimoire never creates a Community; reader does not validate genesis shape. |
 | §1 | Roles v2 activated right after genesis, first `@everyone` lists `#general` | rule | n/a | — | Creator-side; grimoire folds no vsk 13 at all (see App. B). |
@@ -1060,7 +1094,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §2 | Possession of `control_root` "is a spam gate, never authority"; editions judged by sealed actor's rank | rule | implemented | `src/lib/concord/control.ts:804-813` | Roster gate applied to every edition regardless of wrap signer. |
 | §2 | `control_root` delivered in Grant, "synced across its holder's own devices in the Community List" | rule | n/a | `src/lib/concord/community-list.ts:74,745-752`, `src/services/concord-join.ts` | Read and preserved; Grant-delivered `controlWrap` not ingested into the List (grimoire never promotes). Out of scope by owner decision (11 Dec 2026): admin/minting writer side. |
 | §3 | Epoch is a `u64` counter bumped only on Rekey | rule | implemented | `src/lib/concord/derive.ts:78-86` | `bigint` throughout; `u64be` big-endian. |
-| §4 | `group_key`: seed = hkdf, sk = scalar_normalize, pk = xonly | rule | implemented | `src/lib/concord/derive.ts:266-292` | Spec vectors reproduce for every label grimoire derives. |
+| §4 | `group_key`: seed = hkdf, sk = scalar_normalize, pk = xonly | rule | implemented | `src/lib/concord/derive.ts:234` (library `deriveGroupKeyDefault`) | Spec vectors reproduce for every label grimoire derives. |
 | §4 | Plane events live at `{"kinds":[1059],"authors":[pk]}` | rule | implemented | `src/lib/concord/plane-sync.ts:671-672,938-941` | Control and Guestbook sweeps filter exactly so. |
 | §4 | True time is `created_at*1000 + ms`; every comparison uses this basis | rule | implemented | `src/lib/concord/stream.ts:245-262,369` | `OpenedEvent.ms` used by coalesce, feed, fold tiebreaks. |
 | §4 | First `ms` tag "MUST be a decimal in 0..999 without leading zeros"; else malformed and dropped; valueless tag malformed | MUST | implemented | `src/lib/concord/stream.ts:253-260` | Strict regex; throws → wrap dropped. |
@@ -1153,17 +1187,17 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §9 | Carve-out: member's delete of own past message "always honored, even post-seal" | rule | implemented | `src/lib/chat/adapters/concord-adapter.ts:991-997` | Kind 5 exempt from gate. |
 | §9 | Verifier "MUST check" `eid` equals this Community's id | MUST | implemented | `src/lib/concord/dissolution.ts:62-67` | Strict equality with `bytesToHex(communityId)`. |
 | §9 | "MUST refuse… including the all-zero placeholder" | MUST | implemented | `src/lib/concord/dissolution.ts:62-67`, test `dissolution.test.ts:87` | Equality check rejects zeros; explicit test. |
-| A.1 | `info = utf8(label) ‖ 0x00 ‖ id[32] ‖ epoch_be[8]?`; salt empty; len 32 | rule | implemented | `src/lib/concord/derive.ts:91-114` | — |
+| A.1 | `info = utf8(label) ‖ 0x00 ‖ id[32] ‖ epoch_be[8]?`; salt empty; len 32 | rule | implemented | library `concordHkdf`, via `src/lib/concord/derive.ts:234,463-491,532-611` | — |
 | A.1 | Epoch is the only omittable field; `id` always 32 bytes (zeros where none) | rule | implemented | `src/lib/concord/derive.ts:96-108,496,556` | Test `derive.test.ts:211-228`. |
-| A.2 | `conv_key = nip44_conversation_key(sk, pk)` | rule | implemented | `src/lib/concord/derive.ts:255-262` | Lazy. |
-| A.3 | scalar_normalize: append counter byte starting at 0 on invalid scalar | rule | implemented | `src/lib/concord/derive.ts:124-137` | — |
-| A.5 | `prevcommit = sha256("concord/epoch-key-commitment" ‖ prev_epoch_be ‖ prev_key)` | rule | implemented | `src/lib/concord/derive.ts:636-647` | Vector reproduces. |
+| A.2 | `conv_key = nip44_conversation_key(sk, pk)` | rule | implemented | `src/lib/concord/derive.ts:234` (library `deriveGroupKeyDefault`) | Computed with the key as x(sk²·G), equal to the self-ECDH; a persisted row without it still fills lazily. |
+| A.3 | scalar_normalize: append counter byte starting at 0 on invalid scalar | rule | implemented | `src/lib/concord/derive.ts:234` (library `deriveGroupKeyDefault`) | — |
+| A.5 | `prevcommit = sha256("concord/epoch-key-commitment" ‖ prev_epoch_be ‖ prev_key)` | rule | implemented | `src/lib/concord/derive.ts:641` (library `epochKeyCommitment`) | Vector reproduces. |
 | A.6 | Labels implemented: channel, control, control-signer, rekey-pseudonym, base-rekey-pseudonym, recipient-pseudonym, guestbook, voice-signer/media/sender, dissolved, grant, banlist, pins, invite-links, invite-key | rule | implemented | `src/lib/concord/derive.ts:29-44` | All reproduce spec vectors (`derive-spec-vectors.test.ts`). |
 | A.6 | Labels absent: `everyone`, `acl`, `sync`, `writers`, `tenure`, `edition-binding`, `channel-writer`, `channel-access`, `wrap-owner` | rule | partial | `src/lib/concord/derive.ts:16-18` | `channel-writer` is now derived (`writerGroupKey`, vector pinned) and `everyone` since #476; the library derives the Roles v2 ones. No derivation functions for the rest; the features they coordinate (CORD-03 §1/§5, CORD-04 §2/§8/§9, CORD-01 deletions) are not implemented. Re-audit d9cc3c5: `channel-writer`, `channel-access`, `everyone` derived; `acl/sync/writers/tenure/edition-binding/wrap-owner` still absent. |
 | A.6 | Coordinate rows take raw A.1 output; address/signer/group rows take A.2 | rule | implemented | `src/lib/concord/derive.ts:534-595` vs `362-529` | — |
 | App. A | Test vectors table (30 vectors) | rule | implemented | `src/lib/concord/derive-spec-vectors.test.ts` | The 21 vectors grimoire can derive are pinned; the 9 for absent labels were computed through raw A.1/A.2 during the audit and match. |
-| App. B | NIP-44 65,535-byte cap "MUST enforce at every layer" | MUST | implemented | `src/lib/concord/stream.ts:70-84,150,185` | Seal and wrap encryption both checked. |
-| App. B | Every published event incl. outer wrap "MUST also serialize to at most 65,536 bytes" | MUST | partial | `src/services/concord-join.ts:233-234` | Only the Community List is measured; chat/Guestbook wraps have no size check. |
+| App. B | NIP-44 65,535-byte cap "MUST enforce at every layer" | MUST | implemented | `src/lib/concord/stream.ts:83-96` (library `assertEnvelopeCap`) | Seal and wrap encryption both checked. |
+| App. B | Every published event incl. outer wrap "MUST also serialize to at most 65,536 bytes" | MUST | implemented | `src/lib/concord/stream.ts:79,198-209` (`wrapSeal`); `src/services/concord-join.ts:233-234` | Plan item 2: every wrap is measured after signing and refused over 65,536 UTF-8 bytes (`stream.test.ts` "the serialized event cap"); the Community List as before. |
 | App. B | "no version tag, anywhere" | rule | implemented | `src/lib/concord/stream.ts:178-181`, `edition.ts:16-17` | Wrap tags are `p` (+ NIP-40 `expiration`). |
 | App. B | Durable kinds table (9, 1111, 7, 5, 1740, 3302, 3303, 3306, 3308, 3309, 3310, 3312) | rule | implemented | `src/lib/concord/kinds.ts:31-135` | 3314, 3315, 3320, 3321 absent (see §5 row). |
 | App. B | Retired numbers never reused | rule | implemented | `src/lib/concord/kinds.ts:9-10,169-170` | — |
@@ -1362,21 +1396,21 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §7 | One Pin List per Channel, vsk 11 at `pins_locator(community_id, channel_id)`; foreign coordinate ignored | MUST | implemented | `src/lib/concord/derive.ts:543-550`; `control.ts:948-963` | |
 | §7 | Replaced entire; unpin is next edition; "no deletion event"; re-heal on collision | MUST | implemented | `control.ts:964-978` (`pickHead`) | Re-heal is writer-only |
 | §7 | Writer "MUST NOT build an edition from a list it could not read"; "withhold the write, not the render" | MUST | implemented | `src/hooks/useConcordPins.ts:42,54`; `src/components/ConcordPinsBar.tsx:36-45` | Render side: unavailable ≠ empty is kept apart; writer side n/a |
-| §7 | Two self-describing forms; "A reader accepts either form regardless of its metadata fold" | MUST | implemented | `src/lib/concord/pins.ts:305-335` | `BigInt(obj.epoch)` also accepts non-canonical epochs (lenient) |
+| §7 | Two self-describing forms; "A reader accepts either form regardless of its metadata fold" | MUST | implemented | `src/lib/concord/pins.ts:158` (library `describePinList`) | Sealed `epoch` must be a canonical u64 decimal since plan item 2. |
 | §7 | Writer MUST use form matching folded type; private→public "MUST NOT be mechanically re-formed" | MUST | n/a | — | Writer-only |
 | §7 | After rekey / Banlist collateral, holders MAY/SHOULD republish list | SHOULD | n/a | — | Writer-only |
-| §7 | `keys` "76 bytes lowercase hex, read in lowercase only" | MUST | partial | `pins.ts:181,190` → `derive.ts:62` | Length checked; uppercase hex accepted |
-| §7 | Step 1: `seal.kind == 20013`, verify signature; seal pubkey is proven author | MUST | implemented | `pins.ts:185-186,252` | Sig cached via `verifyEventOnce` |
-| §7 | Step 2: parse NIP-44 v2 payload, "checks its MAC with `hmac_key`" | MUST | implemented | `pins.ts:146-154` | Constant-time compare |
-| §7 | Step 3: decrypt with chacha key/nonce, unpad, parse rumor | MUST | implemented | `pins.ts:155,47-67,198-203` | |
-| §7 | Step 4: rumor pubkey equals seal's; kind `9` or `1111`; `["channel", id]` "strict-equal to this list's Channel, absence failing" | MUST | implemented | `pins.ts:206-219` | Compared case-insensitively |
-| §7 | Step 5: "Recomputes the rumor's id… an embedded `id` is never trusted"; identity for dedupe | MUST | implemented | `pins.ts:224-232,248,365-370` | |
+| §7 | `keys` "76 bytes lowercase hex, read in lowercase only" | MUST | implemented | `src/lib/concord/pins.ts:107` (library `verifyPinEntry`) | Plan item 2: uppercase refused (`pins-strict.test.ts`). |
+| §7 | Step 1: `seal.kind == 20013`, verify signature; seal pubkey is proven author | MUST | implemented | `pins.ts:107` (library `verifyPinEntry`) | Library re-verifies per read (≤ 25 per list) |
+| §7 | Step 2: parse NIP-44 v2 payload, "checks its MAC with `hmac_key`" | MUST | implemented | `pins.ts:107` (library `verifyPinEntry`) | Constant-time compare |
+| §7 | Step 3: decrypt with chacha key/nonce, unpad, parse rumor | MUST | implemented | `pins.ts:107` (library `verifyPinEntry`) | |
+| §7 | Step 4: rumor pubkey equals seal's; kind `9` or `1111`; `["channel", id]` "strict-equal to this list's Channel, absence failing" | MUST | implemented | `pins.ts:107` | Strict-equal since plan item 2 (library `verifyPinEntry`; `pins-strict.test.ts`) |
+| §7 | Step 5: "Recomputes the rumor's id… an embedded `id` is never trusted"; identity for dedupe | MUST | implemented | `pins.ts:107` (library `verifyPinEntry`) | |
 | §7 | Any failure → entry dropped, edition folds normally; misshapen entry "dropped alone" | MUST | implemented | `pins.ts:244-247,361-373` | |
 | §7 | `wrap` "MUST treat it as untrusted"; jump-to-context only for members able to derive epoch; "fresh joiner… hides the affordance" | MUST / SHOULD | partial | `pins.ts:257` (unused); `src/components/ConcordViewer.tsx:376-379`; `ConcordPinsBar.tsx:106-111` | Jump by rumorId from local store (safe); affordance always shown |
 | §7 | "A client that can apply an Edit locally MUST do so" | MUST | implemented | `src/lib/concord/pins.ts` (`amendPins`); `concord-rumor-store.ts` (`readPinAmendments`); `useConcordPins.ts`; `pins-amend.test.ts` | The author's newest Edit this client holds on the Chat plane (by `ms`, lower id on a tie) replaces the pin's text when newer than its proof; re-read whenever the channel's store rings |
 | §7 | Curator SHOULD republish with `edit` bundle; MUST NOT republish text in another form | SHOULD/MUST | n/a | — | Writer-only |
 | §7 | "A client holding an Edit newer than the entry's proof MUST mark the pin as edited" | MUST | implemented | `pins.ts` (`amendPins`); `ConcordPinsBar.tsx` | Marked `edited` (local), the tooltip saying it was edited after pinning; a bundle's Edit counts at its whole second, so only a strictly newer local Edit replaces it |
-| §7 | `edit` bundle: same 5 steps, kind `3302`; "proven author MUST equal the original's"; `e` MUST name recomputed id | MUST | implemented | `pins.ts:263-282` | |
+| §7 | `edit` bundle: same 5 steps, kind `3302`; "proven author MUST equal the original's"; `e` MUST name recomputed id | MUST | implemented | `pins.ts:107` (library `verifyPinEntry`) | |
 | §7 | At most ONE bundle, newest; SHOULD offer refresh only when holding newer | SHOULD | n/a | `pins.ts:93` | Reader reads one |
 | §7 | Limits "25 entries" and "32,768 bytes of `content`" | MUST | implemented | `pins.ts:78-79` | |
 | §7 | Violating edition "NOT refused from the fold"; "every reader MUST treat its content as an empty list" | MUST | implemented | `pins.ts:306-308,331,351`; `control.ts:964` | Byte cap on exact carried bytes |
@@ -1466,7 +1500,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §5 | Registry `vsk 8` "honored only while its author holds `CREATE_INVITE`", coordinate bound to creator, content = signer pubkeys | MUST | implemented | `src/lib/concord/control.ts:982-1017`, `src/lib/concord/kinds.ts:171` | Also checks eid == creator's own locator and 64-hex entries. |
 | §5 | Aggregate set "is the Public/Private source of truth: non-empty means ... Public, empty means Private" | MUST | implemented | `src/components/ConcordViewer.tsx:296-311,1617-1640` | Undefined until fold lands. |
 | §5 | "A Registry edit accompanies every mint and every retire" | MUST | n/a | — | Writer-only. |
-| §6 | Direct Invite = "standard NIP-59 giftwrap ... kind `13` seal", rumor kind 3313, content = bundle JSON | MUST | implemented | `src/lib/concord/direct-invite.ts:63-81,91-108`, `src/lib/concord/kinds.ts:128` | Seal signature not `verifyEvent`-checked; authenticity rests on NIP-44 decrypt under ECDH(me, seal.pubkey) and `rumor.pubkey === seal.pubkey` (:76). |
+| §6 | Direct Invite = "standard NIP-59 giftwrap ... kind `13` seal", rumor kind 3313, content = bundle JSON | MUST | implemented | `src/lib/concord/direct-invite.ts:81` (library `unlockDirectInvite`), `src/lib/concord/kinds.ts:128` | Plan item 2: the seal signature and the rumor id are now verified, and each layer capped (`direct-invite.test.ts`). |
 | §6 | Recipient "looks up exactly their invites, `{"kinds":[1059], "#p":["<me>"], "#k":["3313"]}`" | rule | implemented | `src/services/concord-invites.ts:140-151` | Bounded to 60 fetched / 20 unwrapped. |
 | §6 | "a client decrypting its general giftwrap inbox honors an untagged invite all the same"; tag is "a hint and never authority" | MUST | partial | `src/lib/concord/direct-invite.ts:95` (rumor kind is authority), `src/services/dm-store.ts:42,114-115` | Rumor kind decides for tagged wraps, but the NIP-17 inbox rejects every non-DM rumor kind, so an untagged 3313 is dropped there. |
 | §6 | Bundle "validates exactly as a fetched one": owner proof, genesis anchor, held base may not move, §1 bounds, `expires_at` | MUST | implemented | `src/lib/concord/direct-invite.ts:104` (`validateBundle`); `src/services/concord-join.ts:419` (`joinFromInvite`) | Direct Invites share validation, anchor and held-match gates (#468); `concord-join.test.ts` "authenticating the root". |
