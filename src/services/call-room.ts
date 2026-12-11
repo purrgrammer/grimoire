@@ -18,6 +18,10 @@ import { getDefaultStore } from "jotai";
 import { Track, type Room } from "livekit-client";
 
 import { verifiedAuthorOf } from "@/lib/call/roster";
+import {
+  playbackVolume,
+  type MemberMediaPolicy,
+} from "@/lib/concord/call-moderation";
 import { callStateAtom, type CallState } from "@/services/call-state";
 import {
   denoiseEnabled,
@@ -28,6 +32,25 @@ import {
 import { syncRnnoise } from "@/services/concord-rnnoise";
 
 let room: Room | undefined;
+
+/**
+ * Reader-side call moderation (CORD-07 §7) for the running call: each
+ * member's media policy, and whether we are deafened. Set by the Concord
+ * call service; a NIP-29 space has none, and plays as chosen.
+ */
+export interface RoomMediaPolicy {
+  policyOf: (author: string) => MemberMediaPolicy | undefined;
+  selfDeafened: boolean;
+  selfMuted: boolean;
+  selfNoVideo: boolean;
+}
+let mediaPolicy: RoomMediaPolicy | undefined;
+
+/** Install (or clear) the running call's media policy, and apply it now. */
+export function setMediaPolicy(next: RoomMediaPolicy | undefined): void {
+  mediaPolicy = next;
+  applyVolumes();
+}
 /** How to end the call currently holding the slot, as its owner defines it. */
 let hangUp: (() => Promise<void>) | undefined;
 
@@ -60,6 +83,7 @@ export function setActiveRoom(
 ): void {
   room = next;
   hangUp = next ? ownerHangUp : undefined;
+  if (!next) mediaPolicy = undefined;
 }
 
 /**
@@ -110,6 +134,22 @@ async function setPublishing(
 ): Promise<void> {
   const local = room?.localParticipant;
   if (!local) return;
+  // CORD-07 §7: an honest client doesn't send what the call won't play —
+  // muted or deafened by a directive, lacking SPEAK/VIDEO, or timed out.
+  const refused =
+    on &&
+    ((source === "mic" && mediaPolicy?.selfMuted) ||
+      (source !== "mic" && mediaPolicy?.selfNoVideo));
+  if (refused) {
+    patch({
+      ...readPublishing(),
+      error:
+        source === "mic"
+          ? "You can't speak in this call right now."
+          : "You can't show video in this call right now.",
+    });
+    return;
+  }
   try {
     if (source === "mic") {
       await local.setMicrophoneEnabled(on);
@@ -171,15 +211,40 @@ export async function switchCaptureDevice(
 export function applyVolumes(): void {
   if (!room) return;
   const fold = store().get(callStateAtom).fold;
+  // CORD-07 §7: others are ducked while a member holding PRIORITY_SPEAKER
+  // (and allowed to be heard) is talking.
+  const priorityTalkers = new Set<string>();
+  if (mediaPolicy) {
+    for (const speaker of room.activeSpeakers ?? []) {
+      if (speaker === room.localParticipant) continue;
+      const author = verifiedAuthorOf(fold, speaker.identity);
+      const policy = author ? mediaPolicy.policyOf(author) : undefined;
+      if (author && policy?.priority && !policy.silenced) {
+        priorityTalkers.add(author);
+      }
+    }
+  }
   for (const participant of room.remoteParticipants.values()) {
     const author = verifiedAuthorOf(fold, participant.identity);
-    const volume = author ? volumeFor(author) : 1;
+    const chosen = author ? volumeFor(author) : 1;
+    const policy =
+      author && mediaPolicy ? mediaPolicy.policyOf(author) : undefined;
+    const voice = mediaPolicy
+      ? playbackVolume({
+          chosen,
+          policy,
+          selfDeafened: mediaPolicy.selfDeafened,
+          priorityTalking: [...priorityTalkers].some((a) => a !== author),
+        })
+      : chosen;
+    // A screen's audio belongs to the screen: lacking VIDEO silences it too.
+    const screen = policy?.noVideo ? 0 : voice;
     // Both sources, and the second one is not optional: `setVolume` defaults to
     // the MICROPHONE alone, and a shared screen's audio is a separate source
     // with its own entry. Setting only the default leaves someone you silenced
     // able to play a tab at you at full volume — which defeats the one lever a
     // client has.
-    participant.setVolume(volume);
-    participant.setVolume(volume, Track.Source.ScreenShareAudio);
+    participant.setVolume(voice);
+    participant.setVolume(screen, Track.Source.ScreenShareAudio);
   }
 }

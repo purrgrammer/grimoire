@@ -52,6 +52,7 @@ import {
   type VoiceReactionEntry,
 } from "@/lib/concord/voice";
 import { cn } from "@/lib/utils";
+import type { CallModeration } from "@/services/call-state";
 import { selectedItemProps } from "@/hooks/useKeyboardSelection";
 import { participantKey } from "@/components/call/useCallWindowKeys";
 
@@ -80,6 +81,11 @@ export interface StageProps {
   noTargetNote?: string;
   /** The tile the keyboard selection is on, as `participantKey` names it. */
   selectedKey?: string | undefined;
+  /**
+   * Reader-side moderation (CORD-07 §7) while we are in the call: whose audio
+   * isn't played and whose video and screen aren't shown.
+   */
+  moderation?: Pick<CallModeration, "silenced" | "noVideo"> | undefined;
 }
 
 export function CallStage(props: StageProps) {
@@ -108,7 +114,9 @@ export function CallStage(props: StageProps) {
   const shared = fold.present.find(
     (p) =>
       tracks.get(p.identity)?.screen &&
-      verifiedAuthorOf(fold, p.identity) === p.author,
+      verifiedAuthorOf(fold, p.identity) === p.author &&
+      // §7: no screen from a member lacking VIDEO or under a Timeout.
+      !props.moderation?.noVideo.has(p.author),
   );
   const screen = shared ? tracks.get(shared.identity)?.screen : undefined;
 
@@ -211,18 +219,27 @@ function Tile({
   connected,
   compact,
   selectedKey,
+  moderation,
 }: StageProps & {
   present: VoicePresenceFold["present"][number];
   compact: boolean;
 }) {
   const verified = verifiedAuthorOf(fold, present.identity) === present.author;
-  const isSpeaking = connected && speaking.has(present.identity);
+  // §7: a member lacking VIDEO, or under a Timeout, shows no picture; one
+  // lacking SPEAK, timed out or muted by a directive is not played.
+  const hiddenVideo = moderation?.noVideo.has(present.author) ?? false;
+  const silenced = moderation?.silenced.has(present.author) ?? false;
+  // Nothing of theirs is played, so nothing shows them as talking either.
+  const isSpeaking = connected && speaking.has(present.identity) && !silenced;
   // Muted as the SFU reports it while we are in the room, or as the member
   // announced it (§4) — `deafened` implies muted.
   const isMuted =
-    (connected && muted.has(present.identity)) || Boolean(present.muted);
+    (connected && muted.has(present.identity)) ||
+    Boolean(present.muted) ||
+    silenced;
   const isSelf = present.identity === ownIdentity;
-  const camera = verified ? tracks.get(present.identity)?.camera : undefined;
+  const camera =
+    verified && !hiddenVideo ? tracks.get(present.identity)?.camera : undefined;
   const mine = reactions.filter((r) => r.author === present.author);
   // Re-read on every change so the icon follows the choice; the store is the
   // authority, this is only what makes the row repaint.
@@ -301,6 +318,14 @@ function Tile({
             {volume === 0 && <VolumeX className="size-3.5" />}
             {volume > 0 && volume < 1 && <Volume1 className="size-3.5" />}
             {present.hand && <Hand className="size-3.5" />}
+            {silenced && (
+              <span
+                className="text-[10px]"
+                title="Not played: this member can't speak in this call right now (permissions, a Timeout, or a moderator's mute)."
+              >
+                not played
+              </span>
+            )}
             {!verified && (
               <span
                 className="flex items-center gap-0.5 text-[10px]"

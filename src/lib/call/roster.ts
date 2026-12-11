@@ -39,6 +39,8 @@ export interface RosterEntry {
   deafened?: boolean;
   /** What this member announced sharing (Concord `["video", …]`). */
   video?: ("screen" | "camera")[];
+  /** When this member's current stay in the call began (Concord §7). */
+  since?: number;
   /** Millisecond ordering basis. */
   ms: number;
 }
@@ -57,6 +59,7 @@ export interface ElsewhereEntry {
   muted?: boolean;
   deafened?: boolean;
   video?: ("screen" | "camera")[];
+  since?: number;
   ms: number;
 }
 

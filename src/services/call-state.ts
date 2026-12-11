@@ -78,6 +78,26 @@ export interface CallState {
    * room object itself keys on this.
    */
   roomEpoch: number;
+  /**
+   * Concord reader-side call moderation (CORD-07 §7), as it stands now: what
+   * this client declines to play or show, and what it does to itself. Absent
+   * when nothing is being moderated.
+   */
+  moderation?: CallModeration;
+}
+
+/** What CORD-07 §7 has this client do right now. */
+export interface CallModeration {
+  /** Members whose audio we don't play (lacking SPEAK, timed out, muted). */
+  silenced: ReadonlySet<string>;
+  /** Members whose video and screen we don't show (lacking VIDEO, timed out). */
+  noVideo: ReadonlySet<string>;
+  /** We may not send audio: a directive muted or deafened us, or we can't speak. */
+  selfMuted: boolean;
+  /** A directive deafened us: we play nothing. */
+  selfDeafened: boolean;
+  /** We may not send video or a screen. */
+  selfNoVideo: boolean;
 }
 
 export const IDLE: CallState = {

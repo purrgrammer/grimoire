@@ -59,7 +59,14 @@ import {
   VSK_INVITE_REGISTRY,
   VSK_PINS,
 } from "@/lib/concord/kinds";
-import type { CommunityRoles, MemberGrant, Role } from "@/lib/concord/roles";
+import {
+  outranksMember,
+  permsContain,
+  rolesOf,
+  type CommunityRoles,
+  type MemberGrant,
+  type Role,
+} from "@/lib/concord/roles";
 import type {
   ChannelMetadata,
   CommunityMetadata,
@@ -321,6 +328,47 @@ export function nicknamesOf(
     if (name.trim() !== "") out.set(member, name);
   }
   return out;
+}
+
+/**
+ * Who may direct whom in a call (CORD-07 §7): "The signer must hold that bit
+ * server-wide and strictly outrank the target", judged "by the Roster as it
+ * stands, never waiting on its `vac`". Nobody directs the owner; the owner
+ * directs anyone; a banned signer directs nobody.
+ *
+ * On Roles v2 this is the library's `refoundAuthority(state, bit, target)`:
+ * verified, unsuspended, SERVER-WIDE standing (no Channel overwrite) and
+ * strict rank — the same rule a Timeout's authority uses, minus the citation.
+ * A v2 fold without its library state can't judge anyone, so only the owner
+ * stands. On the legacy Roster the bit is read from server-scoped Roles only
+ * and rank from the member's highest Role.
+ */
+export function callDirectiveAuthority(
+  folded: FoldedControl,
+): (signer: string, target: string, bit: bigint) => boolean {
+  const owner = folded.ownerHex;
+  const state = folded.rolesV2 ? states.get(folded) : undefined;
+  return (signer, target, bit) => {
+    if (target === owner) return false;
+    if (signer === owner) return true;
+    if (folded.banned.has(signer)) return false;
+    if (folded.rolesV2) {
+      if (!state || !engine) return false;
+      try {
+        return engine.refoundAuthority(state, bit, target)(signer);
+      } catch {
+        return false;
+      }
+    }
+    const serverBits = rolesOf(folded.roster, signer).reduce(
+      (acc, r) => (r.scope.kind === "server" ? acc | r.permissions : acc),
+      0n,
+    );
+    return (
+      permsContain(serverBits, bit) &&
+      outranksMember(folded.roster, signer, owner, target)
+    );
+  };
 }
 
 /** Whether `t` runs at `atSecs`: from inclusive, until exclusive. */

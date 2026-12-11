@@ -24,7 +24,12 @@ import {
   random32,
   type GroupKey,
 } from "@/lib/concord/derive";
-import { KIND_SEAL_ENCRYPTED, KIND_VOICE_PRESENCE } from "@/lib/concord/kinds";
+import type { VoiceDirective } from "@/lib/concord/call-moderation";
+import {
+  KIND_SEAL_ENCRYPTED,
+  KIND_VOICE_DIRECTIVE,
+  KIND_VOICE_PRESENCE,
+} from "@/lib/concord/kinds";
 import { buildRumor, sealRumor, wrapSeal } from "@/lib/concord/stream";
 import type { Channel } from "@/lib/concord/types";
 import { VOICE_STALE_MS, type VoicePresenceFold } from "@/lib/concord/voice";
@@ -445,6 +450,104 @@ describe("CORD-07 §4 timing, over the wire", () => {
       deafened: true,
       video: ["camera"],
     });
+    stop();
+  });
+});
+
+describe("voice directives (CORD-07 §7), over the wire", () => {
+  async function directiveWrap(
+    tags: string[][],
+    opts: { ms?: number; channelIdHex?: string } = {},
+  ): Promise<NostrEvent> {
+    const rumor = buildRumor({
+      kind: KIND_VOICE_DIRECTIVE,
+      content: "",
+      tags: [
+        ["channel", opts.channelIdHex ?? CHANNEL],
+        ["epoch", "0"],
+        ...tags,
+      ],
+      pubkey: MEMBER,
+      ms: opts.ms ?? Date.now(),
+    });
+    const seal = await sealRumor(rumor, KIND_SEAL_ENCRYPTED, chatKey, signer);
+    return wrapSeal(seal, chatKey, { ephemeral: true });
+  }
+
+  it("delivers a well-formed directive once; drops malformed, foreign and stale ones", async () => {
+    const got: VoiceDirective[] = [];
+    const stop = watchChannelVoice([relay.url], channel, {
+      onDirective: (d) => got.push(d),
+    });
+    await live();
+    const target = "c".repeat(64);
+    relay.push(
+      await directiveWrap([
+        ["p", target],
+        ["do", "mute"],
+        ["do", "mute"],
+      ]),
+    );
+    relay.push(
+      await directiveWrap([
+        ["p", target],
+        ["do", "move"],
+      ]),
+    );
+    relay.push(
+      await directiveWrap(
+        [
+          ["p", target],
+          ["do", "mute"],
+        ],
+        {
+          channelIdHex: "f".repeat(64),
+        },
+      ),
+    );
+    relay.push(
+      await directiveWrap(
+        [
+          ["p", target],
+          ["do", "mute"],
+        ],
+        {
+          ms: Date.now() - 301_000,
+        },
+      ),
+    );
+    const good = await directiveWrap([
+      ["p", target],
+      ["do", "deafen"],
+    ]);
+    relay.push(good);
+    relay.push(good);
+    await until(() => got.length >= 1);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ author: MEMBER, target, verb: "deafen" });
+    // Directives are not presence: nobody appears in the call.
+    expect(voicePresenceOf(chatKey.pk).present).toHaveLength(0);
+    stop();
+  });
+
+  it("stamps a member's stay start on their first joined, and keeps it", async () => {
+    const stop = watchChannelVoice([relay.url], channel, { onFold: () => {} });
+    await live();
+    const ms = Date.now() - 2_000;
+    relay.push(await presenceWrap({ status: "joined", identity: "PA-s", ms }));
+    await until(() => voicePresenceOf(chatKey.pk).present.length === 1);
+    expect(voicePresenceOf(chatKey.pk).present[0].since).toBe(ms);
+    relay.push(
+      await presenceWrap({
+        status: "joined",
+        identity: "PA-s",
+        ms: ms + 1_000,
+        extraTags: [["hand", "1"]],
+      }),
+    );
+    await until(() => voicePresenceOf(chatKey.pk).present[0].hand);
+    expect(voicePresenceOf(chatKey.pk).present[0].since).toBe(ms);
     stop();
   });
 });
