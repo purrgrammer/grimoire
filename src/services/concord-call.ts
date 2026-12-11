@@ -50,7 +50,28 @@ import {
   hangUpAny,
   readPublishing,
   setActiveRoom,
+  setCameraEnabled,
+  setMediaPolicy,
+  setMicEnabled,
+  setScreenShareEnabled,
 } from "@/services/call-room";
+import {
+  admitDirective,
+  directiveStateOf,
+  foldDirectives,
+  memberMediaPolicy,
+  type MemberMediaPolicy,
+  type VoiceDirective,
+} from "@/lib/concord/call-moderation";
+import type { FoldedControl } from "@/lib/concord/control";
+import {
+  callDirectiveAuthority,
+  channelPermissionsOf,
+  timeoutRunsAt,
+  timeoutsOf,
+  type MemberTimeout,
+} from "@/lib/concord/roles-v2";
+import { queryLiveGuestbook } from "@/services/concord-rumor-store";
 import {
   announcesPresenceAt,
   decideCallSync,
@@ -71,6 +92,7 @@ import {
   probeAvBroker,
   reactionEmojiTag,
   rendezvousCandidates,
+  staysOf,
   verifiedAuthorOf,
   type AvToken,
   type VoicePresenceFold,
@@ -145,6 +167,18 @@ interface ActiveCall {
    * steer everyone else's §5 rendezvous for 90 seconds.
    */
   connected: boolean;
+  /** Directives admitted by the Roster on arrival (§7), newest last. */
+  directives: VoiceDirective[];
+  /** Directives that arrived before a Roster was in hand, awaiting judgment. */
+  unjudged: VoiceDirective[];
+  /** The Roster, Timeouts and authority the call is moderated by (§7). */
+  moderation?: ModerationContext;
+  moderationTimer?: ReturnType<typeof setInterval>;
+  /** The Roster read in flight, so a burst of directives shares one. */
+  refreshing?: Promise<void>;
+  refreshAgain?: boolean;
+  /** The move/disconnect already acted on, so it is honored once. */
+  leftFor?: number;
   /** A pending answer to a newcomer's `joined` (§4); one at a time. */
   answer?: ReturnType<typeof setTimeout>;
   /** Identity → what we last installed for it, so key writes stay idempotent. */
@@ -296,6 +330,12 @@ interface ConnectOptions {
   channel: Channel;
   pubkey: string;
   signer: StreamSigner;
+  /**
+   * Directives already admitted for this room (§7), carried across a §5
+   * migration: the room and every member's stay are the same, so what stood
+   * before the move still stands.
+   */
+  directives?: VoiceDirective[];
 }
 
 /**
@@ -326,14 +366,28 @@ async function connect(
   // elsewhere. Opening the channel in Concord already holds this; opening the
   // call window straight after a reload does not.
   let call: ActiveCall | undefined;
+  // Directives that arrive before the call object exists (while we listen and
+  // mint) are held, and judged once a Roster is in hand.
+  const early: VoiceDirective[] = [];
   const releasePresence = watchChannelVoice(community.relays, channel, {
     onFold: (fold) => {
       if (!call || active !== call) return;
       patch({ fold });
       syncKeys(call);
-      applyVolumes();
+      applyModeration(call);
       answerNewcomers(call, fold);
       void maybeMigrate(call, fold);
+    },
+    onDirective: (directive) => {
+      if (!call) {
+        // Evict the oldest, never refuse the newest: a flood of junk before
+        // the Roster reads must not crowd out a moderator's directive.
+        early.push(directive);
+        if (early.length > MAX_DIRECTIVES) early.shift();
+        return;
+      }
+      if (active !== call) return;
+      receiveDirective(call, directive);
     },
     // Our own reactions echo back through the same subscription and animate
     // identically, so there is no optimistic path to keep in step.
@@ -415,6 +469,8 @@ async function connect(
       applied: new Map(),
       heldFold: currentFold(channel),
       connected: false,
+      directives: [...(opts.directives ?? [])],
+      unjudged: early.splice(0),
       triedBrokers: new Set([...tried, token.origin]),
       moving: false,
       wireHeld: true,
@@ -433,6 +489,8 @@ async function connect(
     call.applied.set(token.identity, "sender");
 
     const owner = call;
+    // §7 ducking follows who is talking right now.
+    lkRoom.on(RoomEvent.ActiveSpeakersChanged, () => applyVolumes());
     lkRoom.on(RoomEvent.ParticipantConnected, () => {
       syncKeys(owner);
       applyVolumes();
@@ -460,6 +518,15 @@ async function connect(
       }
     });
 
+    // Moderation (§7) applies from the first frame we play: the Roster is read
+    // BEFORE the SFU connect, re-read on every heartbeat and every directive,
+    // and re-applied on a tick. The tick is owned by the call from here on, so
+    // a teardown at any later await clears it.
+    call.moderationTimer = setInterval(
+      () => applyModeration(owner),
+      MODERATION_TICK_MS,
+    );
+    await refreshModerationContext(call);
     await lkRoom.connect(token.url, token.token);
     await lkRoom.setE2EEEnabled(true);
     // Joined muted. A call that starts hot publishes a room before its member
@@ -573,9 +640,166 @@ function beat(call: ActiveCall): void {
       return;
     }
     announce(call);
+    void refreshModerationContext(call);
   });
   clearTimeout(call.heartbeat);
   call.heartbeat = setTimeout(() => beat(call), heartbeatDelayMs());
+}
+
+// ── Reader-side moderation (CORD-07 §7) ─────────────────────────────────────
+
+/** How often standing moderation is re-applied: Timeouts end, stays change. */
+const MODERATION_TICK_MS = 5_000;
+/** Bound on directives held per call. Ephemeral, unstored member input. */
+const MAX_DIRECTIVES = 256;
+
+interface ModerationContext {
+  folded: FoldedControl;
+  timeouts: Map<string, MemberTimeout>;
+  mayAct: (signer: string, target: string, bit: bigint) => boolean;
+}
+
+/**
+ * Read the Roster as it stands now (and the Timeouts on the live Guestbook),
+ * then judge anything that arrived before we had one. Never throws: a call is
+ * never failed for want of a Roster — it just isn't moderated until one reads.
+ */
+async function refreshModerationContext(call: ActiveCall): Promise<void> {
+  if (call.refreshing) {
+    call.refreshAgain = true;
+    return call.refreshing;
+  }
+  call.refreshing = readModerationContext(call).finally(() => {
+    call.refreshing = undefined;
+    if (call.refreshAgain && active === call) {
+      call.refreshAgain = false;
+      void refreshModerationContext(call);
+    }
+  });
+  return call.refreshing;
+}
+
+async function readModerationContext(call: ActiveCall): Promise<void> {
+  try {
+    const { folded } = await resolveChannel(
+      call.community.idHex,
+      call.channel.idHex,
+    );
+    const timeouts = folded.rolesV2
+      ? timeoutsOf(folded, await queryLiveGuestbook(call.community))
+      : new Map<string, MemberTimeout>();
+    if (active !== call) return;
+    call.moderation = {
+      folded,
+      timeouts,
+      mayAct: callDirectiveAuthority(folded),
+    };
+  } catch {
+    if (active !== call) return;
+  }
+  if (call.moderation && call.unjudged.length > 0) {
+    for (const d of call.unjudged.splice(0)) admit(call, d);
+  }
+  applyModeration(call);
+}
+
+/**
+ * §7: judged on arrival by the Roster as it stands, never waiting on `vac`.
+ * The Roster is re-read for it (the resolve is cached until a Control write
+ * lands), so a moderator stripped a moment ago directs nobody; a burst shares
+ * one read.
+ */
+function receiveDirective(call: ActiveCall, directive: VoiceDirective): void {
+  call.unjudged.push(directive);
+  if (call.unjudged.length > MAX_DIRECTIVES) call.unjudged.shift();
+  if (call.refreshing) {
+    call.refreshAgain = true;
+    return;
+  }
+  void refreshModerationContext(call);
+}
+
+function admit(call: ActiveCall, directive: VoiceDirective): void {
+  if (!call.moderation) return;
+  if (!admitDirective(directive, call.moderation.mayAct)) return;
+  call.directives.push(directive);
+  if (call.directives.length > MAX_DIRECTIVES) {
+    call.directives.splice(0, call.directives.length - MAX_DIRECTIVES);
+  }
+}
+
+function sameMembers(a: ReadonlySet<string> | undefined, b: Set<string>) {
+  return !!a && a.size === b.size && [...b].every((x) => a.has(x));
+}
+
+/**
+ * Apply what §7 says right now: what we play and show of each member, and
+ * what we do to ourselves when we are the target.
+ */
+function applyModeration(call: ActiveCall): void {
+  if (active !== call) return;
+  const ctx = call.moderation;
+  const fold = currentFold(call.channel);
+  const directives = foldDirectives(call.directives, staysOf(fold));
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const memo = new Map<string, MemberMediaPolicy>();
+  const policyOf = (author: string): MemberMediaPolicy => {
+    let p = memo.get(author);
+    if (!p) {
+      p = memberMediaPolicy(
+        ctx
+          ? channelPermissionsOf(ctx.folded, call.channel.idHex, author)
+          : undefined,
+        ctx ? timeoutRunsAt(ctx.timeouts.get(author), nowSecs) : false,
+        directiveStateOf(directives, author),
+      );
+      memo.set(author, p);
+    }
+    return p;
+  };
+  const self = policyOf(call.pubkey);
+  const selfDirectives = directiveStateOf(directives, call.pubkey);
+  const selfMuted = self.silenced;
+  const selfDeafened = selfDirectives.deafened;
+  const selfNoVideo = self.noVideo;
+  setMediaPolicy({ policyOf, selfMuted, selfDeafened, selfNoVideo });
+
+  const silenced = new Set<string>();
+  const noVideo = new Set<string>();
+  for (const p of fold.present) {
+    if (policyOf(p.author).silenced) silenced.add(p.author);
+    if (policyOf(p.author).noVideo) noVideo.add(p.author);
+  }
+  const prev = store().get(callStateAtom).moderation;
+  if (
+    !prev ||
+    prev.selfMuted !== selfMuted ||
+    prev.selfDeafened !== selfDeafened ||
+    prev.selfNoVideo !== selfNoVideo ||
+    !sameMembers(prev.silenced, silenced) ||
+    !sameMembers(prev.noVideo, noVideo)
+  ) {
+    patch({
+      moderation: { silenced, noVideo, selfMuted, selfDeafened, selfNoVideo },
+    });
+  }
+
+  // When WE are the target, an honest client does it to itself (§7).
+  const state = store().get(callStateAtom);
+  if (selfMuted && state.micEnabled) void setMicEnabled(false);
+  if (selfNoVideo && state.cameraEnabled) void setCameraEnabled(false);
+  if (selfNoVideo && state.screenEnabled) void setScreenShareEnabled(false);
+  const leave = selfDirectives.leave;
+  if (leave && call.leftFor !== leave.ms && !call.moving) {
+    call.leftFor = leave.ms;
+    const to = leave.to ? ctx?.folded.channels.get(leave.to)?.name : undefined;
+    void leaveCall(
+      leave.verb === "move"
+        ? `A moderator moved you${to ? ` to #${to}` : " to another channel"}. Join that channel's call to continue.`
+        : "A moderator disconnected you from this call.",
+      { keepTarget: true },
+    );
+  }
 }
 
 /**
@@ -639,6 +863,7 @@ async function maybeMigrate(
     channel: call.channel,
     pubkey: call.pubkey,
     signer: call.signer,
+    directives: call.directives,
   };
   await teardown(call, { announceLeave: true });
   // Say so: a migration rebuilds the room, and anything bound to the old one
@@ -728,7 +953,10 @@ export function sendReaction(
 }
 
 /** Leave the call, best-effort announcing it (§4: a missed `left` heals). */
-export async function leaveCall(error?: string): Promise<void> {
+export async function leaveCall(
+  error?: string,
+  opts: { keepTarget?: boolean } = {},
+): Promise<void> {
   const call = active;
   if (!call) {
     if (error) patch({ status: "failed", error });
@@ -748,6 +976,16 @@ export async function leaveCall(error?: string): Promise<void> {
     ...IDLE,
     roomEpoch: store().get(callStateAtom).roomEpoch + 1,
     ...(error !== undefined ? { status: "failed", error } : {}),
+    // A moderator's move or disconnect (§7) says so in the call's own window,
+    // which only shows an error for the call it names.
+    ...(opts.keepTarget
+      ? {
+          protocol: "concord",
+          communityIdHex: call.community.idHex,
+          channelIdHex: call.channel.idHex,
+          channelName: call.channel.name,
+        }
+      : {}),
   });
 }
 
@@ -769,6 +1007,7 @@ async function teardown(
   if (active === call) active = undefined;
   clearTimeout(call.heartbeat);
   clearTimeout(call.answer);
+  clearInterval(call.moderationTimer);
   call.releaseWindows();
 
   try {

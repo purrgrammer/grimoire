@@ -32,6 +32,8 @@ import {
   presenceTags,
   reactionTag,
   rendezvousCandidates,
+  stayStart,
+  staysOf,
   signAvGrant,
   verifiedAuthorOf,
   VOICE_HEARTBEAT_MS,
@@ -572,6 +574,44 @@ describe("answering newcomers (§4)", () => {
     expect(newcomerAnswerDelayMs(() => 0)).not.toBe(
       newcomerAnswerDelayMs(() => 0.5),
     );
+  });
+});
+
+describe("a member's stay (§7 directive bound)", () => {
+  const now = 5_000_000;
+  it("starts at the earlier of the joined's date and when we first heard it", () => {
+    expect(stayStart(undefined, entry({ ms: now - 3_000, arrived: now }))).toBe(
+      now - 3_000,
+    );
+    // A stamp ahead of our clock: the stay starts when we heard it.
+    expect(stayStart(undefined, entry({ ms: now + 5_000, arrived: now }))).toBe(
+      now,
+    );
+  });
+
+  it("continues across heartbeats, and restarts after a left or a lapse", () => {
+    const first = {
+      ...entry({ ms: now, arrived: now }),
+      since: now - 50_000,
+    };
+    const beat = entry({ ms: now + 30_000, arrived: now + 30_000 });
+    expect(stayStart(first, beat)).toBe(now - 50_000);
+    const left = entry({ status: "left", ms: now + 1, arrived: now + 1 });
+    expect(stayStart(left, beat)).toBe(now + 30_000);
+    const lapsed = entry({
+      ms: now + VOICE_STALE_MS + 1,
+      arrived: now + VOICE_STALE_MS + 1,
+    });
+    expect(stayStart(first, lapsed)).toBe(now + VOICE_STALE_MS + 1);
+    expect(stayStart(first, left)).toBeUndefined();
+  });
+
+  it("is carried into the fold and read back per author", () => {
+    const fold = foldVoicePresence(
+      [{ ...entry({ ms: now, arrived: now }), since: now - 7 }],
+      now,
+    );
+    expect(staysOf(fold).get("b".repeat(64))).toBe(now - 7);
   });
 });
 

@@ -172,6 +172,18 @@ export function CallViewer({
         </div>
       )}
 
+      {connected && isThisCall && call.moderation?.selfDeafened ? (
+        <div className="border-b px-3 py-1.5 text-xs text-muted-foreground">
+          A moderator deafened you: this call plays nothing for you, and your
+          microphone stays off.
+        </div>
+      ) : connected && isThisCall && call.moderation?.selfMuted ? (
+        <div className="border-b px-3 py-1.5 text-xs text-muted-foreground">
+          You can&apos;t speak in this call right now, so your microphone stays
+          off.
+        </div>
+      ) : null}
+
       <div className="min-h-0 flex-1 overflow-y-auto p-3" {...keys.listProps}>
         <KeyboardSelectionStatus status={keys.status} />
         <CallStage
@@ -187,6 +199,7 @@ export function CallViewer({
           connected={connected}
           supported={callsSupported()}
           hasTarget={Boolean(target)}
+          moderation={isThisCall && connected ? call.moderation : undefined}
         />
       </div>
 

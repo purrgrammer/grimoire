@@ -106,8 +106,13 @@ export const TIMELINE_KINDS: ReadonlySet<number> = new Set([
 
 /** Typing indicator — ephemeral rumor (rides a 21059 wrap). */
 export const KIND_TYPING = 23311;
-/** Voice presence (CORD-07 §4) — ephemeral rumor. Grimoire does not do calls. */
+/** Voice presence (CORD-07 §4) — ephemeral rumor (rides a 21059 wrap). */
 export const KIND_VOICE_PRESENCE = 23313;
+/**
+ * Voice directive (CORD-07 §7) — ephemeral rumor (rides a 21059 wrap), read
+ * and honored on arrival; never stored. Grimoire never sends one.
+ */
+export const KIND_VOICE_DIRECTIVE = 23314;
 
 // ── Guestbook Plane rumor kinds ──────────────────────────────────────────────
 

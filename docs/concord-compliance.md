@@ -38,14 +38,14 @@ where the gaps are.
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
 of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries, then the re-audit at `d9cc3c5`
 ([Gap classification](#gap-classification-re-audit-at-d9cc3c5)), then plan
-item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display) and plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`). Line numbers in untouched rows still refer
+item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`) and plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows). Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 406 (404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
-| partial | 62 (64; 64; 68; 76) |
-| missing | 35 (38; 39; 47) |
+| implemented | 419 (406 before plan item 9; 404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
+| partial | 60 (62; 64; 64; 68; 76) |
+| missing | 24 (35; 38; 39; 47) |
 | divergent | 12 (16; 17; 20) |
 | n/a | 63 (58) |
 
@@ -54,13 +54,13 @@ Per section:
 | CORD | Rules | implemented | partial | missing | divergent | n/a | What is missing, in one line |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 01 Private Streams | 41 | 29 | 2 | 4 | 1 | 5 | `concord/wrap-owner` deletions; relay deletion policy |
-| 02 Communities | 121 | 92 | 11 | 6 | 3 | 9 | Community List fragment split on overflow; leaving a Community |
+| 02 Communities | 121 | 93 | 10 | 6 | 3 | 9 | Community List fragment split on overflow; leaving a Community |
 | 03 Channels | 66 | 44 | 11 | 5 | 1 | 5 | pre-conversion history in a converted Channel; Categories on legacy Communities; forum and titled-post presentation |
 | 04 §1–5 Roles, Banlist, citations | 96 | 62 | 18 | 3 | 4 | 9 | fork siblings and withheld-head rules on the legacy Roster |
-| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 52 | 9 | 3 | 1 | 13 | role mentions, call moderation |
+| 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 54 | 8 | 2 | 1 | 13 | role mentions |
 | 05 Invites | 45 | 38 | 1 | 0 | 0 | 6 | untagged Direct Invite in the general giftwrap inbox |
 | 06 Rekeys | 57 | 37 | 7 | 3 | 1 | 9 | omission rule for Grant holders beyond `BAN`; sever carried through adoption |
-| 07 + 08 Calls, Disappearing | 74 | 52 | 3 | 11 | 1 | 7 | call moderation (SPEAK/VIDEO, directives); joining iroh (later) |
+| 07 + 08 Calls, Disappearing | 74 | 62 | 3 | 1 | 1 | 7 | voice view (MAY); joining iroh (later) |
 
 ## Where the implementation comes from
 
@@ -997,11 +997,12 @@ means it depends on Roles v2 and is deferred to the library adoption above.
     kind 33301 event is read, so an older `vsk 9` beside a newer live bundle
     is ignored; the fetch filters on `#d` the spec says not to trust.
     **PR: invite link.**
-12. **Call moderation absent** (CORD-07 §7): SPEAK/VIDEO/PRIORITY_SPEAKER,
-    Timeouts and directives are not applied. ~~iroh presence dropped,
-    staleness from the stamp~~: fixed by plan item 8 — a `joined` on a
-    transport grimoire doesn't speak is shown as "in the call elsewhere",
-    and staleness is timed from arrival.
+12. ~~**Call moderation absent** (CORD-07 §4, §7)~~: fixed by plan items 8
+    and 9. Presence: a `joined` on a transport grimoire doesn't speak is
+    shown as "in the call elsewhere", and staleness is timed from arrival.
+    Moderation: SPEAK/VIDEO/PRIORITY_SPEAKER and Timeouts are applied on
+    receipt, and 23314 directives are judged on arrival (Roles v2 for the
+    channel bits; a legacy Roster's are unknown, never a deny).
 13. ~~**Pins ignore deletes and local edits** (CORD-04 §7)~~: fixed — a
     deleted pin hides, a local Edit shows and marks it, and moderation
     suppression reaches the entry.
@@ -1201,7 +1202,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | App. B | "no version tag, anywhere" | rule | implemented | `src/lib/concord/stream.ts:178-181`, `edition.ts:16-17` | Wrap tags are `p` (+ NIP-40 `expiration`). |
 | App. B | Durable kinds table (9, 1111, 7, 5, 1740, 3302, 3303, 3306, 3308, 3309, 3310, 3312) | rule | implemented | `src/lib/concord/kinds.ts:31-135` | 3314, 3315, 3320, 3321 absent (see §5 row). |
 | App. B | Retired numbers never reused | rule | implemented | `src/lib/concord/kinds.ts:9-10,169-170` | — |
-| App. B | Ephemeral: 21059 wrap; 23311, 23313, 23314 rumors | rule | partial | `src/lib/concord/kinds.ts:22,108,110`, `concord-ephemeral.ts:111` | 23314 voice directive not registered. |
+| App. B | Ephemeral: 21059 wrap; 23311, 23313, 23314 rumors | rule | implemented | `src/lib/concord/kinds.ts:22,108,110,115`, `concord-ephemeral.ts:111`; `concord-presence.ts:311,365` | 23314 registered and read off the 21059 wrap only; never stored (plan item 9) |
 | App. B | Direct Invite: kind 3313 in kind-13 seal, `["k","3313"]` outer tag | rule | implemented | `src/lib/concord/direct-invite.ts:9-16`, `concord-invites.ts:143` | — |
 | App. B | 33301 bundle, 33302 List, 13303 Invite List, 13302 retired | rule | divergent | `src/lib/concord/kinds.ts:140-160`, `concord-join.ts:123-125,131-149` | Grimoire still WRITES retired 13302 (first List, or when member holds one) for armada interop. |
 | App. B | vsk registry 0–18 | rule | partial | `src/lib/concord/kinds.ts:164-185` | vsk 13 (Roles v2), 14, 15, 16, 17, 18 unregistered; fold reads vsk 1 only (`control.ts:744`). |
@@ -1432,13 +1433,13 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §8 | VIEW_CHANNEL/CONNECT: private "key possession"; public "an honest client hides it" | MUST | partial | `src/lib/concord/channels.ts:218-330` | Private = key held (ok); no public-channel hide |
 | §8 | READ_MESSAGE_HISTORY: "earlier epochs' read keys handed over at delivery" | rule | implemented | `types.ts:123-135` (priors) | Key-possession only; no history deliveries Re-audit d9cc3c5: #499 history deliveries (`access-plane.ts:736,824`). |
 | §8 | Open channel: reader "collapses, never drops, a post whose author lacks SEND_MESSAGES" | MUST | implemented | `src/lib/concord/chat.ts` (`chatModerationOf`); `roles-v2.ts` (`channelPermissionsOf`); `ChatViewer.tsx` | v2: collapsed row with Show (`channel-permissions.test.ts`) |
-| §8 | SPEAK/VIDEO/PRIORITY_SPEAKER "enforced by every receiver in the call" | MUST | missing | `src/lib/concord/voice.ts`, `src/services/concord-call.ts` | No permission check |
+| §8 | SPEAK/VIDEO/PRIORITY_SPEAKER "enforced by every receiver in the call" | MUST | implemented | `src/lib/concord/call-moderation.ts:228-264`; `src/services/call-room.ts:211-250` | v2: Channel-resolved bits (`channelPermissionsOf`); legacy: unknown, never a deny (plan item 9) |
 | §8 | MANAGE_MESSAGES: "reader judging a moderation hide… in that Channel" | MUST | partial | `chat.ts:287-296` | Judged server-wide (`canActOnMember` + `vac`), no overwrites |
 | §8 | "reader doesn't count, show or list a reaction whose author lacks ADD_REACTIONS"; ignored, never deleted (06c8c3e) | MUST | implemented | `src/lib/concord/chat.ts` (`chatModerationOf`); `roles-v2.ts` (`channelPermissionsOf`) | v2: not tallied (`channel-permissions.test.ts`) |
 | §8 | SEND_IN_THREADS/ATTACH_FILES/SEND/REACT: "honest client doesn't offer what its user lacks" | MUST | partial | `src/lib/chat/adapters/concord-adapter.ts` (`prepareSend`) | v2: a post or reaction the user lacks is refused before signing; SEND_IN_THREADS/ATTACH_FILES not offered-gated |
 | §8 | Timeout: kind 3314 Guestbook rumor, `""`, one `p`, one `until`, `vac`; signer `MODERATE_MEMBERS` server-wide, unbanned, strict outrank | MUST | implemented | `src/lib/concord/roles-v2.ts` (`timeoutsOf`) | v2: signer MODERATE_MEMBERS via the library's `vacVerifier`, strict outrank, unbanned (`timeouts.test.ts`) |
 | §8 | `until` ≤ 28 days past rumor time (clamped); 1h horizon drop; newest by `ms` per target, lower id tiebreak | MUST | implemented | `src/lib/concord/roles-v2.ts` (`timeoutsOf`) | Clamped; 1h horizon; newest by ms, lower id (`timeouts.test.ts`) |
-| §8 | While running: collapse posts dated/edited in window; stop offering composition/edits/reactions; call "unable to speak or show video" | MUST | partial | `src/lib/concord/chat.ts` (`timedOut`); `concord-adapter.ts` (`prepareSend`) | Posts collapsed, own posts/edits/reactions refused; calls not enforced (CORD-07) |
+| §8 | While running: collapse posts dated/edited in window; stop offering composition/edits/reactions; call "unable to speak or show video" | MUST | implemented | `src/lib/concord/chat.ts` (`timedOut`); `concord-adapter.ts` (`prepareSend`); `concord-call.ts:739-803` | Posts collapsed, own posts/edits/reactions refused; in a call the member is not played or shown, and our own mic/camera are refused while ours runs (plan item 9) |
 | §8 | Exactly one `p`/`until`, u64 decimal; malformed/repeated/owner-naming dropped; past `until` lifts, writer lifts with `"0"` | MUST | implemented | `src/lib/concord/roles-v2.ts` (`timeoutsOf`) | Malformed, repeated or owner-naming dropped; `until` 0 lifts (`timeouts.test.ts`) |
 | §8 | Timeout "judged against the Roster as it stands" | MUST | implemented | `src/lib/concord/roles-v2.ts` (`timeoutsOf`) | Folded against the current library state each read |
 | §8 | Refounder re-issues running Timeouts dated as first issued | MUST | n/a | — | Refounder-side |
@@ -1621,16 +1622,16 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | 07 §7 | "a client can locally silence any participant" | MAY | implemented | `src/services/call-room.ts:159-183` | Per-member volume |
 | 07 §7 | "clients SHOULD refuse to render tracks whose identity fails presence verification" | SHOULD | implemented | `src/services/concord-call.ts:486-495`; `CallStage.tsx:142` | Random key material + no camera tile |
 | 07 §7 | Kick/Ban/Rekey "rotate the room name and the media key out from under the target" | MUST | implemented | `src/lib/concord/call-sync.ts:61-96`; `concord-call.ts:705-760` | `call-sync.test.ts:106-190` |
-| 07 §7 | Receiver "doesn't play audio from a member lacking SPEAK" | MUST | missing | `src/lib/concord/roles.ts:19-32` | No SPEAK bit defined |
-| 07 §7 | "nor video or a screen from one lacking VIDEO" | MUST | missing | — | No VIDEO bit |
-| 07 §7 | "ducks other speakers under one holding PRIORITY_SPEAKER" | MUST | missing | — | No PRIORITY_SPEAKER bit |
-| 07 §7 | "A member under a Timeout… can't speak or show video" | MUST | missing | — | No Timeout concept |
-| 07 §7 | Directive kind 23314 with `p`/`do`/`to`/`vac`; verbs mute/unmute/deafen/undeafen/move/disconnect | MUST | missing | — | No 23314 anywhere |
-| 07 §7 | Bits MUTE_MEMBERS/DEAFEN_MEMBERS/MOVE_MEMBERS, held "server-wide and strictly outrank the target" | MUST | missing | `src/lib/concord/roles.ts:19-32` | Bits absent |
-| 07 §7 | Drop directive carrying `p`/`do`/`to` twice, or move without `to` | MUST | missing | — | |
-| 07 §7 | Judge on arrival by Roster; honor while target in call; muted silent, deafened hears nothing, moved/disconnected leaves | MUST | missing | — | |
-| 07 §7 | Ignore directive >60s ahead / >5min behind / >10s before target's `joined` | MUST | missing | — | |
-| 07 §7 | "Per target, the newest directive of each pair… decides, a tie keeping them muted" | MUST | missing | — | |
+| 07 §7 | Receiver "doesn't play audio from a member lacking SPEAK" | MUST | implemented | `src/lib/concord/call-moderation.ts:228-243`; `src/services/call-room.ts:211-250`; `concord-call.ts:739-803` | Channel-resolved bits (`channelPermissionsOf`), mic and screen audio at 0. Roles v2 only: on a legacy Roster the bits are unknown, never a deny (CORD-04 §2: SPEAK/VIDEO came to `@everyone` at the switch). `call-moderation.test.ts`, `call-room.test.ts` |
+| 07 §7 | "nor video or a screen from one lacking VIDEO" | MUST | implemented | `src/lib/concord/call-moderation.ts:228-243`; `CallStage.tsx:119,230` | Camera tile and screen spotlight not rendered; screen audio silenced too. Roles v2 only, as above |
+| 07 §7 | "ducks other speakers under one holding PRIORITY_SPEAKER" | MUST | implemented | `src/lib/concord/call-moderation.ts:250-264`; `src/services/call-room.ts:211-250` | Others at ×0.25 while a verified, unsilenced holder is an active speaker (LiveKit `activeSpeakers`) |
+| 07 §7 | "A member under a Timeout… can't speak or show video" | MUST | implemented | `src/lib/concord/call-moderation.ts:228-243`; `concord-call.ts:667-710` | `timeoutsOf` on the live Guestbook, re-read every heartbeat, re-applied every 5 s; our own mic/camera refused while ours runs |
+| 07 §7 | Directive kind 23314 with `p`/`do`/`to`/`vac`; verbs mute/unmute/deafen/undeafen/move/disconnect | MUST | implemented | `src/lib/concord/call-moderation.ts:70-101`; `kinds.ts:115` | Reader only: grimoire sends none (owner scope) |
+| 07 §7 | Bits MUTE_MEMBERS/DEAFEN_MEMBERS/MOVE_MEMBERS, held "server-wide and strictly outrank the target" | MUST | implemented | `src/lib/concord/call-moderation.ts:38-45`; `roles-v2.ts:346` (`callDirectiveAuthority`) | v2: library `refoundAuthority(state, bit, target)` (server standing, no overwrite); legacy: server-scoped Roles only + `outranksMember`. A Channel overwrite's MUTE_MEMBERS confers nothing (test) |
+| 07 §7 | Drop directive carrying `p`/`do`/`to` twice, or move without `to` | MUST | implemented | `src/lib/concord/call-moderation.ts:70-101` | Also a malformed `p`/`to` or an unknown verb |
+| 07 §7 | Judge on arrival by Roster; honor while target in call; muted silent, deafened hears nothing, moved/disconnected leaves | MUST | implemented | `src/services/concord-call.ts:667-803`; `call-room.ts:139-152` | Roster read before the SFU connect, on every heartbeat and on every directive (coalesced); directives held until it reads. As target: mic off and refused (muted), nothing played (deafened), call left with a notice (moved/disconnected: not auto-joined to `to`, conservative) |
+| 07 §7 | Ignore directive >60s ahead / >5min behind / >10s before target's `joined` | MUST | implemented | `src/lib/concord/call-moderation.ts:108-114,141-150`; `voice.ts:548` (`stayStart`) | Stay = earlier of the opening `joined`'s date and first heard, carried across heartbeats |
+| 07 §7 | "Per target, the newest directive of each pair… decides, a tie keeping them muted" | MUST | implemented | `src/lib/concord/call-moderation.ts:141-200` | Tie keeps muted/deafened in either arrival order (test) |
 | 07 §7 | Moderator "re-asserts its standing directives whenever their target rejoins" | MUST | n/a | — | Grimoire issues no directives |
 | 07 §8 | iroh mesh, ALPN, codecs, "MUST decode VP8", "MUST NOT open a direct path without consent" | MUST | n/a | — | No p2p transport; presence rule covered above |
 | 08 §1 | `message_expiration` seconds; "Absent, 0, or malformed means off — a reader MUST NOT guess a default" | MUST | implemented | `src/lib/concord/disappearing.ts:34-40` | `disappearing.test.ts:23-33` |

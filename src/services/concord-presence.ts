@@ -20,8 +20,16 @@ import type { NostrEvent } from "nostr-tools";
 
 import { openWrap, checkChannelBinding } from "@/lib/concord/stream";
 import { buildRumor, sealRumor, wrapSeal } from "@/lib/concord/stream";
-import type { StreamSigner } from "@/lib/concord/stream";
-import { KIND_SEAL_ENCRYPTED, KIND_VOICE_PRESENCE } from "@/lib/concord/kinds";
+import type { OpenedEvent, StreamSigner } from "@/lib/concord/stream";
+import {
+  KIND_SEAL_ENCRYPTED,
+  KIND_VOICE_DIRECTIVE,
+  KIND_VOICE_PRESENCE,
+} from "@/lib/concord/kinds";
+import {
+  parseDirective,
+  type VoiceDirective,
+} from "@/lib/concord/call-moderation";
 import { channelBindingTags } from "@/lib/concord/stream";
 import type { Channel } from "@/lib/concord/types";
 import {
@@ -32,6 +40,7 @@ import {
   parseReaction,
   presenceInWindow,
   presenceTags,
+  stayStart,
   reactionTag,
   VOICE_MAX_BEHIND_MS,
   VOICE_STALE_MS,
@@ -56,6 +65,10 @@ interface ChannelPresence {
   fold: VoicePresenceFold;
   foldWatchers: Set<(fold: VoicePresenceFold) => void>;
   reactionWatchers: Set<(reaction: VoiceReactionEntry) => void>;
+  /** CORD-07 §7 directives, delivered on arrival (unjudged by the Roster). */
+  directiveWatchers: Set<(directive: VoiceDirective) => void>;
+  /** Directive rumor ids already delivered, so a re-wrap fires once. */
+  seenDirectives: Set<string>;
   /** Reaction nonces already fired, so a replay never floats twice. */
   seen: Set<string>;
   subscribers: number;
@@ -83,6 +96,8 @@ function stateFor(streamPk: string): ChannelPresence {
       fold: EMPTY_VOICE_FOLD,
       foldWatchers: new Set(),
       reactionWatchers: new Set(),
+      directiveWatchers: new Set(),
+      seenDirectives: new Set(),
       seen: new Set(),
       subscribers: 0,
     };
@@ -92,12 +107,13 @@ function stateFor(streamPk: string): ChannelPresence {
 }
 
 function sameMedia(
-  p: { muted?: boolean; deafened?: boolean; video?: string[] },
+  p: { muted?: boolean; deafened?: boolean; video?: string[]; since?: number },
   q: typeof p,
 ): boolean {
   return (
     p.muted === q.muted &&
     p.deafened === q.deafened &&
+    p.since === q.since &&
     (p.video ?? []).join(",") === (q.video ?? []).join(",")
   );
 }
@@ -161,6 +177,7 @@ export function voicePresenceOf(streamPk: string): VoicePresenceFold {
 export interface VoiceWatchers {
   onFold?: (fold: VoicePresenceFold) => void;
   onReaction?: (reaction: VoiceReactionEntry) => void;
+  onDirective?: (directive: VoiceDirective) => void;
 }
 
 /**
@@ -180,6 +197,9 @@ export function watchChannelVoice(
   state.channel = channel;
   if (watchers.onFold) state.foldWatchers.add(watchers.onFold);
   if (watchers.onReaction) state.reactionWatchers.add(watchers.onReaction);
+  if (watchers.onDirective) {
+    state.directiveWatchers.add(watchers.onDirective);
+  }
   state.subscribers += 1;
 
   // A Locked window's presence moves to its writer address (CORD-03 §1), so
@@ -210,6 +230,9 @@ export function watchChannelVoice(
     released = true;
     if (watchers.onFold) state.foldWatchers.delete(watchers.onFold);
     if (watchers.onReaction) state.reactionWatchers.delete(watchers.onReaction);
+    if (watchers.onDirective) {
+      state.directiveWatchers.delete(watchers.onDirective);
+    }
     state.subscribers -= 1;
     if (state.subscribers > 0) return;
     state.release?.();
@@ -263,7 +286,12 @@ function ingest(
   } catch {
     return; // not ours, or malformed
   }
-  if (opened.kind !== KIND_VOICE_PRESENCE) return;
+  if (
+    opened.kind !== KIND_VOICE_PRESENCE &&
+    opened.kind !== KIND_VOICE_DIRECTIVE
+  ) {
+    return;
+  }
   try {
     // Same binding every Chat rumor commits: no keyholder can splice one
     // author's presence into a channel or epoch they never claimed.
@@ -279,6 +307,10 @@ function ingest(
 
   // Arrival is the staleness basis (§4), so it is read on OUR clock, now.
   const arrived = Date.now();
+  if (opened.kind === KIND_VOICE_DIRECTIVE) {
+    ingestDirective(state, channel, opened, arrived, writer);
+    return;
+  }
   const entry = parsePresence(opened, arrived);
   if (!entry) return;
   // §4: drop a presence more than 60s ahead of our clock (a forged future
@@ -304,7 +336,11 @@ function ingest(
 
   const prev = state.latest.get(entry.author);
   if (!prev || newerPresence(entry, prev)) {
-    state.latest.set(entry.author, entry);
+    const since = stayStart(prev, entry);
+    state.latest.set(
+      entry.author,
+      since !== undefined ? { ...entry, since } : entry,
+    );
     recompute(state);
   }
 
@@ -318,6 +354,44 @@ function ingest(
     state.seen = new Set([...state.seen].slice(-REACTION_SEEN_MAX / 2));
   }
   for (const watcher of [...state.reactionWatchers]) watcher(reaction);
+}
+
+/**
+ * A voice directive (CORD-07 §7): parsed, held to the §4 clock window, and
+ * judged like presence in a Locked window (a writer address stands only what
+ * its certificate covers — CONNECT, CORD-03 §1). WHO may direct WHOM is the
+ * Roster's question, asked by the call on arrival; this only delivers.
+ */
+function ingestDirective(
+  state: ChannelPresence,
+  channel: Channel,
+  opened: OpenedEvent,
+  arrived: number,
+  writer: { pk: string } | undefined,
+): void {
+  if (state.directiveWatchers.size === 0) return;
+  const directive = parseDirective(opened, arrived);
+  if (!directive) return;
+  if (!presenceInWindow(directive.ms, arrived)) return;
+  if (writer && !channel.presenceStands) return;
+  if (
+    channel.presenceStands &&
+    !channel.presenceStands(
+      directive.author,
+      directive.ms,
+      writer ? { tags: opened.tags, writerAddress: writer.pk } : undefined,
+    )
+  ) {
+    return;
+  }
+  if (state.seenDirectives.has(directive.rumorId)) return;
+  state.seenDirectives.add(directive.rumorId);
+  if (state.seenDirectives.size > REACTION_SEEN_MAX) {
+    state.seenDirectives = new Set(
+      [...state.seenDirectives].slice(-REACTION_SEEN_MAX / 2),
+    );
+  }
+  for (const watcher of [...state.directiveWatchers]) watcher(directive);
 }
 
 /**

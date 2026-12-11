@@ -313,6 +313,12 @@ export interface VoicePresenceEntry {
    * isn't aged out between heartbeats.
    */
   arrived: number;
+  /**
+   * When this member's CURRENT stay in the call began (§7): the earlier of the
+   * stay-opening `joined`'s own date and when we first heard it. Set on a
+   * `joined` by the presence service ({@link stayStart}); absent otherwise.
+   */
+  since?: number;
   /** The rumor id. Kept for dedup; it breaks no tie (§4: no later = nothing). */
   rumorId: string;
 }
@@ -534,6 +540,27 @@ export function parsePresence(
 }
 
 /**
+ * The start of the stay a `joined` belongs to (§7): carried over while the
+ * author's held presence is a fresh `joined` (the same stay continuing),
+ * otherwise this `joined` begins one — "that stay starting at the earlier of
+ * the `joined`'s own date and when the receiver first heard it".
+ */
+export function stayStart(
+  prev: VoicePresenceEntry | undefined,
+  next: VoicePresenceEntry,
+): number | undefined {
+  if (next.status !== "joined") return undefined;
+  if (
+    prev &&
+    prev.status === "joined" &&
+    next.arrived - prev.arrived <= VOICE_STALE_MS
+  ) {
+    return prev.since ?? Math.min(prev.ms, prev.arrived);
+  }
+  return Math.min(next.ms, next.arrived);
+}
+
+/**
  * Whether a presence stamped `ms` may be taken at all, judged on our clock at
  * arrival (§4): not more than 60s ahead, not more than 5 minutes behind.
  */
@@ -585,6 +612,7 @@ export function foldVoicePresence(
       muted: e.muted ?? false,
       deafened: e.deafened ?? false,
       video: e.video ?? [],
+      since: e.since ?? Math.min(e.ms, e.arrived),
     };
     if (e.transport !== undefined) {
       elsewhere.push({
@@ -660,6 +688,15 @@ export function newcomerAnswerDelayMs(
   random: () => number = Math.random,
 ): number {
   return 500 + random() * 1_500;
+}
+
+/** Every member's current stay start, on any transport (§7). */
+export function staysOf(fold: VoicePresenceFold): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const p of [...fold.present, ...(fold.elsewhere ?? [])]) {
+    if (p.since !== undefined) out.set(p.author, p.since);
+  }
+  return out;
 }
 
 /** Everyone a fold shows in the call, on any transport (`voice-count.ts`). */

@@ -41,6 +41,7 @@ import {
   KIND_MESSAGE,
   KIND_REACTION,
   KIND_SNAPSHOT,
+  KIND_VOICE_DIRECTIVE,
   KIND_VOICE_PRESENCE,
 } from "@/lib/concord/kinds";
 import type { OpenedEvent } from "@/lib/concord/stream";
@@ -51,8 +52,6 @@ const CANONICAL_DECIMAL = /^(0|[1-9][0-9]*)$/;
 const TEN_MINUTES = 600_000;
 /** Kind 3320: the never-published certificate preimage (CORD-03 §1). */
 const KIND_WRITER_CERT = 3320;
-/** CORD-07 §7 voice directives stay at the read address with presence. */
-const KIND_VOICE_DIRECTIVE = 23314;
 
 // ── The projection ───────────────────────────────────────────────────────────
 
