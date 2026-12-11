@@ -425,6 +425,181 @@ describe("banlist (vsk 4)", () => {
     }
   });
 
+  describe("a member already on the held Banlist does not head it (CORD-04 §4)", () => {
+    // "a member already on the held Banlist heads it only on a sealed
+    // standing". A legacy Community has no sealed standing (Tenure is Roles
+    // v2), so there it is never. Before, the fold took the newest edition
+    // from any BAN holder: a banned moderator lifted their own ban by
+    // publishing an empty list, and every reader obeyed.
+    const moderator = getPublicKey(generateSecretKey());
+    const modRoleId = random32();
+    const modRole = {
+      role_id: bytesToHex(modRoleId),
+      name: "Moderator",
+      position: 2,
+      permissions: Permissions.BAN.toString(),
+    };
+    const modEid = grantLocator(CID, hex32(moderator));
+    const modGrant = { member: moderator, role_ids: [modRole.role_id] };
+    const cite: AuthorityCitation = {
+      entityId: modEid,
+      version: 1n,
+      editionHash: hashOf(modEid, 1n, modGrant),
+    };
+    const base = () => [
+      edition({ vsk: VSK_ROLE, entityId: modRoleId, content: modRole }),
+      edition({ vsk: VSK_GRANT, entityId: modEid, content: modGrant }),
+    ];
+    const banning = [moderator];
+    const h1 = hashOf(banEid, 1n, banning);
+    const ownerBans = (createdAt?: number) =>
+      edition({
+        vsk: VSK_BANLIST,
+        entityId: banEid,
+        content: banning,
+        createdAt,
+      });
+    const headVersion = (folded: ReturnType<typeof fold>) =>
+      folded.heads.get(bytesToHex(banEid))?.version;
+
+    it("a banned moderator cannot lift their own ban", () => {
+      const folded = fold([
+        ...base(),
+        ownerBans(),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: [],
+          author: moderator,
+          version: 2n,
+          prevHash: h1,
+          authority: cite,
+        }),
+      ]);
+      expect([...folded.banned]).toEqual([moderator]);
+      expect(headVersion(folded)).toBe(1n);
+    });
+
+    it("nor replace the list with one that names someone else", () => {
+      const folded = fold([
+        ...base(),
+        ownerBans(1_000),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: [victim],
+          author: moderator,
+          version: 2n,
+          prevHash: h1,
+          authority: cite,
+          createdAt: 2_000,
+        }),
+      ]);
+      expect([...folded.banned]).toEqual([moderator]);
+      // An edition that never stood records no ban time either.
+      expect(folded.bannedAt.has(victim)).toBe(false);
+      expect(folded.bannedAt.get(moderator)).toBe(1_000);
+    });
+
+    it("is judged against the list held BEFORE the edition, not the edition's own", () => {
+      // The moderator is not on the held list (there is none), so an edition
+      // of theirs stands, and an entry naming themselves never does.
+      const folded = fold([
+        ...base(),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: [moderator, victim],
+          author: moderator,
+          authority: cite,
+        }),
+      ]);
+      expect([...folded.banned]).toEqual([victim]);
+    });
+
+    it("lets them head it again once someone else lifted the ban", () => {
+      const lifted: string[] = [];
+      const h2 = hashOf(banEid, 2n, lifted, h1);
+      const folded = fold([
+        ...base(),
+        ownerBans(),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: lifted,
+          version: 2n,
+          prevHash: h1,
+        }),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: [victim],
+          author: moderator,
+          version: 3n,
+          prevHash: h2,
+          authority: cite,
+        }),
+      ]);
+      expect([...folded.banned]).toEqual([victim]);
+      expect(headVersion(folded)).toBe(3n);
+    });
+
+    it("still lets a moderator who is not banned replace the list", () => {
+      // The neighbouring rule, unchanged: the list is "replaced entire on
+      // every edit", so the entry the owner wrote goes with it.
+      const other = getPublicKey(generateSecretKey());
+      const v1 = [other];
+      const folded = fold([
+        ...base(),
+        edition({ vsk: VSK_BANLIST, entityId: banEid, content: v1 }),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: [victim],
+          author: moderator,
+          version: 2n,
+          prevHash: hashOf(banEid, 1n, v1),
+          authority: cite,
+        }),
+      ]);
+      expect([...folded.banned]).toEqual([victim]);
+    });
+
+    it("a ban whose signer could not ban them holds nobody back", () => {
+      // A peer's entry never stood (§4), so the moderator was never on the
+      // held list and still heads it.
+      const peer = getPublicKey(generateSecretKey());
+      const peerEid = grantLocator(CID, hex32(peer));
+      const peerGrant = { member: peer, role_ids: [modRole.role_id] };
+      const folded = fold([
+        ...base(),
+        edition({ vsk: VSK_GRANT, entityId: peerEid, content: peerGrant }),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: banning,
+          author: peer,
+          authority: {
+            entityId: peerEid,
+            version: 1n,
+            editionHash: hashOf(peerEid, 1n, peerGrant),
+          },
+        }),
+        edition({
+          vsk: VSK_BANLIST,
+          entityId: banEid,
+          content: [victim],
+          author: moderator,
+          version: 2n,
+          prevHash: h1,
+          authority: cite,
+        }),
+      ]);
+      expect([...folded.banned]).toEqual([victim]);
+      expect(headVersion(folded)).toBe(2n);
+    });
+  });
+
   it("drops every edition authored by a banned npub (CORD-04 §4)", () => {
     // Two passes: the first resolves the banlist, the second re-folds with the
     // banned author's editions excluded. Their metadata edition must vanish.

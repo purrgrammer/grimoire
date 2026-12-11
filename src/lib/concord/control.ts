@@ -1071,14 +1071,58 @@ function foldOnce(
       }
       return out;
     };
-    const head = pickHead(candidates, heads, banlistGate);
+    /**
+     * "A member already on the held Banlist heads it only on a sealed
+     * standing" (CORD-04 §4), and a legacy Community has none (Tenure is
+     * Roles v2), so there: never. Without this a banned moderator lifts
+     * their own ban by publishing a list without their name on it.
+     *
+     * The held Banlist is the one that stood BEFORE an edition: the entries
+     * of the candidate the fold would seat among those below its version
+     * (first in candidate priority that may itself head). So the versions
+     * are judged oldest first, each against the list the ones beneath it
+     * left. One sweep, no recursion: a plane a staff key filled with Banlist
+     * editions costs a sort, not a stack.
+     */
+    const priority = new Map(candidates.map((c, i) => [c, i] as const));
+    const oldestFirst = [...candidates].sort((x, y) =>
+      x.version < y.version
+        ? -1
+        : x.version > y.version
+          ? 1
+          : priority.get(x)! - priority.get(y)!,
+    );
+    const admitted = new Set<ParsedEdition>();
+    let seated: ParsedEdition | undefined;
+    let held: ReadonlySet<string> = new Set();
+    for (let i = 0; i < oldestFirst.length;) {
+      const version = oldestFirst[i].version;
+      let next = seated;
+      for (
+        ;
+        i < oldestFirst.length && oldestFirst[i].version === version;
+        i++
+      ) {
+        const p = oldestFirst[i];
+        if (!banlistGate(p)) continue;
+        if (p.author !== ownerHex && held.has(p.author)) continue;
+        admitted.add(p);
+        if (!next || priority.get(p)! < priority.get(next)!) next = p;
+      }
+      if (next !== seated) {
+        seated = next;
+        held = new Set(standingEntries(next!));
+      }
+    }
+    const mayHead = (p: ParsedEdition): boolean => admitted.has(p);
+    const head = pickHead(candidates, heads, mayHead);
     if (head) for (const k of standingEntries(head)) banned.add(k);
-    // Ban history: the newest AUTHORIZED edition whose entry for each npub
-    // STOOD. Same gate and the same per-entry rank as the head, so a forged
-    // banlist can't backdate-suppress a legit member, nor a moderator their
-    // superior.
+    // Ban history: the newest edition that may head whose entry for each
+    // npub STOOD. Same gate and the same per-entry rank as the head, so a
+    // forged banlist can't backdate-suppress a legit member, nor a moderator
+    // their superior, nor a banned member anyone.
     for (const p of candidates) {
-      if (!banlistGate(p)) continue;
+      if (!mayHead(p)) continue;
       for (const k of standingEntries(p)) {
         const prev = bannedAt.get(k);
         if (prev === undefined || p.createdAt > prev)

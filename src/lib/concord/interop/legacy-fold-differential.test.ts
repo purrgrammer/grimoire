@@ -467,3 +467,24 @@ describe("legacy fold, readings 25–26: editions the spec refuses and the libra
     expect(theirs(events).grants.get(admin.pk)).toEqual([]);
   });
 });
+
+describe("legacy fold: where the library had a rule grimoire lacked", () => {
+  it("CORD-04 §4 'a member already on the held Banlist heads it only on a sealed standing': both keep a banned moderator banned", () => {
+    // Before plan item 3 grimoire took the newest edition from any BAN
+    // holder, so this moderator lifted their own ban. The library did not.
+    const moderator = seatedAdmin(2, Permissions.BAN);
+    const v1 = [moderator.pk];
+    const events = [
+      ...moderator.base,
+      edition(BANLIST, v1),
+      edition(BANLIST, [], {
+        author: moderator.pk,
+        version: 2n,
+        prev: hashOf(BANLIST, 1n, v1),
+        cite: moderator.cite,
+      }),
+    ];
+    expect([...ours(events).banned]).toEqual([moderator.pk]);
+    expect([...theirs(events).banlist]).toEqual([moderator.pk]);
+  });
+});
