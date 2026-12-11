@@ -318,7 +318,7 @@ function Tile({
             {volume === 0 && <VolumeX className="size-3.5" />}
             {volume > 0 && volume < 1 && <Volume1 className="size-3.5" />}
             {present.hand && <Hand className="size-3.5" />}
-            {silenced && (
+            {silenced && !isSelf && (
               <span
                 className="text-[10px]"
                 title="Not played: this member can't speak in this call right now (permissions, a Timeout, or a moderator's mute)."

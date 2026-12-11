@@ -174,6 +174,9 @@ interface ActiveCall {
   /** The Roster, Timeouts and authority the call is moderated by (§7). */
   moderation?: ModerationContext;
   moderationTimer?: ReturnType<typeof setInterval>;
+  /** The Roster read in flight, so a burst of directives shares one. */
+  refreshing?: Promise<void>;
+  refreshAgain?: boolean;
   /** The move/disconnect already acted on, so it is honored once. */
   leftFor?: number;
   /** A pending answer to a newcomer's `joined` (§4); one at a time. */
@@ -377,7 +380,10 @@ async function connect(
     },
     onDirective: (directive) => {
       if (!call) {
-        if (early.length < MAX_DIRECTIVES) early.push(directive);
+        // Evict the oldest, never refuse the newest: a flood of junk before
+        // the Roster reads must not crowd out a moderator's directive.
+        early.push(directive);
+        if (early.length > MAX_DIRECTIVES) early.shift();
         return;
       }
       if (active !== call) return;
@@ -512,6 +518,15 @@ async function connect(
       }
     });
 
+    // Moderation (§7) applies from the first frame we play: the Roster is read
+    // BEFORE the SFU connect, re-read on every heartbeat and every directive,
+    // and re-applied on a tick. The tick is owned by the call from here on, so
+    // a teardown at any later await clears it.
+    call.moderationTimer = setInterval(
+      () => applyModeration(owner),
+      MODERATION_TICK_MS,
+    );
+    await refreshModerationContext(call);
     await lkRoom.connect(token.url, token.token);
     await lkRoom.setE2EEEnabled(true);
     // Joined muted. A call that starts hot publishes a room before its member
@@ -533,13 +548,6 @@ async function connect(
     });
     syncKeys(call);
     call.connected = true;
-    // Moderation (§7) applies from the first frame we play: the Roster is
-    // read now, and re-read on every heartbeat.
-    await refreshModerationContext(call);
-    call.moderationTimer = setInterval(
-      () => applyModeration(call!),
-      MODERATION_TICK_MS,
-    );
     beat(call);
   } catch (error) {
     if (owned) {
@@ -657,6 +665,21 @@ interface ModerationContext {
  * never failed for want of a Roster — it just isn't moderated until one reads.
  */
 async function refreshModerationContext(call: ActiveCall): Promise<void> {
+  if (call.refreshing) {
+    call.refreshAgain = true;
+    return call.refreshing;
+  }
+  call.refreshing = readModerationContext(call).finally(() => {
+    call.refreshing = undefined;
+    if (call.refreshAgain && active === call) {
+      call.refreshAgain = false;
+      void refreshModerationContext(call);
+    }
+  });
+  return call.refreshing;
+}
+
+async function readModerationContext(call: ActiveCall): Promise<void> {
   try {
     const { folded } = await resolveChannel(
       call.community.idHex,
@@ -680,14 +703,20 @@ async function refreshModerationContext(call: ActiveCall): Promise<void> {
   applyModeration(call);
 }
 
-/** §7: judged on arrival by the Roster as it stands, never waiting on `vac`. */
+/**
+ * §7: judged on arrival by the Roster as it stands, never waiting on `vac`.
+ * The Roster is re-read for it (the resolve is cached until a Control write
+ * lands), so a moderator stripped a moment ago directs nobody; a burst shares
+ * one read.
+ */
 function receiveDirective(call: ActiveCall, directive: VoiceDirective): void {
-  if (!call.moderation) {
-    if (call.unjudged.length < MAX_DIRECTIVES) call.unjudged.push(directive);
+  call.unjudged.push(directive);
+  if (call.unjudged.length > MAX_DIRECTIVES) call.unjudged.shift();
+  if (call.refreshing) {
+    call.refreshAgain = true;
     return;
   }
-  admit(call, directive);
-  applyModeration(call);
+  void refreshModerationContext(call);
 }
 
 function admit(call: ActiveCall, directive: VoiceDirective): void {
@@ -768,6 +797,7 @@ function applyModeration(call: ActiveCall): void {
       leave.verb === "move"
         ? `A moderator moved you${to ? ` to #${to}` : " to another channel"}. Join that channel's call to continue.`
         : "A moderator disconnected you from this call.",
+      { keepTarget: true },
     );
   }
 }
@@ -923,7 +953,10 @@ export function sendReaction(
 }
 
 /** Leave the call, best-effort announcing it (§4: a missed `left` heals). */
-export async function leaveCall(error?: string): Promise<void> {
+export async function leaveCall(
+  error?: string,
+  opts: { keepTarget?: boolean } = {},
+): Promise<void> {
   const call = active;
   if (!call) {
     if (error) patch({ status: "failed", error });
@@ -943,6 +976,16 @@ export async function leaveCall(error?: string): Promise<void> {
     ...IDLE,
     roomEpoch: store().get(callStateAtom).roomEpoch + 1,
     ...(error !== undefined ? { status: "failed", error } : {}),
+    // A moderator's move or disconnect (§7) says so in the call's own window,
+    // which only shows an error for the call it names.
+    ...(opts.keepTarget
+      ? {
+          protocol: "concord",
+          communityIdHex: call.community.idHex,
+          channelIdHex: call.channel.idHex,
+          channelName: call.channel.name,
+        }
+      : {}),
   });
 }
 
