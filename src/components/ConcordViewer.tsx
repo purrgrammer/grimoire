@@ -593,7 +593,9 @@ export function ConcordViewer({
           // CORD-03 §5: a key is taken only from someone the community's own
           // records say holds it, by a member they say may read it.
           notices.push(
-            `${outcome.refusedChannels === 1 ? "One private channel key" : `${outcome.refusedChannels} private channel keys`} in this invite were not kept: the community's records do not show the sender may hand them to you.`,
+            outcome.refusedChannels === 1
+              ? "One private channel key in this invite was not kept: the community's records do not show the sender may hand it to you."
+              : `${outcome.refusedChannels} private channel keys in this invite were not kept: the community's records do not show the sender may hand them to you.`,
           );
         }
         if (outcome.guestbook === "failed") {
