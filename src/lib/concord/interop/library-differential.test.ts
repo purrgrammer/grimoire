@@ -24,7 +24,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { getPublicKey, nip44 } from "nostr-tools";
 import type { NostrEvent } from "nostr-tools/pure";
-import { foldControl } from "@applesauce/concord/helpers";
+import {
+  compareSidebarOrder as libCompareSidebarOrder,
+  foldControl,
+  isRankKey,
+} from "@applesauce/concord/helpers";
+import {
+  compareSidebarOrder as localCompareSidebarOrder,
+  rankKeyOf,
+} from "@/lib/concord/channels";
 import type {
   CommunityState,
   DecodedEvent,
@@ -278,5 +286,51 @@ describe("grimoire foldControlState vs @applesauce/concord foldControl (pinned 0
     expect(lib.roles).toHaveLength(1);
     expect(lib.roles[0]).toMatchObject({ name: "Moderator", position: 1 });
     expect("rank" in lib.roles[0] && lib.roles[0].rank).toBeFalsy();
+  });
+});
+
+// ── CORD-03 §2 sidebar order: grimoire's comparator vs the library's ────────
+//
+// `channels.ts` sits in the eager graph and cannot import the library, so it
+// keeps its own copy of the sort and of the rank-key test. These pin the two
+// to the same answers over inputs chosen to split a locale-aware or
+// code-unit comparison from a byte-wise one.
+
+describe("CORD-03 §2 sort: compareSidebarOrder and isRankKey agree with the library", () => {
+  const positions = [undefined, "a", "B", "aa", "Z", "0z", "a1", "zz"];
+  const names = ["apple", "Ärger", "Zebra", "zebra", "", "😀", "ｆ", "a"];
+  const ids = ["0".repeat(63) + "1", "f".repeat(64), "A".repeat(64)];
+  const entries = positions.flatMap((position, i) =>
+    names.map((name, j) => ({
+      id: ids[(i + j) % ids.length],
+      name,
+      ...(position !== undefined ? { position } : {}),
+    })),
+  );
+
+  it("orders every pair the same way", () => {
+    for (const a of entries) {
+      for (const b of entries) {
+        expect(Math.sign(localCompareSidebarOrder(a, b))).toBe(
+          Math.sign(libCompareSidebarOrder(a, b)),
+        );
+      }
+    }
+  });
+
+  it("accepts exactly the library's rank keys", () => {
+    for (const value of [
+      ...positions,
+      "",
+      "a0",
+      "a-b",
+      "1".repeat(32),
+      "1".repeat(33),
+      "é",
+      3,
+      null,
+    ]) {
+      expect(rankKeyOf(value) !== undefined).toBe(isRankKey(value));
+    }
   });
 });

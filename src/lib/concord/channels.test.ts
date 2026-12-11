@@ -8,11 +8,14 @@ import {
   random32,
 } from "./derive";
 import {
-  channelCategory,
-  channelPosition,
+  armadaCategory,
+  armadaPosition,
+  channelCategoryId,
   channelsView,
-  compareChannelOrder,
+  channelTopic,
+  channelView,
   groupChannelsByCategory,
+  rankKeyOf,
   partitionPinned,
   resolveOpenChannel,
 } from "./channels";
@@ -70,10 +73,10 @@ function channelDef(
   };
 }
 
-describe("armada.order", () => {
+describe("armada.order (fallback)", () => {
   it("reads a position off custom", () => {
     expect(
-      channelPosition({
+      armadaPosition({
         name: "a",
         private: false,
         custom: { "armada.order": { position: 3 } },
@@ -85,24 +88,32 @@ describe("armada.order", () => {
     // Advisory display data: a bad value loses the arrangement, never a channel.
     for (const position of [-1, 1.5, "3", null, undefined]) {
       expect(
-        channelPosition({
+        armadaPosition({
           name: "a",
           private: false,
           custom: { "armada.order": { position } },
         }),
       ).toBeUndefined();
     }
-    expect(channelPosition({ name: "a", private: false })).toBeUndefined();
+    expect(armadaPosition({ name: "a", private: false })).toBeUndefined();
   });
 
   it("sorts positioned channels first, then the rest by name", () => {
-    const rows = [
-      { name: "zulu", position: 0 },
-      { name: "alpha" },
-      { name: "bravo" },
-      { name: "yankee", position: 1 },
-    ];
-    expect([...rows].sort(compareChannelOrder).map((r) => r.name)).toEqual([
+    const at = (name: string, position?: number) =>
+      channelDef(name, {
+        metadata: {
+          name,
+          private: false,
+          ...(position !== undefined
+            ? { custom: { "armada.order": { position } } }
+            : {}),
+        },
+      });
+    const view = channelsView(
+      community(),
+      folded([at("zulu", 0), at("alpha"), at("bravo"), at("yankee", 1)]),
+    );
+    expect(view.map((c) => c.name)).toEqual([
       "zulu",
       "yankee",
       "alpha",
@@ -111,10 +122,10 @@ describe("armada.order", () => {
   });
 });
 
-describe("armada.category", () => {
+describe("armada.category (fallback)", () => {
   it("reads a trimmed name off custom", () => {
     expect(
-      channelCategory({
+      armadaCategory({
         name: "a",
         private: false,
         custom: { "armada.category": { name: "  Voice  " } },
@@ -125,7 +136,7 @@ describe("armada.category", () => {
   it("reads blank or oversize as uncategorized, not as invalid", () => {
     for (const name of ["", "   ", "x".repeat(65)]) {
       expect(
-        channelCategory({
+        armadaCategory({
           name: "a",
           private: false,
           custom: { "armada.category": { name } },
@@ -135,14 +146,28 @@ describe("armada.category", () => {
   });
 
   it("folds two spellings into ONE group, deterministically", () => {
-    const rows = [
-      { name: "a", category: "Voice" },
-      { name: "b", category: "voice" },
-    ];
-    const { categories } = groupChannelsByCategory(rows, (r) => r.category);
+    const view = channelsView(
+      community(),
+      folded([
+        channelDef("a", {
+          metadata: {
+            name: "a",
+            private: false,
+            custom: { "armada.category": { name: "Voice" } },
+          },
+        }),
+        channelDef("b", {
+          metadata: {
+            name: "b",
+            private: false,
+            custom: { "armada.category": { name: "voice" } },
+          },
+        }),
+      ]),
+    );
+    const { categories } = groupChannelsByCategory(view, (c) => c.category);
     expect(categories).toHaveLength(1);
-    // The displayed spelling comes from the first channel of the group, so the
-    // heading is chosen by order rather than by whichever the fold yielded.
+    // The displayed spelling comes from the first channel of the group.
     expect(categories[0].name).toBe("Voice");
     expect(categories[0].channels).toHaveLength(2);
   });
@@ -150,9 +175,9 @@ describe("armada.category", () => {
   it("puts the uncategorized run first and orders categories by their leader", () => {
     const rows = [
       { name: "readme", category: undefined },
-      { name: "b", category: "Second" },
-      { name: "a", category: "First" },
-      { name: "c", category: "Second" },
+      { name: "b", category: { key: "second", name: "Second" } },
+      { name: "a", category: { key: "first", name: "First" } },
+      { name: "c", category: { key: "second", name: "Second" } },
     ];
     const { uncategorized, categories } = groupChannelsByCategory(
       rows,
@@ -163,9 +188,229 @@ describe("armada.category", () => {
   });
 
   it("cannot produce an empty category", () => {
-    // Emergent, not an entity: nothing to garbage-collect, and no way to show a
-    // heading whose channels are all hidden.
-    const { categories } = groupChannelsByCategory([], () => "Ghost");
+    // No heading whose channels are all hidden (CORD-03 §4).
+    const { categories } = groupChannelsByCategory([], () => ({
+      key: "ghost",
+      name: "Ghost",
+    }));
+    expect(categories).toEqual([]);
+  });
+});
+
+// ── CORD-03 §2 and §4: the protocol arrangement ─────────────────────────────
+
+/** A Channel carrying the protocol fields, at a chosen id. */
+function protocolDef(
+  name: string,
+  fields: Partial<ChannelMetadata> = {},
+  idHex = bytesToHex(random32()),
+): FoldedChannel {
+  return channelDef(name, {
+    channelIdHex: idHex,
+    metadata: { name, private: false, ...fields },
+  });
+}
+
+function withCategories(
+  channels: FoldedChannel[],
+  categories: FoldedControl["categories"],
+): FoldedControl {
+  return { ...folded(channels), categories };
+}
+
+const CAT_A = "a".repeat(64);
+const CAT_B = "b".repeat(64);
+
+describe("CORD-03 §2 fields", () => {
+  it("reads `topic` up to 1024 bytes; empty, oversize or non-string reads as absent", () => {
+    const meta = (topic: unknown) => ({ name: "x", private: false, topic });
+    expect(channelTopic(meta("Read these first"))).toBe("Read these first");
+    expect(channelTopic(meta("é".repeat(512)))).toBe("é".repeat(512));
+    for (const bad of ["", "é".repeat(513), 7, null]) {
+      expect(channelTopic(meta(bad))).toBeUndefined();
+    }
+  });
+
+  it("reads `position` only as a rank key (1–32 of 0-9A-Za-z, not ending in 0)", () => {
+    for (const ok of ["a", "Zz9", "1".repeat(32)])
+      expect(rankKeyOf(ok)).toBe(ok);
+    for (const bad of ["", "a0", "a-b", "1".repeat(33), 3, null]) {
+      expect(rankKeyOf(bad)).toBeUndefined();
+    }
+  });
+
+  it("reads `category` only as 32 bytes of hex, lowercased", () => {
+    const meta = (category: unknown) => ({
+      name: "x",
+      private: false,
+      category,
+    });
+    expect(channelCategoryId(meta(CAT_A.toUpperCase()))).toBe(CAT_A);
+    for (const bad of ["abc", CAT_A + "0", 5, "Projects"]) {
+      expect(channelCategoryId(meta(bad))).toBeUndefined();
+    }
+  });
+
+  it("View: forum and voice as written, `voice: true` reads as voice, anything else renders as chat", () => {
+    const meta = (extra: Record<string, unknown>) => ({
+      name: "x",
+      private: false,
+      ...extra,
+    });
+    expect(channelView(meta({ view: "forum" }))).toBe("forum");
+    expect(channelView(meta({ view: "voice" }))).toBe("voice");
+    expect(channelView(meta({ voice: true }))).toBe("voice");
+    // `view` present wins over the reserved boolean.
+    expect(channelView(meta({ view: "chat", voice: true }))).toBe("chat");
+    for (const unknown of ["kanban", 3, null]) {
+      expect(channelView(meta({ view: unknown }))).toBe("chat");
+    }
+    expect(channelView(meta({}))).toBe("chat");
+  });
+
+  it("channelsView carries topic and view onto the Channel", () => {
+    const [ch] = channelsView(
+      community(),
+      folded([protocolDef("ideas", { topic: "One per post", view: "forum" })]),
+    );
+    expect(ch.topic).toBe("One per post");
+    expect(ch.view).toBe("forum");
+  });
+});
+
+describe("CORD-03 §2 sort", () => {
+  const names = (defs: FoldedChannel[], cats?: FoldedControl["categories"]) =>
+    channelsView(community(), withCategories(defs, cats)).map((c) => c.name);
+
+  it("compares `position` byte by byte (uppercase before lowercase), absent after present", () => {
+    expect(
+      names([
+        protocolDef("none"),
+        protocolDef("lower", { position: "a" }),
+        protocolDef("upper", { position: "B" }),
+        protocolDef("longer", { position: "aa" }),
+      ]),
+    ).toEqual(["upper", "lower", "longer", "none"]);
+  });
+
+  it("ties on `position` break by name as UTF-8 bytes, never by locale", () => {
+    // localeCompare puts "Ärger" before "apple"; as bytes 0x61 < 0xC3.
+    expect(
+      names([
+        protocolDef("Ärger", { position: "m" }),
+        protocolDef("apple", { position: "m" }),
+        protocolDef("Zebra", { position: "m" }),
+      ]),
+    ).toEqual(["Zebra", "apple", "Ärger"]);
+  });
+
+  it("ties on position and name break by channel id bytes", () => {
+    const low = "0".repeat(63) + "1";
+    const high = "f".repeat(64);
+    const view = channelsView(
+      community(),
+      folded([
+        protocolDef("same", { position: "m" }, high),
+        protocolDef("same", { position: "m" }, low),
+      ]),
+    );
+    expect(view.map((c) => c.idHex)).toEqual([low, high]);
+  });
+
+  it("carries the rank key onto the Channel", () => {
+    const [ch] = channelsView(
+      community(),
+      folded([protocolDef("a", { position: "Q" })]),
+    );
+    expect(ch.position).toBe("Q");
+  });
+
+  it("ignores armada.order once the Community carries protocol fields", () => {
+    expect(
+      names([
+        protocolDef("armada-first", {
+          custom: { "armada.order": { position: 0 } },
+        }),
+        protocolDef("protocol-first", { position: "a" }),
+      ]),
+    ).toEqual(["protocol-first", "armada-first"]);
+  });
+});
+
+describe("CORD-03 §4 Categories", () => {
+  const view = (defs: FoldedChannel[], cats: FoldedControl["categories"]) => {
+    const channels = channelsView(community(), withCategories(defs, cats));
+    return groupChannelsByCategory(channels, (c) => c.category);
+  };
+
+  it("files Channels under their Category, uncategorized first, Categories in their order", () => {
+    const { uncategorized, categories } = view(
+      [
+        protocolDef("design", { category: CAT_B }),
+        protocolDef("welcome"),
+        protocolDef("rules", { category: CAT_A, position: "b" }),
+        protocolDef("news", { category: CAT_A, position: "a" }),
+      ],
+      // Folded order is sidebar order: B ranks before A here.
+      [
+        { id: CAT_B, name: "Projects", position: "a" },
+        { id: CAT_A, name: "Info", position: "b" },
+      ],
+    );
+    expect(uncategorized.map((c) => c.name)).toEqual(["welcome"]);
+    expect(categories.map((g) => [g.key, g.name])).toEqual([
+      [CAT_B, "Projects"],
+      [CAT_A, "Info"],
+    ]);
+    expect(categories[1].channels.map((c) => c.name)).toEqual([
+      "news",
+      "rules",
+    ]);
+  });
+
+  it("a Channel whose category names no folded Category renders uncategorized", () => {
+    // Deleting a Category unfiles its Channels: the fold drops the tombstone.
+    const { uncategorized, categories } = view(
+      [protocolDef("orphan", { category: CAT_B })],
+      [{ id: CAT_A, name: "Info" }],
+    );
+    expect(uncategorized.map((c) => c.name)).toEqual(["orphan"]);
+    expect(categories).toEqual([]);
+  });
+
+  it("shows a Category only while the viewer sees one of its Channels", () => {
+    const { categories } = view(
+      [protocolDef("a", { category: CAT_A })],
+      [
+        { id: CAT_A, name: "Info" },
+        { id: CAT_B, name: "Empty" },
+      ],
+    );
+    expect(categories.map((g) => g.name)).toEqual(["Info"]);
+  });
+
+  it("never files a sealed Channel this reader could not open", () => {
+    const { uncategorized } = view(
+      [
+        protocolDef("sealed", {
+          category: CAT_A,
+          metadataReadable: false,
+        }),
+      ],
+      [{ id: CAT_A, name: "Info" }],
+    );
+    expect(uncategorized.map((c) => c.name)).toEqual(["sealed"]);
+  });
+
+  it("does not file by armada.category once protocol fields are in use", () => {
+    const { categories } = view(
+      [
+        protocolDef("x", {
+          custom: { "armada.category": { name: "Old" } },
+        }),
+      ],
+      [{ id: CAT_A, name: "Info" }],
+    );
     expect(categories).toEqual([]);
   });
 });
@@ -273,7 +518,8 @@ describe("channelsView", () => {
       folded([channelDef("alpha"), positioned]),
     );
     expect(view.map((c) => c.name)).toEqual(["zulu", "alpha"]);
-    expect(view[0].position).toBe(0);
+    // `position` is the CORD-03 rank key; armada's number only orders.
+    expect(view[0].position).toBeUndefined();
   });
 
   it("carries a channel's live git repository, newest attachment first", () => {

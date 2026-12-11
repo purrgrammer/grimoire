@@ -188,6 +188,21 @@ describe("channels (vsk 2)", () => {
     expect(def.deleted).toBe(false);
   });
 
+  it("cuts a name past 64 bytes to the last whole character instead of refusing the edition", () => {
+    // CORD-03 §2: "A reader cuts a `name` past 64 bytes to the last whole
+    // character within 64." 21 × "€" (3 bytes) = 63; the 22nd would split.
+    const folded = fold([
+      edition({
+        vsk: VSK_CHANNEL,
+        entityId: channelId,
+        content: { name: "€".repeat(30), private: false },
+      }),
+    ]);
+    const def = folded.channels.get(bytesToHex(channelId))!;
+    expect(def.name).toBe("€".repeat(21));
+    expect(def.metadata.name).toBe("€".repeat(21));
+  });
+
   it("treats deletion as TERMINAL — a later head cannot lift it", () => {
     // CORD-03 §2: the id is never reused, and clients MAY discard the keys.
     // If the head could resurrect a channel, members who honored the discard

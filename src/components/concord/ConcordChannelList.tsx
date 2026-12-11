@@ -17,7 +17,9 @@ import {
   Hash,
   Loader2,
   Lock,
+  MessagesSquare,
   Pin,
+  Volume2,
 } from "lucide-react";
 
 import { RowMenu } from "@/components/chat/RowMenu";
@@ -26,7 +28,6 @@ import { useConcordPrefs } from "@/hooks/useConcordPrefs";
 import { useLocale } from "@/hooks/useLocale";
 import type { ChannelUnread } from "@/services/concord-rumor-store";
 import {
-  channelCategory,
   groupChannelsByCategory,
   partitionPinned,
 } from "@/lib/concord/channels";
@@ -183,15 +184,10 @@ export function ChannelList({
       partitionPinned(listed, (ch) => isPinned(communityId ?? "", ch.idHex)),
     [listed, communityId, isPinned],
   );
-  // `channelsView` already returns display order, so the grouping reads the
-  // categories straight off it — the arrangement is one act, not two.
+  // `channelsView` already returns display order (CORD-03 §2, §4): groups are
+  // contiguous and in Category order, so the grouping reads them straight off.
   const { uncategorized, categories } = useMemo(
-    () =>
-      groupChannelsByCategory(rest, (ch) =>
-        ch.category !== undefined
-          ? ch.category
-          : channelCategory({ name: ch.name, private: ch.isPrivate }),
-      ),
+    () => groupChannelsByCategory(rest, (ch) => ch.category),
     [rest],
   );
 
@@ -309,7 +305,15 @@ function ChannelRow({
   onSelect: (idHex: string) => void;
   onMarkRead?: (channelIdHex: string, atSecs: number) => void;
 }) {
-  const Icon = channel.isPrivate ? Lock : Hash;
+  // Privacy outranks presentation: a lock says who can read it, which matters
+  // more than how it is laid out. Every view opens as chat (CORD-03 §2).
+  const Icon = channel.isPrivate
+    ? Lock
+    : channel.view === "voice"
+      ? Volume2
+      : channel.view === "forum"
+        ? MessagesSquare
+        : Hash;
   const { isPinned, togglePin, isMuted, toggleMute } = useConcordPrefs();
   const pinned = isPinned(communityId ?? "", channel.idHex);
   const muted = isMuted(communityId ?? "", channel.idHex);
@@ -334,7 +338,9 @@ function ChannelRow({
       <button
         type="button"
         onClick={() => onSelect(channel.idHex)}
-        title={channel.idHex}
+        title={
+          channel.topic ? `${channel.topic}\n${channel.idHex}` : channel.idHex
+        }
         {...keyRow}
         className={cn(
           "flex w-full cursor-crosshair items-center gap-1.5 px-2 py-0.5 text-left text-sm hover:bg-muted/50",

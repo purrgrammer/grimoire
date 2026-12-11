@@ -4,11 +4,10 @@
  * Ported from armada `bc19d1f` (`src/concord/lib/community.ts` `channelsView`,
  * `channelOrder.ts`, `channelCategory.ts`), minus every write path.
  *
- * Ordering and grouping are ARMADA CLIENT CONVENTIONS, not protocol: CORD-03
- * gives a Channel neither an ordering field nor any notion of grouping, so both
- * ride in `custom` (`armada.order`, `armada.category`) and are advisory display
- * data. A client that ignores them loses the arrangement, never a channel — and
- * grimoire honours them so a community's sidebar looks the same in both clients.
+ * Ordering and grouping follow CORD-03 §2 and §4: a Channel's `position`,
+ * `category`, `topic` and `view`, and the Community's Categories. A Community
+ * that carries none of them is arranged by armada's older `custom` conventions
+ * (`armada.order`, `armada.category`), so it still looks as it did.
  */
 
 import {
@@ -36,6 +35,7 @@ import {
   utf8Len,
   type Channel,
   type ChannelMetadata,
+  type ChannelView,
   type Community,
   type PrivateChannelKey,
   type VoiceKeys,
@@ -44,14 +44,308 @@ import {
 export const ARMADA_CHANNEL_ORDER_METADATA_KEY = "armada.order";
 export const ARMADA_CHANNEL_CATEGORY_METADATA_KEY = "armada.category";
 
-/** Sorts after every positioned channel, without claiming a real position. */
-export const UNPOSITIONED = Number.MAX_SAFE_INTEGER;
+/** CORD-03 §2: a `topic` is at most 1024 bytes. */
+export const TOPIC_MAX_BYTES = 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-/** The channel's sidebar position, or undefined when it carries none. */
+// ── CORD-03 §2 protocol fields ───────────────────────────────────────────────
+//
+// "A field of the wrong type or form reads as absent." These mirror the
+// library's `isChannelTopic` / `isChannelPosition` / `isCategoryId`, which this
+// module cannot import: it sits in the eager graph and the library is kept out
+// of the entry chunk (`roles-v2.ts`). `library-differential.test.ts` pins the
+// two to the same answers.
+
+const RANK_KEY = /^[0-9A-Za-z]{1,32}$/;
+const HEX32 = /^[0-9a-f]{64}$/i;
+
+/** A CORD-04 §3 rank key: 1–32 bytes of 0-9A-Za-z, never ending in `0`. */
+export function rankKeyOf(value: unknown): string | undefined {
+  return typeof value === "string" &&
+    RANK_KEY.test(value) &&
+    !value.endsWith("0")
+    ? value
+    : undefined;
+}
+
+/** The Channel's `topic`: a non-empty string of at most 1024 bytes. */
+export function channelTopic(metadata: ChannelMetadata): string | undefined {
+  const { topic } = metadata;
+  return typeof topic === "string" &&
+    topic.length > 0 &&
+    utf8Len(topic) <= TOPIC_MAX_BYTES
+    ? topic
+    : undefined;
+}
+
+/** The Category the Channel names, as lowercase hex: 32 bytes of hex or absent. */
+export function channelCategoryId(
+  metadata: ChannelMetadata,
+): string | undefined {
+  const { category } = metadata;
+  return typeof category === "string" && HEX32.test(category)
+    ? category.toLowerCase()
+    : undefined;
+}
+
+/**
+ * How the Channel presents. `"voice": true` is reserved and reads as
+ * `view: "voice"` when `view` is absent; an unknown or malformed `view` MUST
+ * render as chat (CORD-03 §2 View).
+ */
+export function channelView(metadata: ChannelMetadata): ChannelView {
+  const { view, voice } = metadata;
+  if (view === "forum" || view === "voice") return view;
+  if (view === undefined && voice === true) return "voice";
+  return "chat";
+}
+
+// ── armada's sidebar conventions (fallback) ──────────────────────────────────
+//
+// Before CORD-03 gave a Channel `position` and `category`, armada kept both in
+// `custom` (`armada.order`, `armada.category`). A Community that carries no
+// protocol arrangement at all is still arranged by them, so an old Community's
+// sidebar doesn't collapse into one alphabetical run.
+
+/** `armada.order`'s position, or undefined when the Channel carries none. */
+export function armadaPosition(metadata: ChannelMetadata): number | undefined {
+  const extension = isRecord(metadata.custom)
+    ? metadata.custom[ARMADA_CHANNEL_ORDER_METADATA_KEY]
+    : undefined;
+  if (!isRecord(extension)) return undefined;
+  const position = extension.position;
+  if (
+    typeof position !== "number" ||
+    !Number.isSafeInteger(position) ||
+    position < 0
+  ) {
+    return undefined;
+  }
+  return position;
+}
+
+/**
+ * `armada.category`'s name, or undefined when it names none. Bounded by the
+ * same 64 bytes as every other name; an over-long or blank one reads as
+ * uncategorized rather than invalidating the Channel.
+ */
+export function armadaCategory(metadata: ChannelMetadata): string | undefined {
+  const extension = isRecord(metadata.custom)
+    ? metadata.custom[ARMADA_CHANNEL_CATEGORY_METADATA_KEY]
+    : undefined;
+  if (!isRecord(extension) || typeof extension.name !== "string") {
+    return undefined;
+  }
+  const name = extension.name.trim();
+  if (!name || utf8Len(name) > NAME_MAX_BYTES) return undefined;
+  return name;
+}
+
+/** armada group identity: "Voice" and "voice" are one category, not two. */
+export function categoryKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+// ── Sidebar order (CORD-03 §2, §4) ───────────────────────────────────────────
+
+const encoder = new TextEncoder();
+
+/** Byte-wise comparison of two strings' UTF-8 encodings; never locale-aware. */
+export function compareUtf8(a: string, b: string): number {
+  const x = encoder.encode(a);
+  const y = encoder.encode(b);
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+
+/** One entry of a sidebar group: a Channel among its group, or a Category. */
+export interface SidebarEntry {
+  id: string;
+  name?: string;
+  position?: string;
+}
+
+/**
+ * CORD-03 §2: "by `position` compared byte by byte, an entry without one after
+ * every entry with one, then by `name` as UTF-8 bytes, then by id". Categories
+ * sort the same way among themselves (§4).
+ */
+export function compareSidebarOrder(a: SidebarEntry, b: SidebarEntry): number {
+  if (a.position !== b.position) {
+    if (a.position === undefined) return 1;
+    if (b.position === undefined) return -1;
+    return compareUtf8(a.position, b.position);
+  }
+  return compareUtf8(a.name ?? "", b.name ?? "") || compareUtf8(a.id, b.id);
+}
+
+/**
+ * Whether a Community arranges its sidebar by the protocol fields: it folds a
+ * Category, or a live Channel carries a well-formed `position` or `category`.
+ * Otherwise it is arranged by armada's conventions, if it carries those.
+ */
+export function usesProtocolArrangement(folded: FoldedControl): boolean {
+  if ((folded.categories?.length ?? 0) > 0) return true;
+  for (const def of folded.channels.values()) {
+    if (def.deleted) continue;
+    if (
+      rankKeyOf(def.metadata.position) !== undefined ||
+      channelCategoryId(def.metadata) !== undefined
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A Channel's display fields, read off its folded definition. */
+export interface ChannelDisplay {
+  topic?: string;
+  view: ChannelView;
+  position?: string;
+  category?: { key: string; name: string };
+  /** Group rank: -1 uncategorized, else the Category's index (protocol). */
+  group: number;
+  /** armada's numeric position, for the fallback order only. */
+  armadaPosition?: number;
+}
+
+/** How one Community's sidebar is arranged: which fields, which Categories. */
+export interface SidebarArrangement {
+  protocol: boolean;
+  categories: Map<string, { index: number; name: string }>;
+}
+
+export function sidebarArrangementOf(
+  folded: FoldedControl,
+): SidebarArrangement {
+  const categories = new Map<string, { index: number; name: string }>();
+  (folded.categories ?? []).forEach((c, index) =>
+    // A Category with no name still renders, under a short id.
+    categories.set(c.id, { index, name: c.name ?? c.id.slice(0, 8) }),
+  );
+  return { protocol: usesProtocolArrangement(folded), categories };
+}
+
+/**
+ * `metadataReadable: false` is the library's mark for a sealed private Channel
+ * this reader cannot open: it is never filed by stale fields (CORD-03 §2).
+ */
+export function channelDisplayOf(
+  metadata: ChannelMetadata | undefined,
+  arrangement: SidebarArrangement | undefined,
+): ChannelDisplay {
+  if (!metadata) return { view: "chat", group: -1 };
+  const base = { topic: channelTopic(metadata), view: channelView(metadata) };
+  if (!arrangement?.protocol) {
+    const name = armadaCategory(metadata);
+    return {
+      ...base,
+      ...(name ? { category: { key: categoryKey(name), name } } : {}),
+      group: -1,
+      armadaPosition: armadaPosition(metadata),
+    };
+  }
+  const position = rankKeyOf(metadata.position);
+  const id =
+    metadata.metadataReadable === false
+      ? undefined
+      : channelCategoryId(metadata);
+  // "A Channel whose `category` names no folded Category renders
+  // uncategorized" — deleted, capped out, or never folded alike.
+  const filed = id !== undefined ? arrangement.categories.get(id) : undefined;
+  return {
+    ...base,
+    position,
+    ...(filed && id ? { category: { key: id, name: filed.name } } : {}),
+    group: filed ? filed.index : -1,
+  };
+}
+
+/**
+ * Sort a sidebar: uncategorized first, then each Category in its order, each
+ * group by {@link compareSidebarOrder}. On a Community without the protocol
+ * fields, by `armada.order` then name bytes then id; its categories then appear
+ * in order of their first Channel, as armada draws them.
+ */
+export function sortSidebar<T extends { idHex: string; name: string }>(
+  channels: T[],
+  displayOf: (channel: T) => ChannelDisplay,
+): T[] {
+  const keyed = channels.map((channel) => ({
+    channel,
+    display: displayOf(channel),
+  }));
+  keyed.sort((a, b) => {
+    const pa = a.display.armadaPosition ?? Number.MAX_SAFE_INTEGER;
+    const pb = b.display.armadaPosition ?? Number.MAX_SAFE_INTEGER;
+    return (
+      a.display.group - b.display.group ||
+      pa - pb ||
+      compareSidebarOrder(
+        {
+          id: a.channel.idHex,
+          name: a.channel.name,
+          position: a.display.position,
+        },
+        {
+          id: b.channel.idHex,
+          name: b.channel.name,
+          position: b.display.position,
+        },
+      )
+    );
+  });
+  return keyed.map((k) => k.channel);
+}
+
+/** One rendered group: a heading (or the uncategorized run) and its channels. */
+export interface ChannelCategory<T> {
+  /** The Category id, or armada's casefolded name; "" for uncategorized. */
+  key: string;
+  /** The heading to display. */
+  name: string;
+  channels: T[];
+}
+
+/**
+ * Partition channels (ALREADY in display order) into the uncategorized run
+ * followed by the categories, in order of their first channel.
+ *
+ * A heading exists exactly while some channel in the list files under it, so a
+ * Category the viewer sees none of is never shown (CORD-03 §4), and a private
+ * Channel whose key the member lacks is already omitted upstream.
+ */
+export function groupChannelsByCategory<T>(
+  channels: readonly T[],
+  categoryOf: (channel: T) => { key: string; name: string } | undefined,
+): { uncategorized: T[]; categories: ChannelCategory<T>[] } {
+  const uncategorized: T[] = [];
+  const categories: ChannelCategory<T>[] = [];
+  const byKey = new Map<string, ChannelCategory<T>>();
+
+  for (const channel of channels) {
+    const category = categoryOf(channel);
+    if (!category?.key) {
+      uncategorized.push(channel);
+      continue;
+    }
+    let group = byKey.get(category.key);
+    if (!group) {
+      group = { key: category.key, name: category.name, channels: [] };
+      byKey.set(category.key, group);
+      categories.push(group);
+    }
+    group.channels.push(channel);
+  }
+
+  return { uncategorized, categories };
+}
+
 /**
  * What a Community's key set reads, as one string: its id, root epoch, every
  * held root epoch, and each private Channel's epoch and retained priors. Two
@@ -80,106 +374,6 @@ export function communityKeyStamp(community: Community): string {
     .sort()
     .join(",");
   return `${community.idHex}@${community.rootEpoch}|${roots}|${channels}`;
-}
-
-export function channelPosition(metadata: ChannelMetadata): number | undefined {
-  const extension = isRecord(metadata.custom)
-    ? metadata.custom[ARMADA_CHANNEL_ORDER_METADATA_KEY]
-    : undefined;
-  if (!isRecord(extension)) return undefined;
-  const position = extension.position;
-  if (
-    typeof position !== "number" ||
-    !Number.isSafeInteger(position) ||
-    position < 0
-  ) {
-    return undefined;
-  }
-  return position;
-}
-
-/**
- * The channel's category name, or undefined when it belongs to none. Bounded by
- * the same 64 bytes as every other name (CORD-02 §6); an over-long or blank one
- * reads as uncategorized rather than invalidating the channel.
- */
-export function channelCategory(metadata: ChannelMetadata): string | undefined {
-  const extension = isRecord(metadata.custom)
-    ? metadata.custom[ARMADA_CHANNEL_CATEGORY_METADATA_KEY]
-    : undefined;
-  if (!isRecord(extension) || typeof extension.name !== "string") {
-    return undefined;
-  }
-  const name = extension.name.trim();
-  if (!name || utf8Len(name) > NAME_MAX_BYTES) return undefined;
-  return name;
-}
-
-/** Group identity: "Voice" and "voice" are one category, not two near-duplicates. */
-export function categoryKey(name: string): string {
-  return name.trim().toLowerCase();
-}
-
-/** The display comparator: position first, then name — one order on every client. */
-export function compareChannelOrder(
-  a: { position?: number; name: string },
-  b: { position?: number; name: string },
-): number {
-  const pa = a.position ?? UNPOSITIONED;
-  const pb = b.position ?? UNPOSITIONED;
-  return pa - pb || a.name.localeCompare(b.name);
-}
-
-/** One rendered group: a heading (or the uncategorized run) and its channels. */
-export interface ChannelCategory<T> {
-  /** Casefolded identity; empty string for the uncategorized run. */
-  key: string;
-  /** The spelling to display, taken from the first channel in the group. */
-  name: string;
-  channels: T[];
-}
-
-/**
- * Partition channels (ALREADY in display order) into the uncategorized run
- * followed by the categories.
- *
- * A category is EMERGENT, not an entity: it exists exactly as long as some
- * visible Channel names it. So there is no category list to create, delete or
- * garbage-collect, no way to have a category pointing at a channel that no
- * longer exists, and — since a private channel whose key the member lacks is
- * already omitted — no way for the sidebar to show a heading whose contents are
- * all hidden.
- *
- * Input order does all the work: within a category the channels keep it, and the
- * categories appear in order of their first channel. A category's position is
- * therefore READ OFF its first member rather than settable, so ordering the
- * channels orders the categories too, with no second arrangement to maintain.
- */
-export function groupChannelsByCategory<T extends { name: string }>(
-  channels: readonly T[],
-  categoryOf: (channel: T) => string | undefined,
-): { uncategorized: T[]; categories: ChannelCategory<T>[] } {
-  const uncategorized: T[] = [];
-  const categories: ChannelCategory<T>[] = [];
-  const byKey = new Map<string, ChannelCategory<T>>();
-
-  for (const channel of channels) {
-    const name = categoryOf(channel)?.trim();
-    if (!name) {
-      uncategorized.push(channel);
-      continue;
-    }
-    const key = categoryKey(name);
-    let group = byKey.get(key);
-    if (!group) {
-      group = { key, name, channels: [] };
-      byKey.set(key, group);
-      categories.push(group);
-    }
-    group.channels.push(channel);
-  }
-
-  return { uncategorized, categories };
 }
 
 /**
@@ -461,6 +655,18 @@ export function channelsView(
 ): Channel[] {
   const out: Channel[] = [];
   const seen = new Set<string>();
+  const arrangement = folded ? sidebarArrangementOf(folded) : undefined;
+  const displays = new Map<string, ChannelDisplay>();
+  const display = (idHex: string, metadata?: ChannelMetadata) => {
+    const d = channelDisplayOf(metadata, arrangement);
+    displays.set(idHex, d);
+    return {
+      view: d.view,
+      ...(d.topic !== undefined ? { topic: d.topic } : {}),
+      ...(d.position !== undefined ? { position: d.position } : {}),
+      ...(d.category ? { category: d.category } : {}),
+    };
+  };
   const privateKeysById = new Map(
     community.privateChannels.map((ch) => [bytesToHex(ch.id), ch]),
   );
@@ -519,8 +725,7 @@ export function channelsView(
         idHex: def.channelIdHex,
         name: def.name,
         isPrivate: false,
-        category: channelCategory(def.metadata),
-        position: channelPosition(def.metadata),
+        ...display(def.channelIdHex, def.metadata),
         repositories: activeGitRepositories(def.metadata),
         // Writes go to the root stream; private-era streams stay readable.
         streams: [...rootStreams, ...channelStreams],
@@ -544,8 +749,7 @@ export function channelsView(
       // channel epoch whose key we don't hold) names nothing (CORD-03 §2).
       name: def.name || held.name || def.channelIdHex.slice(0, 8),
       isPrivate: true,
-      category: channelCategory(def.metadata),
-      position: channelPosition(def.metadata),
+      ...display(def.channelIdHex, def.metadata),
       repositories: activeGitRepositories(def.metadata),
       // A Private Channel reads ONLY its channel-key streams — the current key
       // and every retained prior — so a rotation never erases the conversation.
@@ -583,6 +787,7 @@ export function channelsView(
       idHex,
       name: held.name || idHex.slice(0, 8),
       isPrivate: true,
+      ...display(idHex),
       // No folded metadata yet, so nothing to read an attachment out of.
       repositories: [],
       streams: [stream, ...priorStreams, ...historyStreamsOf(held)],
@@ -591,5 +796,8 @@ export function channelsView(
     });
   }
 
-  return withoutCollidingHistory(community, out).sort(compareChannelOrder);
+  return sortSidebar(
+    withoutCollidingHistory(community, out),
+    (channel) => displays.get(channel.idHex) ?? { view: "chat", group: -1 },
+  );
 }

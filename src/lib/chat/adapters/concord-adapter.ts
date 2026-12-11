@@ -330,6 +330,8 @@ export class ConcordAdapter extends ChatProtocolAdapter {
         // the channel, and the reader needs to know which community it is in.
         description: [
           folded.metadata?.name ?? community.name,
+          // CORD-03 §2: the Channel's own topic says what it is for.
+          channel.topic,
           folded.metadata?.description,
         ]
           .filter(Boolean)
