@@ -7,7 +7,7 @@
  * Ordering and grouping follow CORD-03 §2 and §4: a Channel's `position`,
  * `category`, `topic` and `view`, and the Community's Categories. A Community
  * that carries none of them is arranged by armada's older `custom` conventions
- * (`armada.order`, `armada.category`), so it still looks as it did.
+ * (`armada.order`, `armada.category`), so it keeps its positions and groups.
  */
 
 import {
@@ -191,7 +191,9 @@ export function compareSidebarOrder(a: SidebarEntry, b: SidebarEntry): number {
 export function usesProtocolArrangement(folded: FoldedControl): boolean {
   if ((folded.categories?.length ?? 0) > 0) return true;
   for (const def of folded.channels.values()) {
-    if (def.deleted) continue;
+    // A sealed Channel this reader can't open says nothing here, or key
+    // holders and everyone else would see two different arrangements.
+    if (def.deleted || def.metadata.metadataReadable === false) continue;
     if (
       rankKeyOf(def.metadata.position) !== undefined ||
       channelCategoryId(def.metadata) !== undefined
@@ -270,7 +272,10 @@ export function channelDisplayOf(
  * Sort a sidebar: uncategorized first, then each Category in its order, each
  * group by {@link compareSidebarOrder}. On a Community without the protocol
  * fields, by `armada.order` then name bytes then id; its categories then appear
- * in order of their first Channel, as armada draws them.
+ * in order of their first Channel, as armada draws them. Names compare as
+ * bytes on that path too (CORD-03 §2), deliberately: an old Community keeps
+ * its armada positions and groups, but its unpositioned ties no longer depend
+ * on the reader's locale.
  */
 export function sortSidebar<T extends { idHex: string; name: string }>(
   channels: T[],

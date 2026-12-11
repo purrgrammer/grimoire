@@ -325,6 +325,18 @@ describe("CORD-03 §2 sort", () => {
     expect(ch.position).toBe("Q");
   });
 
+  it("a sealed Channel this reader can't open doesn't switch the arrangement", () => {
+    // Otherwise key holders and everyone else would see two sidebars.
+    expect(
+      names([
+        protocolDef("sealed", { position: "a", metadataReadable: false }),
+        protocolDef("armada-first", {
+          custom: { "armada.order": { position: 0 } },
+        }),
+      ]),
+    ).toEqual(["armada-first", "sealed"]);
+  });
+
   it("ignores armada.order once the Community carries protocol fields", () => {
     expect(
       names([
