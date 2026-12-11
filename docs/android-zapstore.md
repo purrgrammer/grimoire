@@ -83,23 +83,34 @@ npm run android:icons                # regenerate icons from public/logo.svg
 | --- | --- | --- | --- |
 | `qa.yml` (existing) | PR, push to main | none | lint, typecheck, tests, web build |
 | `android.yml` | PR, push to main | none (fork-safe) | clean install, web build, cap sync, wrapper validation, JUnit, Android lint, debug and **unsigned** release APKs (asserts unsigned), `verify-apk.sh`, `zsp check` of `zapstore.yaml` plus the APK (read-only), debug APK as a 7-day artifact |
-| `release-android.yml` | push to main, manual | `android-release` environment | **every job skipped unless `vars.ANDROID_RELEASE_ENABLED == 'true'`**. Signs, verifies against the pinned cert, keeps the APK as an artifact; optionally publishes to Zapstore and optionally creates a GitHub Release |
+| `release-android.yml` | manual dispatch only | `android-release` environment | **every job skipped unless `vars.ANDROID_RELEASE_ENABLED == 'true'`**. Signs, verifies against the pinned cert, keeps the APK as an artifact; optionally publishes to Zapstore and optionally creates a GitHub Release |
 
-Why releases don't simply happen "on every push": signing and publishing are
-irreversible and identity-bearing.
+Why releases don't happen on a push or a merge to `main`: signing and
+publishing are irreversible and identity-bearing, and every run stops at the
+`android-release` environment to ask for approval. A release is started by
+hand, from the Actions tab ("Release Android" → Run workflow, on `main`) or:
+
+```bash
+gh workflow run "Release Android" --ref main                  # signed build only
+gh workflow run "Release Android" --ref main -f publish=true  # and publish to Zapstore
+```
+
+A dispatch from any ref other than `main` is refused.
 
 - Pull requests and forks never run the release workflow, so they can never
   reach a secret.
 - Merging the workflow does nothing until the owner sets the variable.
-- Publishing on push is a separate switch (`ZAPSTORE_PUBLISH_ON_PUSH`).
+- Publishing is a separate, per-run choice (`publish=true`). The repository
+  variable `ZAPSTORE_PUBLISH_ON_PUSH` no longer does anything; it can be
+  deleted.
 
 Inside the release job, the signing secrets are in the environment while
 `cap sync` and Gradle run, so a compromised build dependency could read them.
 That is the residual risk. It is bounded by the lockfile, `npm ci` with no
 cache, wrapper validation, the protected environment and the cert pin.
 
-Once all three are configured, every push to `main` can produce a signed,
-verified build and a Zapstore release.
+Once all three are configured, a manual run on `main` produces a signed,
+verified build and, with `publish=true`, a Zapstore release.
 
 - **Idempotent:** zsp first reports the published versionCode. A rerun of
   the same commit is skipped, and so is a duplicate.
@@ -157,8 +168,8 @@ In order:
 
 4. **Repository variables:**
    - `ANDROID_RELEASE_ENABLED=true` turns the signed build on;
-   - `ZAPSTORE_PUBLISH_ON_PUSH=true` publishes every push to `main`; leave
-     it unset to publish only from a manual run with `publish: true`;
+   - nothing is published unless a manual run passes `publish=true`
+     (`ZAPSTORE_PUBLISH_ON_PUSH` is no longer read);
    - `ANDROID_GITHUB_RELEASE=true` (optional) creates GitHub Releases.
 
 5. **First publication, locally, once.**
