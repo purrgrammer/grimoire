@@ -117,8 +117,11 @@ function sameChannels(
     (channel, i) =>
       channel.idHex === b.channels[i].idHex &&
       channel.name === b.channels[i].name &&
-      channel.category === b.channels[i].category &&
+      channel.category?.key === b.channels[i].category?.key &&
+      channel.category?.name === b.channels[i].category?.name &&
       channel.position === b.channels[i].position &&
+      channel.topic === b.channels[i].topic &&
+      channel.view === b.channels[i].view &&
       streamsKey(channel) === streamsKey(b.channels[i]) &&
       writerKey(channel) === writerKey(b.channels[i]),
   );

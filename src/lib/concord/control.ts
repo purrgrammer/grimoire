@@ -70,11 +70,13 @@ import {
 import type { OpenedEvent } from "@/lib/concord/stream";
 import {
   capRelays,
+  cutUtf8,
   DESCRIPTION_MAX_BYTES,
   isImagePointer,
   MAX_BANLIST_ENTRIES,
   NAME_MAX_BYTES,
   utf8Len,
+  type ChannelCategoryEntity,
   type ChannelMetadata,
   type CommunityMetadata,
 } from "@/lib/concord/types";
@@ -191,6 +193,13 @@ export interface FoldedControl {
    * `@applesauce/concord` (`roles-v2.ts`). Absent on the legacy Roster.
    */
   rolesV2?: true;
+  /**
+   * The live Categories (CORD-03 §4) in sidebar order: deleted ones gone, the
+   * 100 lowest ids kept. Folded on Roles v2 only (the library's fold); a
+   * legacy Community's Channels therefore render uncategorized when they name
+   * one, as a Category the reader does not fold requires.
+   */
+  categories?: ChannelCategoryEntity[];
   /**
    * channelIdHex → its folded Writers ledger (CORD-03 §1), on Roles v2 only.
    * A Channel absent here keeps no ledger: it posts at its read address.
@@ -974,11 +983,9 @@ function foldOnce(
       if (!citationOk(p)) return false;
       try {
         const meta = JSON.parse(p.content) as ChannelMetadata;
-        return (
-          typeof meta.name === "string" &&
-          meta.name.length > 0 &&
-          utf8Len(meta.name) <= NAME_MAX_BYTES
-        );
+        // An over-long name is cut, not refused (CORD-03 §2: "A reader cuts
+        // a `name` past 64 bytes to the last whole character within 64").
+        return typeof meta.name === "string" && meta.name.length > 0;
       } catch {
         return false;
       }
@@ -1004,12 +1011,13 @@ function foldOnce(
         return false;
       }
     });
+    const name = cutUtf8(meta.name);
     channels.set(eid, {
       channelIdHex: eid,
-      name: meta.name,
+      name,
       isPrivate: meta.private === true,
       deleted: meta.deleted === true || everDeleted,
-      metadata: everDeleted ? { ...meta, deleted: true } : meta,
+      metadata: { ...meta, name, ...(everDeleted ? { deleted: true } : {}) },
     });
   }
 

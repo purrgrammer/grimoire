@@ -21,7 +21,9 @@ const channel = (name: string, category?: string): Channel =>
     idHex: name.padEnd(64, "0"),
     name,
     isPrivate: false,
-    ...(category ? { category } : {}),
+    ...(category
+      ? { category: { key: category.trim().toLowerCase(), name: category } }
+      : {}),
     streams: [],
   }) as unknown as Channel;
 

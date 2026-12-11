@@ -59,6 +59,20 @@ export function utf8Len(s: string): number {
 }
 
 /**
+ * `s` cut to at most `max` UTF-8 bytes at the last whole character: what a
+ * reader does to a name past its cap (CORD-03 §2, CORD-04 §2) instead of
+ * refusing the edition.
+ */
+export function cutUtf8(s: string, max: number = NAME_MAX_BYTES): string {
+  const bytes = new TextEncoder().encode(s);
+  if (bytes.length <= max) return s;
+  let end = max;
+  // Back over continuation bytes (10xxxxxx) so the cut never splits a character.
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return new TextDecoder().decode(bytes.subarray(0, end));
+}
+
+/**
  * An encrypted-blob pointer (icon / banner): the media host stores ciphertext,
  * the per-image key + nonce ride inside member-sealed metadata, and `hash` is
  * the SHA-256 of the plaintext so a swapped blob fails closed (CORD-02 §6).
@@ -114,6 +128,19 @@ export interface ChannelMetadata {
   deleted?: boolean;
   custom?: Record<string, unknown>;
   [k: string]: unknown;
+}
+
+/** How a Channel presents (CORD-03 §2). */
+export type ChannelView = "chat" | "forum" | "voice";
+
+/** A folded CORD-03 §4 Category, as the sidebar consumes it. */
+export interface ChannelCategoryEntity {
+  /** The Category id (lowercase hex), its coordinate. */
+  id: string;
+  /** Cut to 64 bytes by the fold; absent when the edition carries none. */
+  name?: string;
+  /** CORD-04 §3 rank key. */
+  position?: string;
 }
 
 /** A private Channel's independent key material, as delivered by an invite. */
@@ -249,10 +276,24 @@ export interface Channel {
   idHex: string;
   name: string;
   isPrivate: boolean;
-  /** Sidebar grouping (`armada.category`); undefined renders ungrouped. */
-  category?: string;
-  /** Sidebar position (`armada.order`); undefined sorts last, by name. */
-  position?: number;
+  /**
+   * The sidebar group this Channel renders under (CORD-03 §§2, 4), resolved
+   * against the folded Categories; undefined renders it uncategorized. `key`
+   * is the Category id, or the casefolded `armada.category` name on a
+   * Community that carries no protocol arrangement.
+   */
+  category?: { key: string; name: string };
+  /** CORD-03 §2 rank key; undefined sorts after every positioned Channel. */
+  position?: string;
+  /** CORD-03 §2 `topic`: a non-empty string of at most 1024 bytes. */
+  topic?: string;
+  /**
+   * CORD-03 §2 presentation: `"voice"` and `"forum"` as written (`"voice": true`
+   * reads as `"voice"` when `view` is absent), everything else `"chat"`.
+   * Display only: every view opens as chat here, which the spec allows for a
+   * view a client doesn't implement. Absent reads as `"chat"`.
+   */
+  view?: ChannelView;
   /**
    * Git repositories attached RIGHT NOW (`armada.git`), newest attachment
    * first. Empty for a channel with none, and for a held-but-unfolded private

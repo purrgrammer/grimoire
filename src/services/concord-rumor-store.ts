@@ -1005,6 +1005,9 @@ function isCurrentFold(value: unknown): value is FoldedControl {
   // A Roles v2 fold from a build before the Writers projection would judge
   // a restricted Channel as open; re-fold it instead.
   if (fold.rolesV2 && !(fold.writers instanceof Map)) return false;
+  // A Roles v2 fold from before the Categories projection (CORD-03 §4) would
+  // render every filed Channel uncategorized; re-fold it instead.
+  if (fold.rolesV2 && !Array.isArray(fold.categories)) return false;
   for (const view of fold.writers?.values() ?? []) {
     if (!Array.isArray(view?.windows) || !Array.isArray(view.openWindows)) {
       return false;

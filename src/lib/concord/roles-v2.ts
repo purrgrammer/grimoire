@@ -830,6 +830,14 @@ function toFoldedControl(
     incomplete: [...(v?.suspended ?? [])],
     rolesV2: true,
     writers: writersOf(v),
+    // Already capped, tombstones dropped and in sidebar order (CORD-03 §4).
+    categories: (state.categories ?? [])
+      .filter((c) => !c.deleted)
+      .map((c) => ({
+        id: c.id.toLowerCase(),
+        ...(c.name !== undefined ? { name: c.name } : {}),
+        ...(c.position !== undefined ? { position: c.position } : {}),
+      })),
   };
 }
 

@@ -427,6 +427,38 @@ describe("the materialized fold", () => {
   });
 });
 
+describe("the materialized fold: Categories (CORD-03 §4)", () => {
+  const v2Fold = (extra: Record<string, unknown>) => ({
+    roster: { roles: [], grants: [] },
+    ownerHex: "aa".repeat(32),
+    channels: new Map(),
+    banned: new Set<string>(),
+    bannedAt: new Map(),
+    pins: new Map(),
+    inviteLinks: new Map(),
+    heads: new Map(),
+    incomplete: [] as string[],
+    rolesV2: true as const,
+    writers: new Map(),
+    ...extra,
+  });
+
+  it("rejects a Roles v2 fold written before Categories were projected", async () => {
+    // Its Channels carry `category`, so without its Categories every filed
+    // Channel would render uncategorized until something re-folded it.
+    await db.concordKv.put({
+      key: `concordFold:${COMMUNITY}@0`,
+      value: v2Fold({}),
+    });
+    expect(await readFoldedControl(COMMUNITY, 0n)).toBeUndefined();
+  });
+
+  it("keeps one that carries them", async () => {
+    await writeFoldedControl(COMMUNITY, 0n, v2Fold({ categories: [] }));
+    expect(await readFoldedControl(COMMUNITY, 0n)).toBeDefined();
+  });
+});
+
 describe("observedAuthors and held posts (CORD-03 §1)", () => {
   it("takes no post a Channel's ledger holds as a sign of presence, at the read address too", async () => {
     const community = "44".repeat(32);
