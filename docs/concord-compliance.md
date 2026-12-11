@@ -26,7 +26,8 @@ rule text and the file name are the durable part.
 Grimoire **writes**: chat messages (9/1111), reactions (7), self-deletes (5),
 edits (3302), at a restricted Channel's writer address where its ledger moves
 them, private zaps, a Guestbook Join (3306), voice presence (23313), and its own
-Community List (33302 and the retired 13302). It **never writes** Control
+Community List (33302 only; the retired 13302 is read, never written since plan
+item 4a). It **never writes** Control
 editions, rekeys, snapshots, kicks, timeouts, nicknames, invite links or Direct
 Invites. So the writer half of CORD-04/05/06 is n/a, and the reader half is
 where the gaps are.
@@ -912,7 +913,8 @@ member-side features across PRs 5–9.
 
 **Owner decisions still open:**
 - whether PR 3 waits for upstream fixes 1–4 or ships with local guards;
-- when to stop writing the retired 13302 (L796);
+- ~~when to stop writing the retired 13302 (L796)~~: decided (owner, 11 Dec
+  2026): stop writing, keep reading. Done in plan item 4a, joins and leaves alike;
 - whether to file the upstream list below.
 
 **Upstream changes that would delete more** (not filed, pending the owner's
@@ -1024,7 +1026,7 @@ mandates, so a Community created under an older spec revision still opens:
 legacy (pre-split) Control epochs stay readable (`control-address.ts`), a
 72-byte base blob is still honored, the retired kind 13302 List is still read
 (and, since plan item 4, never written: owner decision; a member holding
-only one migrates it into fragment `"0"` on their next join), and the legacy Roster keeps folding until a
+only one migrates it into fragment `"0"` on their next join or leave), and the legacy Roster keeps folding until a
 Community activates Roles v2. The one place the spec changed a wire format
 with a migration rule, the Community List's base64url spelling, is already
 handled both ways (`community-list.ts:149-186`).

@@ -2,6 +2,7 @@
  * Leaving a Community (CORD-02 §5 Leave, §8 tombstone and capture). Fails on
  * `main`, which had no leave path at all (re-audit at d9cc3c5, interop run).
  */
+import { canonical32 } from "@/lib/concord/community-list";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { nip44 } from "nostr-tools";
 import {
@@ -173,9 +174,9 @@ describe("leaveCommunity (CORD-02 §5, §8)", () => {
     });
     const before = Date.now();
     const outcome = await leaveCommunity(CID_HEX, pubkey, signer);
-    expect(outcome.listKinds.sort()).toEqual(
-      [KIND_COMMUNITY_LIST, KIND_COMMUNITY_LIST_LEGACY].sort(),
-    );
+    // The retired List is read, never written (owner decision): the
+    // fragment's tombstone retires the 13302 copy for every reader.
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
     // Only the fragment holding it is rewritten (a scoped write, §8).
     const writes = publishEvent.mock.calls.map((_, i) => published(i));
     const frag = writes.find((w) => w.event.kind === KIND_COMMUNITY_LIST)!;
@@ -183,16 +184,33 @@ describe("leaveCommunity (CORD-02 §5, §8)", () => {
     expect(frag.list.entries).toEqual([]);
     expect(frag.list.tombstones).toHaveLength(1);
     expect(frag.list.tombstones[0].removed_at).toBeGreaterThanOrEqual(before);
-    const legacy = writes.find(
-      (w) => w.event.kind === KIND_COMMUNITY_LIST_LEGACY,
-    )!;
-    expect(legacy.list.entries.map((e) => e.community_id)).toEqual([OTHER]);
-    expect(legacy.list.tombstones.map((t) => t.community_id)).toEqual([
-      CID_HEX,
-    ]);
+    expect(
+      writes.some((w) => w.event.kind === KIND_COMMUNITY_LIST_LEGACY),
+    ).toBe(false);
     // Local teardown: the vault re-read, the decrypted messages wiped.
     expect(syncCommunities).toHaveBeenCalled();
     expect(clearCommunityRumors).toHaveBeenCalledWith(CID_HEX);
+  });
+
+  it("opens fragment 0 when only the retired List holds it, never writing 13302 (owner decision)", async () => {
+    readListSlotsForWrite.mockResolvedValue({
+      slots: [slot(KIND_COMMUNITY_LIST_LEGACY, "", [CID_HEX, OTHER])],
+      unreadable: 0,
+    });
+    const outcome = await leaveCommunity(CID_HEX, pubkey, signer);
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
+    const [write] = publishEvent.mock.calls.map((_, i) => published(i));
+    expect(write.event.tags).toEqual([["d", "0"]]);
+    expect((write.list as { frags?: number }).frags).toBe(1);
+    // The retired List's other membership migrates; the left one is
+    // tombstoned, its entry dropped.
+    // Fragment ids are written in base64url (§8); read them back as hex.
+    expect(write.list.entries.map((e) => canonical32(e.community_id))).toEqual([
+      OTHER,
+    ]);
+    expect(
+      write.list.tombstones.map((t) => canonical32(t.community_id)),
+    ).toEqual([CID_HEX]);
   });
 
   it("captures the departing keys locally before tombstoning (§8 SHOULD)", async () => {
