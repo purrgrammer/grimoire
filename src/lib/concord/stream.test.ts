@@ -567,3 +567,46 @@ describe("wrap expiration (CORD-08 §2)", () => {
     expect(wrap.tags.some((t) => t[0] === "expiration")).toBe(false);
   });
 });
+
+describe("the serialized event cap (CORD-02 Appendix B)", () => {
+  // "Every published event, including the outer wrap, MUST also serialize to
+  // at most 65,536 bytes." The seal fits under the 65,535-byte plaintext cap,
+  // but NIP-44 base64 grows it by a third, so the wrap around it does not.
+  const BYTES = new TextEncoder();
+
+  async function sealOf(contentBytes: number) {
+    const alice = testSigner();
+    const stream = channelGroupKey(secret, channelId, 0);
+    const rumor = buildRumor({
+      kind: KIND_MESSAGE,
+      content: "x".repeat(contentBytes),
+      tags: channelBindingTags(channelIdHex, 0n),
+      pubkey: alice.pubkey,
+      ms: Date.now(),
+    });
+    return {
+      stream,
+      seal: await sealRumor(rumor, KIND_SEAL_ENCRYPTED, stream, alice),
+    };
+  }
+
+  it("refuses to mint a wrap that serializes past 65,536 bytes", async () => {
+    const { stream, seal } = await sealOf(40_000);
+    expect(BYTES.encode(JSON.stringify(seal)).length).toBeLessThan(65_535);
+    expect(() => wrapSeal(seal, stream)).toThrow(/65,536/);
+    try {
+      wrapSeal(seal, stream);
+    } catch (e) {
+      expect((e as StreamError).code).toBe("oversize");
+    }
+  });
+
+  it("mints one that fits, and it opens", async () => {
+    const { stream, seal } = await sealOf(20_000);
+    const wrap = wrapSeal(seal, stream);
+    expect(BYTES.encode(JSON.stringify(wrap)).length).toBeLessThanOrEqual(
+      65_536,
+    );
+    expect(openWrap(wrap, stream).content).toHaveLength(20_000);
+  });
+});

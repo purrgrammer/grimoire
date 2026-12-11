@@ -22,12 +22,18 @@
  * refreshing and revoking left out — grimoire never creates a link.
  */
 
+import {
+  decryptBundle,
+  INVITE_BUNDLE_MAX_CHANNELS,
+  INVITE_BUNDLE_MAX_LABEL_BYTES,
+  RELAY_DICTIONARY as LIB_RELAY_DICTIONARY,
+  STOCK_RELAYS as LIB_STOCK_RELAYS,
+} from "@applesauce/concord/helpers";
 import { nip19 } from "nostr-tools";
-import { nip44 } from "nostr-tools";
 import { verifyEvent } from "nostr-tools/pure";
 import type { NostrEvent } from "nostr-tools/pure";
 
-import { inviteBundleKey, verifyCommunityId } from "@/lib/concord/derive";
+import { verifyCommunityId } from "@/lib/concord/derive";
 import {
   KIND_INVITE_BUNDLE,
   VSK_INVITE_LIVE,
@@ -42,9 +48,9 @@ export const MAX_BOOTSTRAP_RELAYS = 3;
 /** The fragment format byte, which also selects the dictionary generation. */
 export const FRAGMENT_VERSION = 4;
 /** A hostile link must not become an unbounded allocation (CORD-05 §1). */
-export const MAX_BUNDLE_CHANNELS = 256;
+export const MAX_BUNDLE_CHANNELS = INVITE_BUNDLE_MAX_CHANNELS;
 /** A link's human label "caps at 64 bytes, like every name" (CORD-05 §1). */
-export const LABEL_MAX_BYTES = 64;
+export const LABEL_MAX_BYTES = INVITE_BUNDLE_MAX_LABEL_BYTES;
 const HEX32 = /^[0-9a-f]{64}$/i;
 
 /** The keys an invite delivers (CORD-05 §1). */
@@ -112,6 +118,15 @@ function boundBundle(bundle: InviteBundle): InviteBundle {
  * past `expires_at`, and only joining refuses.
  */
 export function validateBundle(bundle: InviteBundle): InviteBundle {
+  // Not the library's `validateInviteBundle`. It returns `undefined` with no
+  // reason, so the `bounds` / `owner-mismatch` codes the join UI shows would be
+  // lost; and it reads the bundle differently in ways that matter here
+  // (CORD-05 §1): uppercase hex in `community_id` fails its owner proof where
+  // this lowercases it, an uppercase `control_pk` is DROPPED — which would turn
+  // a split Community into a legacy one whose Control address every member
+  // derives — and an `expires_at` that is not a non-negative safe integer is
+  // dropped, so a malformed expiry would stop expiring. It also rebuilds the
+  // bundle from an allowlist, losing the armada fields grimoire passes through.
   boundBundle(bundle);
   // CORD-05 §1: `community_id`, `owner`, `owner_salt`, `community_root`,
   // `root_epoch` and `name` are required. The first three are proven by the
@@ -247,9 +262,10 @@ export function parseBundleEvent(
   }
   let bundle: InviteBundle;
   try {
-    bundle = JSON.parse(
-      nip44.decrypt(event.content, inviteBundleKey(token)),
-    ) as InviteBundle;
+    // The library's `decryptBundle`: the same key (`concord/invite-key`) and
+    // NIP-44 open, plus the CORD-02 Appendix B plaintext ceiling. Its own
+    // `validateInviteBundle` is NOT used — see `validateBundle` above.
+    bundle = decryptBundle(event.content, token) as InviteBundle;
   } catch (error) {
     throw new InviteError(
       "bad-bundle",
@@ -264,25 +280,18 @@ export function parseBundleEvent(
 /**
  * The stock relay dictionary, generation 4.
  *
- * **The one place relay URLs are spelled out in this codebase, and it is not a
- * relay choice.** A link minted with the stock flag carries ZERO relay bytes —
+ * `@applesauce/concord`'s table, re-exported: **it is not a relay choice.** A
+ * link minted with the stock flag carries ZERO relay bytes —
  * the four primaries are implied by a single bit — so a client without this
  * table cannot decode where the bundle lives. It is protocol data, versioned by
  * the fragment's own format byte, shipped identically by Vector and Soapbox.
  * grimoire connects to these only while fetching that one bundle; nothing else
  * here ever reads them.
  */
-export const RELAY_DICTIONARY: Record<number, string> = {
-  1: "wss://jskitty.com/nostr",
-  2: "wss://asia.vectorapp.io/nostr",
-  3: "wss://relay.ditto.pub",
-  4: "wss://relay.dreamith.to",
-};
+export const RELAY_DICTIONARY: Record<number, string> = LIB_RELAY_DICTIONARY;
 
 /** The stock set the flags bit selects (dictionary ids 1–4, in order). */
-export const STOCK_RELAYS: string[] = [1, 2, 3, 4].map(
-  (i) => RELAY_DICTIONARY[i],
-);
+export const STOCK_RELAYS: string[] = LIB_STOCK_RELAYS;
 
 /** flags bit 0: the stock set is in use, zero relay bytes follow. */
 const FLAG_STOCK_SET = 0x01;
@@ -296,7 +305,17 @@ function fromBase64Url(s: string): Uint8Array {
   return out;
 }
 
-/** Decode an invite fragment into its token and bootstrap relays. */
+/**
+ * Decode an invite fragment into its token and bootstrap relays.
+ *
+ * Kept rather than delegated to the library's `decodeFragment`, which differs
+ * on inputs this one accepts (CORD-05 §3): it reads strict unpadded base64url
+ * where this tolerates padding, the standard alphabet and surrounding space;
+ * it drops a decoded relay that is not a `ws(s)://` URL; and it throws plain
+ * `Error`s where callers and tests key on `InviteError("bad-fragment")` and the
+ * "older link format" message. None of those differences is a §3 rule we
+ * could cite to justify refusing a link that opens today.
+ */
 export function decodeFragment(fragment: string): {
   token: Uint8Array;
   relays: string[];

@@ -18,13 +18,32 @@
  *     `community-signals` branch, so a community pause will not be honored here.
  */
 
-import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
-import { hkdf } from "@noble/hashes/hkdf.js";
+import {
+  banlistLocator as libBanlistLocator,
+  communityId as libCommunityId,
+  concordHkdf,
+  deriveGroupKeyDefault,
+  epochKeyCommitment as libEpochKeyCommitment,
+  everyoneLocator as libEveryoneLocator,
+  getGroupKeyCache,
+  grantLocator as libGrantLocator,
+  inviteBundleKey as libInviteBundleKey,
+  inviteLinksLocator as libInviteLinksLocator,
+  pinsLocator as libPinsLocator,
+  voiceSenderKey as libVoiceSenderKey,
+} from "@applesauce/concord/helpers";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { getConversationKey } from "nostr-tools/nip44";
 
 // ── Labels (A.6, frozen) ─────────────────────────────────────────────────────
+//
+// The A.1 info layout, the A.2 group_key (with A.3's scalar_normalize) and the
+// A.4/A.5 commitments are `@applesauce/concord`'s (`concordHkdf`,
+// `deriveGroupKeyDefault`, `communityId`, `epochKeyCommitment`), as is every
+// coordinate below. What stays here is grimoire's shape around them: bytes in
+// and out, a 32-byte guard on every input (the library checks the id only),
+// and the persisted memo a warm boot reads back.
 
 const LABEL_CHANNEL = "concord/channel";
 const LABEL_CHANNEL_WRITER = "concord/channel-writer";
@@ -33,23 +52,9 @@ const LABEL_CONTROL = "concord/control";
 const LABEL_CONTROL_SIGNER = "concord/control-signer";
 const LABEL_REKEY_PSEUDONYM = "concord/rekey-pseudonym";
 const LABEL_BASE_REKEY_PSEUDONYM = "concord/base-rekey-pseudonym";
-const LABEL_RECIPIENT_PSEUDONYM = "concord/recipient-pseudonym";
 const LABEL_GUESTBOOK = "concord/guestbook";
 const LABEL_VOICE_SIGNER = "concord/voice-signer";
-const LABEL_VOICE_MEDIA = "concord/voice-media";
-const LABEL_VOICE_SENDER = "concord/voice-sender";
 const LABEL_DISSOLVED = "concord/dissolved";
-const LABEL_GRANT = "concord/grant";
-const LABEL_BANLIST = "concord/banlist";
-const LABEL_EVERYONE = "concord/everyone";
-const LABEL_INVITE_LINKS = "concord/invite-links";
-const LABEL_PINS = "concord/pins";
-const LABEL_INVITE_KEY = "concord/invite-key";
-
-/** The community_id commitment prefix (A.4) — plain SHA-256, NOT the hkdf shape. */
-const LABEL_COMMUNITY = "concord/community";
-/** The epoch-key commitment prefix (A.5). */
-const LABEL_EPOCH_COMMITMENT = "concord/epoch-key-commitment";
 
 const ZERO32 = new Uint8Array(32);
 const ASCII = new TextEncoder();
@@ -80,63 +85,6 @@ function assert32(name: string, b: Uint8Array): void {
 
 function toEpoch(epoch: number | bigint): bigint {
   return typeof epoch === "bigint" ? epoch : BigInt(epoch);
-}
-
-function u64be(n: bigint): Uint8Array {
-  const out = new Uint8Array(8);
-  new DataView(out.buffer).setBigUint64(0, n, false);
-  return out;
-}
-
-// ── A.1: the frozen info layout ──────────────────────────────────────────────
-
-/** `utf8(label) || 0x00 || id[32] || epoch_be[8]?` — epoch omitted when undefined. */
-function buildInfo(
-  label: string,
-  id32: Uint8Array,
-  epoch?: bigint,
-): Uint8Array {
-  assert32("id", id32);
-  const labelBytes = ASCII.encode(label);
-  const hasEpoch = epoch !== undefined;
-  const out = new Uint8Array(labelBytes.length + 1 + 32 + (hasEpoch ? 8 : 0));
-  let o = 0;
-  out.set(labelBytes, o);
-  o += labelBytes.length;
-  out[o] = 0x00;
-  o += 1;
-  out.set(id32, o);
-  o += 32;
-  if (hasEpoch) new DataView(out.buffer).setBigUint64(o, epoch, false);
-  return out;
-}
-
-/** HKDF-SHA256, zero-length salt, 32-byte output. */
-function hkdf32(ikm: Uint8Array, info: Uint8Array): Uint8Array {
-  return hkdf(sha256, ikm, new Uint8Array(0), info, 32);
-}
-
-// ── A.3: scalar_normalize ────────────────────────────────────────────────────
-
-/**
- * Reduce an hkdf seed to a valid secp256k1 secret key. If the seed is not a
- * valid scalar, append one incrementing counter byte to the info and retry,
- * the counter starting at 0 (A.3). The reject branch is ~2^-128 rare; the
- * counter keeps it deterministic across implementations.
- */
-function hkdfToSecretKey(ikm: Uint8Array, baseInfo: Uint8Array): Uint8Array {
-  {
-    const seed = hkdf32(ikm, baseInfo);
-    if (secp256k1.utils.isValidSecretKey(seed)) return seed;
-  }
-  for (let counter = 0; counter <= 0xff; counter++) {
-    const info = new Uint8Array(baseInfo.length + 1);
-    info.set(baseInfo, 0);
-    info[baseInfo.length] = counter;
-    const seed = hkdf32(ikm, info);
-    if (secp256k1.utils.isValidSecretKey(seed)) return seed;
-  }
-  throw new Error("scalar rejection 257 times running is impossible");
 }
 
 // ── A.2: group_key ───────────────────────────────────────────────────────────
@@ -281,8 +229,15 @@ function groupKeyCached(
   if (entry !== undefined) {
     hydratedEntries.delete(h);
   } else {
-    const sk = hkdfToSecretKey(secret, buildInfo(label, id, epoch));
-    entry = { h, sk: bytesToHex(sk), pk: bytesToHex(schnorr.getPublicKey(sk)) };
+    // The library's A.2 derivation, uncached: grimoire's memo is the cache, so
+    // the library's process-wide one is not filled with stream secrets too.
+    const key = deriveGroupKeyDefault({ label, secret, id, epoch });
+    entry = {
+      h,
+      sk: bytesToHex(key.sk),
+      pk: key.pk,
+      ck: bytesToHex(key.convKey),
+    };
     memoDirty();
   }
 
@@ -347,6 +302,9 @@ export function onGroupKeyMemoDirty(listener: () => void): void {
 export function clearGroupKeyMemo(): void {
   groupKeyMemo.clear();
   hydratedEntries.clear();
+  // The library's own cache, filled by anything that derives through it (its
+  // Control fold, key planning): the same secrets, so the same logout.
+  getGroupKeyCache()?.clear();
 }
 
 /** Test seam: as {@link clearGroupKeyMemo}, plus the persist-layer listener. */
@@ -509,10 +467,7 @@ export function voiceMediaKey(
 ): Uint8Array {
   assert32("secret", secret);
   assert32("channelId", channelId);
-  return hkdf32(
-    secret,
-    buildInfo(LABEL_VOICE_MEDIA, channelId, toEpoch(epoch)),
-  );
+  return concordHkdf(secret, "concord/voice-media", channelId, toEpoch(epoch));
 }
 
 /**
@@ -530,10 +485,7 @@ export function voiceSenderKey(
   identity: string,
 ): Uint8Array {
   assert32("mediaKey", mediaKey);
-  return hkdf32(
-    mediaKey,
-    buildInfo(LABEL_VOICE_SENDER, sha256(ASCII.encode(identity))),
-  );
+  return libVoiceSenderKey(mediaKey, identity);
 }
 
 /** The dissolution tombstone's group key — community_id-keyed, epoch-free (§9). */
@@ -583,7 +535,7 @@ export function grantLocator(
 ): Uint8Array {
   assert32("communityId", communityId);
   assert32("memberXonly", memberXonly);
-  return hkdf32(communityId, buildInfo(LABEL_GRANT, memberXonly));
+  return hexToBytes(libGrantLocator(communityId, bytesToHex(memberXonly)));
 }
 
 /** A Channel's Pin List coordinate (CORD-04 §7). */
@@ -593,19 +545,19 @@ export function pinsLocator(
 ): Uint8Array {
   assert32("communityId", communityId);
   assert32("channelId", channelId);
-  return hkdf32(communityId, buildInfo(LABEL_PINS, channelId));
+  return hexToBytes(libPinsLocator(communityId, bytesToHex(channelId)));
 }
 
 /** The community-wide Banlist coordinate. */
 export function banlistLocator(communityId: Uint8Array): Uint8Array {
   assert32("communityId", communityId);
-  return hkdf32(communityId, buildInfo(LABEL_BANLIST, ZERO32));
+  return hexToBytes(libBanlistLocator(communityId));
 }
 
 /** The `@everyone` Role coordinate (CORD-04 §2). */
 export function everyoneLocator(communityId: Uint8Array): Uint8Array {
   assert32("communityId", communityId);
-  return hkdf32(communityId, buildInfo(LABEL_EVERYONE, ZERO32));
+  return hexToBytes(libEveryoneLocator(communityId));
 }
 
 /** A creator's invite-link Registry coordinate (CORD-05 §5). */
@@ -615,7 +567,9 @@ export function inviteLinksLocator(
 ): Uint8Array {
   assert32("communityId", communityId);
   assert32("creatorXonly", creatorXonly);
-  return hkdf32(communityId, buildInfo(LABEL_INVITE_LINKS, creatorXonly));
+  return hexToBytes(
+    libInviteLinksLocator(communityId, bytesToHex(creatorXonly)),
+  );
 }
 
 /**
@@ -632,18 +586,22 @@ export function recipientLocator(
 ): Uint8Array {
   assert32("rotatorXonly", rotatorXonly);
   assert32("recipientXonly", recipientXonly);
+  // `concordHkdf` directly rather than the library's `recipientLocator`, which
+  // types the epoch as a number: this keeps a bigint epoch exact.
   const ikm = new Uint8Array(64);
   ikm.set(rotatorXonly, 0);
   ikm.set(recipientXonly, 32);
-  return hkdf32(
+  return concordHkdf(
     ikm,
-    buildInfo(LABEL_RECIPIENT_PSEUDONYM, scopeId, toEpoch(newEpoch)),
+    "concord/recipient-pseudonym",
+    scopeId,
+    toEpoch(newEpoch),
   );
 }
 
 /** The public-invite bundle decrypt key, derived from the link's unlock token. */
 export function inviteBundleKey(token: Uint8Array): Uint8Array {
-  return hkdf32(token, buildInfo(LABEL_INVITE_KEY, ZERO32));
+  return libInviteBundleKey(token);
 }
 
 // ── A.4: community_id ────────────────────────────────────────────────────────
@@ -658,12 +616,7 @@ export function communityIdOf(
 ): Uint8Array {
   assert32("ownerXonly", ownerXonly);
   assert32("ownerSalt", ownerSalt);
-  const label = ASCII.encode(LABEL_COMMUNITY);
-  const pre = new Uint8Array(label.length + 64);
-  pre.set(label, 0);
-  pre.set(ownerXonly, label.length);
-  pre.set(ownerSalt, label.length + 32);
-  return sha256(pre);
+  return libCommunityId(bytesToHex(ownerXonly), ownerSalt);
 }
 
 /** Verify a claimed (owner, salt) pair reproduces `communityId`. */
@@ -690,10 +643,5 @@ export function epochKeyCommitment(
   prevKey: Uint8Array,
 ): Uint8Array {
   assert32("prevKey", prevKey);
-  const label = ASCII.encode(LABEL_EPOCH_COMMITMENT);
-  const pre = new Uint8Array(label.length + 8 + 32);
-  pre.set(label, 0);
-  pre.set(u64be(toEpoch(prevEpoch)), label.length);
-  pre.set(prevKey, label.length + 8);
-  return sha256(pre);
+  return libEpochKeyCommitment(toEpoch(prevEpoch), prevKey);
 }

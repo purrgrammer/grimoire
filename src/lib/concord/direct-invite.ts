@@ -21,6 +21,14 @@
  * left out — grimoire never invites.
  */
 
+import {
+  readDirectInviteRumor,
+  unlockDirectInvite,
+} from "@applesauce/concord/helpers";
+import {
+  getGiftWrapSeal,
+  internalGiftWrapEvents,
+} from "applesauce-common/helpers/gift-wrap";
 import type { NostrEvent } from "nostr-tools/pure";
 
 import { KIND_DIRECT_INVITE, KIND_WRAP } from "@/lib/concord/kinds";
@@ -54,29 +62,73 @@ export interface UnwrappedInvite {
  * Peel a giftwrap addressed to this key. Never throws: a foreign or malformed
  * wrap yields undefined, so a scan can skip it.
  *
- * The layers are peeled with the signer's own `nip44.decrypt` rather than
- * nostr-tools' nip59 helpers, which need a raw secret key that NIP-07 and
- * NIP-46 signers never expose. The rumor's claimed author must equal the seal's
- * — NIP-59's anti-spoofing check, and the only thing that makes `sender`
- * mean anything.
+ * The layers are peeled by `@applesauce/concord`'s `unlockDirectInvite`, with
+ * the signer's own `nip44.decrypt` (NIP-07 and NIP-46 signers never expose a
+ * raw secret key). That is the standard NIP-59 open CORD-05 §6 names, and it
+ * is stricter than the hand-rolled one it replaced, which relied on the NIP-44
+ * MAC alone: the kind-13 seal's signature is verified, the rumor's `id` must
+ * hash from its contents (an Armada rumor with no `id` is recovered, a wrong
+ * one refused), the rumor's author must equal the seal's — NIP-59's
+ * anti-spoofing check, and the only thing that makes `sender` mean anything —
+ * and each decrypted layer is held to the CORD-02 Appendix B plaintext cap.
+ *
+ * Only the rumor is taken from it. The bundle inside is validated by
+ * {@link parseDirectInviteRumor}, exactly as a fetched one.
  */
 export async function unwrapDirectInvite(
   giftWrap: NostrEvent,
   signer: InviteDecryptor,
 ): Promise<UnwrappedInvite | undefined> {
-  if (giftWrap.kind !== KIND_WRAP || !signer.nip44) return undefined;
+  const nip44 = signer.nip44;
+  if (giftWrap.kind !== KIND_WRAP || !nip44) return undefined;
+  // A throwaway copy, never the caller's object: applesauce caches each layer's
+  // plaintext on the wrap it opened (and the wraps come from the shared
+  // EventStore, which outlives the account), and the bundle inside carries a
+  // `community_root`. The copy's caches die with it.
+  const wrap: NostrEvent = { ...giftWrap };
   try {
-    const seal = JSON.parse(
-      await signer.nip44.decrypt(giftWrap.pubkey, giftWrap.content),
-    ) as NostrEvent;
-    if (seal.kind !== KIND_NIP59_SEAL) return undefined;
-    const rumor = JSON.parse(
-      await signer.nip44.decrypt(seal.pubkey, seal.content),
-    ) as DirectInviteRumor;
-    if (rumor.pubkey !== seal.pubkey) return undefined;
-    return { rumor, sender: seal.pubkey };
+    await unlockDirectInvite(wrap, {
+      nip44: {
+        // Receiving never encrypts; the signer surface here is decrypt-only.
+        encrypt: () => Promise.reject(new Error("decrypt-only signer")),
+        decrypt: (pubkey, ciphertext) => nip44.decrypt(pubkey, ciphertext),
+      },
+    });
+    const rumor = readDirectInviteRumor(wrap);
+    if (!rumor) return undefined;
+    return {
+      rumor: {
+        kind: rumor.kind,
+        content: rumor.content,
+        tags: rumor.tags,
+        created_at: rumor.created_at,
+        pubkey: rumor.pubkey,
+      },
+      sender: rumor.pubkey,
+    };
   } catch {
     return undefined;
+  } finally {
+    forgetOpenedLayers(wrap);
+  }
+}
+
+/**
+ * Evict what opening a wrap left in applesauce's module-level
+ * `internalGiftWrapEvents`: an unbounded memory a logout cannot reach, holding
+ * the seal and the rumor in cleartext (`dm-inbox.ts` `discardPlaintext` does
+ * the same for direct messages). The rumor goes by id, since evicting the seal
+ * does not reach it. Never throws.
+ */
+function forgetOpenedLayers(wrap: NostrEvent): void {
+  try {
+    const seal = getGiftWrapSeal(wrap);
+    if (!seal) return;
+    const rumorId = readDirectInviteRumor(wrap)?.id;
+    if (rumorId) internalGiftWrapEvents.remove(rumorId);
+    internalGiftWrapEvents.remove(seal);
+  } catch {
+    // Nothing opened, so nothing was kept.
   }
 }
 

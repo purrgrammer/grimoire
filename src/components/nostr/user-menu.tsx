@@ -50,9 +50,17 @@ import {
   GRIMOIRE_LIGHTNING_ADDRESS,
 } from "@/lib/grimoire-members";
 import { MONTHLY_GOAL_SATS } from "@/services/supporters";
-import { clearCommunities } from "@/services/concord-communities";
 import { clearDirectMessages } from "@/services/dm-store";
+import { wipeConcordTables } from "@/services/logout-concord-wipe";
 import { stopDmInbox } from "@/services/dm-pipeline";
+
+/**
+ * The Concord stack's in-memory wipe, loaded on logout only: the user menu
+ * mounts with the shell, and a static import put the whole Concord stack (and
+ * `@applesauce/concord`) in the entry chunk. The table wipe is static
+ * (`wipeConcordTables`).
+ */
+const loadConcordVault = () => import("@/services/concord-communities");
 
 function UserAvatar({ pubkey }: { pubkey: string }) {
   const profile = useProfile(pubkey);
@@ -172,10 +180,16 @@ export default function UserMenu() {
     stopDmInbox(pubkey);
 
     // The Concord vault holds this account's decrypted community roots and
-    // channel keys — removing the account has to take them too.
-    await clearCommunities(pubkey).catch((error) => {
-      console.warn("[concord] could not clear the vault on logout:", error);
-    });
+    // channel keys — removing the account has to take them too. The tables
+    // first, statically: that wipe must not depend on fetching a chunk. Then
+    // the in-memory state, which only exists once the chunk has loaded, and so
+    // resolves from the module registry rather than the network.
+    await wipeConcordTables(pubkey);
+    await loadConcordVault()
+      .then(({ clearCommunities }) => clearCommunities(pubkey))
+      .catch((error) => {
+        console.warn("[concord] could not clear the vault on logout:", error);
+      });
     // Private mail, in plaintext, keyed to an account that has stopped
     // existing here. Separate from the Concord wipe on purpose — that function
     // is Concord's by its own docstring.

@@ -50,6 +50,12 @@ const MUST_STAY_LAZY = [
   "@tiptap",
   // The Concord protocol library: Concord windows only.
   "@applesauce/concord",
+  // Grimoire's own Concord stack, which imports that library statically: the
+  // shell reaches it only through loader thunks (logout, a call's window
+  // title, the `chat`/`call` argument parser).
+  "services/concord-",
+  "lib/concord/derive",
+  "lib/concord/stream",
 ];
 
 const EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx"];

@@ -24,7 +24,7 @@ import { Loader2, Mic, MicOff, Phone, PhoneOff } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { useGrimoire } from "@/core/state";
-import { inCallCount } from "@/lib/concord/voice";
+import { inCallCount } from "@/lib/concord/voice-count";
 import { cn } from "@/lib/utils";
 import { callStateAtom } from "@/services/call-state";
 

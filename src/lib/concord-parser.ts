@@ -8,10 +8,17 @@
  * by an id prefix.
  */
 
-import { loadStoredCommunities } from "@/services/concord-communities";
-import { readStoredState } from "@/services/concord-state";
 import accountManager from "@/services/accounts";
 import { parseGroupArgs } from "@/lib/nip29/group-selection";
+
+/**
+ * The vault readers, loaded on first use. This parser sits in the command
+ * table (`man.ts`), which the shell imports at startup; a static import here
+ * put the whole Concord stack — and with it `@applesauce/concord` — in the
+ * entry chunk (`main.eager-imports.test.ts`).
+ */
+const loadVault = () => import("@/services/concord-communities");
+const loadState = () => import("@/services/concord-state");
 
 export interface CommunityQueryProps {
   /** Full community_id (lowercase hex) when one was resolved. */
@@ -83,9 +90,11 @@ export async function parseCallCommand(
     return communityId ? { protocol: "concord", communityId } : {};
   }
 
+  const { loadStoredCommunities } = await loadVault();
   const communities = await loadStoredCommunities(pubkey);
   const community = communities.find((c) => c.idHex === communityId);
   if (!community) return { protocol: "concord", communityId };
+  const { readStoredState } = await loadState();
   const state = await readStoredState(community).catch(() => undefined);
   const lower = channelQuery.toLowerCase();
   const channels = state?.channels ?? [];
@@ -116,6 +125,7 @@ export async function resolveStoredCommunity(
   const pubkey = accountManager.active$.value?.pubkey;
   if (!pubkey || !query.trim()) return undefined;
 
+  const { loadStoredCommunities } = await loadVault();
   const communities = await loadStoredCommunities(pubkey);
   const lower = query.trim().toLowerCase();
 

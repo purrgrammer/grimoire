@@ -53,6 +53,7 @@ const {
   syncCommunities,
 } = await import("./concord-communities");
 const { markChannelRead } = await import("./concord-reads");
+const { wipeConcordTables } = await import("./logout-concord-wipe");
 const { default: db } = await import("./db");
 const { draftKey, draftsReady, readDraft, writeDraft } =
   await import("./chat-drafts");
@@ -588,6 +589,35 @@ describe("syncCommunities", () => {
     expect(
       await db.concordKv.get(`concordListState:${pubkey}`),
     ).toBeUndefined();
+  });
+
+  it("wipes the keys with the static table wipe alone (logout, chunk not loaded)", async () => {
+    // The user menu runs `wipeConcordTables` statically and loads the stack
+    // lazily for the in-memory half. If that chunk cannot load, the tables
+    // must still be gone.
+    requestEvents.mockResolvedValue([
+      listEvent({ entries: [entry(joinMaterial("Alpha"))], tombstones: [] }),
+    ]);
+    await syncCommunities(pubkey, signer);
+    expect(await loadStoredCommunities(pubkey)).toHaveLength(1);
+    await db.concordAdoptions.put({
+      pubkey,
+      idHex: "cc".repeat(32),
+    } as never);
+    await db.concordOutbox.put({ id: "x", pubkey } as never);
+
+    await wipeConcordTables(pubkey);
+
+    expect(
+      await db.concordCommunities.where("pubkey").equals(pubkey).count(),
+    ).toBe(0);
+    expect(
+      await db.concordAdoptions.where("pubkey").equals(pubkey).count(),
+    ).toBe(0);
+    expect(await db.concordOutbox.where("pubkey").equals(pubkey).count()).toBe(
+      0,
+    );
+    expect(await db.concordKv.count()).toBe(0);
   });
 
   it("takes the decrypted messages, not just the keys", async () => {

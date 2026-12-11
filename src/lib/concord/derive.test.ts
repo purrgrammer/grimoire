@@ -1,3 +1,4 @@
+import { getConversationKey } from "nostr-tools/nip44";
 import { describe, expect, it, beforeEach } from "vitest";
 
 import { hkdf } from "@noble/hashes/hkdf.js";
@@ -350,18 +351,35 @@ describe("derivation memo", () => {
     expect(channelGroupKey(A, B, 0)).toBe(channelGroupKey(A, B, 0));
   });
 
-  it("computes convKey lazily, and only once", () => {
+  it("derives convKey with the key, through the library's fixed-base A.2", () => {
+    // `deriveGroupKeyDefault` computes the self conversation key as the x of
+    // sk²·G — a base-point multiplication, cheaper than the variable-base ECDH
+    // a lazy read used to cost — so a fresh derivation persists it at once.
     let dirty = 0;
     onGroupKeyMemoDirty(() => dirty++);
     const key = channelGroupKey(A, B, 0);
-    expect(dirty).toBe(1); // the derivation itself
-    expect(exportGroupKeyMemo(100)[0].ck).toBeUndefined();
+    expect(dirty).toBe(1);
+    const ck = exportGroupKeyMemo(100)[0].ck;
+    expect(ck).toBe(bytesToHex(getConversationKey(key.sk, key.pk)));
+    expect(bytesToHex(key.convKey)).toBe(ck);
+    expect(dirty).toBe(1); // reading it costs nothing more
+  });
 
-    const first = bytesToHex(key.convKey);
-    expect(dirty).toBe(2); // convKey now known and worth persisting
-    expect(bytesToHex(key.convKey)).toBe(first);
-    expect(dirty).toBe(2); // second read is free
-    expect(exportGroupKeyMemo(100)[0].ck).toBe(first);
+  it("fills a persisted row's missing convKey lazily, and only once", () => {
+    const fresh = channelGroupKey(A, B, 0);
+    const [row] = exportGroupKeyMemo(100);
+    _resetGroupKeyMemoForTests();
+    // A row persisted before the key was eager carries no `ck`.
+    importGroupKeyMemo([{ h: row.h, sk: row.sk, pk: row.pk }]);
+    let dirty = 0;
+    onGroupKeyMemoDirty(() => dirty++);
+    const key = channelGroupKey(A, B, 0);
+    expect(dirty).toBe(0); // hydrated, not derived
+    expect(exportGroupKeyMemo(100)[0].ck).toBeUndefined();
+    expect(bytesToHex(key.convKey)).toBe(bytesToHex(fresh.convKey));
+    expect(dirty).toBe(1);
+    void key.convKey;
+    expect(dirty).toBe(1);
   });
 
   it("hydrates from a persisted entry without re-deriving", () => {
