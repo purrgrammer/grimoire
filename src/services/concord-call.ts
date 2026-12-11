@@ -138,6 +138,13 @@ interface ActiveCall {
   heartbeat?: ReturnType<typeof setTimeout>;
   /** The fold we last held, to spot a newcomer worth answering (§4). */
   heldFold: VoicePresenceFold;
+  /**
+   * Whether the SFU connect finished and our first heartbeat went out. Until
+   * then nothing of ours may be announced: a `joined` from a call that then
+   * fails to connect would leave a phantom member, and its broker hint would
+   * steer everyone else's §5 rendezvous for 90 seconds.
+   */
+  connected: boolean;
   /** A pending answer to a newcomer's `joined` (§4); one at a time. */
   answer?: ReturnType<typeof setTimeout>;
   /** Identity → what we last installed for it, so key writes stay idempotent. */
@@ -407,6 +414,7 @@ async function connect(
       releaseWindows: () => {},
       applied: new Map(),
       heldFold: currentFold(channel),
+      connected: false,
       triedBrokers: new Set([...tried, token.origin]),
       moving: false,
       wireHeld: true,
@@ -472,6 +480,7 @@ async function connect(
       roomEpoch: store().get(callStateAtom).roomEpoch + 1,
     });
     syncKeys(call);
+    call.connected = true;
     beat(call);
   } catch (error) {
     if (owned) {
@@ -579,11 +588,11 @@ function beat(call: ActiveCall): void {
 function answerNewcomers(call: ActiveCall, fold: VoicePresenceFold): void {
   const prev = call.heldFold;
   call.heldFold = fold;
-  if (call.answer !== undefined || call.moving) return;
+  if (call.answer !== undefined || call.moving || !call.connected) return;
   if (presenceNewcomers(prev, fold, call.pubkey).length === 0) return;
   call.answer = setTimeout(() => {
     call.answer = undefined;
-    if (active !== call || call.moving) return;
+    if (active !== call || call.moving || !call.connected) return;
     announce(call);
   }, newcomerAnswerDelayMs());
 }

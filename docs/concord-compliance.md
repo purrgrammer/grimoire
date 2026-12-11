@@ -607,6 +607,18 @@ equivalent:
 - **New in 0.4.0:** invite links carry an `epoch`, and a severing Refounding
   retires older links (`last_sever_epoch`, CORD-05 §4 / CORD-06 §3).
   Grimoire refuses a *revoked* link (verified below) but reads no link epoch.
+- **Call presence (`helpers/voice.ts`): four departures from CORD-07 §4.**
+  Verified in the library source (applesauce-concord master = 0.4.0):
+  - `parseVoicePresence` drops a `joined` with no `identity`, so iroh members
+    vanish ("MUST NOT drop presence for a transport it doesn't speak");
+  - `activeVoiceParticipants` lets an equal-ms presence with a lower rumor
+    id replace the held one ("one dated no later … changes nothing");
+  - it times staleness from the rumor `ms`, not from arrival;
+  - it applies no +60 s / −5 min window.
+
+  So plan item 8 keeps grimoire's own presence reader (`voice.ts`
+  `parsePresence`, `foldVoicePresence`, `newerPresence`, `presenceInWindow`)
+  and adopts neither helper. Revisit if upstream item 5 lands.
 
 ### Interop with the reference implementation
 
@@ -877,7 +889,9 @@ OK):
    Timeouts), or take grimoire's stricter readings.
 4. Implement Locked Channels (`rcert`, quiet spans, `seal`) and sealed
    history 3321 (~1,000 lines here).
-5. Keep identity-less iroh `joined` in `parseVoicePresence`.
+5. Keep identity-less iroh `joined` in `parseVoicePresence`, and in
+   `activeVoiceParticipants` replace only on a strictly later ms, time
+   staleness from arrival, and apply the +60 s / −5 min window (CORD-07 §4).
 6. Restore a custom envelope-storage seam, and accept an injected pool with a
    non-wedging AUTH hook. Without these, every "wrap" service stays.
 

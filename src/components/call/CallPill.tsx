@@ -24,6 +24,7 @@ import { Loader2, Mic, MicOff, Phone, PhoneOff } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { useGrimoire } from "@/core/state";
+import { inCallCount } from "@/lib/concord/voice";
 import { cn } from "@/lib/utils";
 import { callStateAtom } from "@/services/call-state";
 
@@ -74,9 +75,9 @@ export function CallPill() {
         <span className="max-w-24 truncate">
           {call.channelName ?? call.groupId ?? "Call"}
         </span>
-        {connected && call.fold.present.length > 0 && (
+        {connected && inCallCount(call.fold) > 0 && (
           <span className="tabular-nums text-muted-foreground">
-            {call.fold.present.length}
+            {inCallCount(call.fold)}
           </span>
         )}
       </button>

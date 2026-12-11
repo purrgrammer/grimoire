@@ -207,6 +207,8 @@ export function CallViewer({
           callsSupported() &&
           !locked
         }
+        // Only a brokered member makes this "join": members on another
+        // transport (iroh) can't be heard from a LiveKit call (CORD-07 §4).
         joinLabel={fold.present.length > 0 ? "Join call" : "Start a call"}
         hand={{
           raised: call.handRaised,

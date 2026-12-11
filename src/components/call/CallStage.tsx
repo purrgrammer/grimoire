@@ -89,7 +89,7 @@ export function CallStage(props: StageProps) {
     return (
       <div className="flex h-full min-h-0 flex-col gap-2">
         <div className="min-h-0 flex-1">
-          <EmptyStage {...props} />
+          <EmptyStage {...props} elsewhere={elsewhere.length > 0} />
         </div>
         {elsewhere.length > 0 && <Elsewhere members={elsewhere} />}
       </div>
@@ -347,10 +347,14 @@ function EmptyStage({
   connected,
   emptyNote,
   noTargetNote,
+  elsewhere,
 }: Pick<
   StageProps,
   "supported" | "hasTarget" | "connected" | "emptyNote" | "noTargetNote"
->) {
+> & {
+  /** Whether members are in the call on another transport (§4). */
+  elsewhere?: boolean;
+}) {
   return (
     <div className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
       <p className="max-w-sm">
@@ -359,10 +363,12 @@ function EmptyStage({
           : !hasTarget
             ? (noTargetNote ??
               "No channel. Open one and press the phone in its header.")
-            : connected
-              ? "Nobody else is here yet."
-              : (emptyNote ??
-                "Nobody is in this call. Anyone holding the channel's key can start one — the broker is told nothing about the community, and it only ever forwards ciphertext.")}
+            : elsewhere
+              ? "Nobody is in this call over a broker. A call started here won't reach the members below."
+              : connected
+                ? "Nobody else is here yet."
+                : (emptyNote ??
+                  "Nobody is in this call. Anyone holding the channel's key can start one — the broker is told nothing about the community, and it only ever forwards ciphertext.")}
       </p>
     </div>
   );
