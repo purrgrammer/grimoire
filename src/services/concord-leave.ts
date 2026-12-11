@@ -9,12 +9,17 @@
  * 2. The departing membership's keys are captured locally "before tombstoning
  *    it; afterwards there is nothing left to capture" (§8, SHOULD). Kept in
  *    `concordKv`, so the logout wipe takes them.
- * 3. The member's own word that they left: a self-signed Leave (kind 3306,
+ * 3. The List tombstone, the entry it retires dropped (§8). It goes FIRST:
+ *    if it fails nothing else happens, so no member reads this one as gone
+ *    while every device still holds the membership.
+ * 4. The member's own word that they left: a self-signed Leave (kind 3306,
  *    content "leave") at the current epoch's Guestbook (§5). Off-consensus, so
- *    a failure is reported and the leave goes on.
- * 4. The List tombstone, the entry it retires dropped (§8).
+ *    a failure is reported and the leave stands.
  * 5. Local teardown: the vault re-read drops the membership (and its
- *    adoptions), and the decrypted messages go with it.
+ *    adoptions); once it has, the decrypted messages go with it.
+ *
+ * Refused for the owner and for a staffer holding the `control_root`: the
+ * entry is the only place that key lives (§8), and no invite carries it back.
  *
  * Grimoire never rekeys, kicks or bans: leaving changes only this member's
  * own records.
@@ -95,6 +100,16 @@ export async function leaveCommunity(
     (c) => c.idHex === id,
   );
   if (!community) throw new JoinError("You are not in this community.");
+  if (community.owner === pubkey.toLowerCase()) {
+    throw new JoinError(
+      "You own this community, and an owner cannot leave it: the owner is always a member.",
+    );
+  }
+  if (community.controlRoot) {
+    throw new JoinError(
+      "You hold this community's control key (you are staff). Leaving would remove it from every device, and no invite can give it back, so grimoire does not do it. Ask the owner to remove your role first.",
+    );
+  }
 
   const { slots, unreadable } = await readListSlotsForWrite(pubkey, signer);
   if (unreadable > 0) {
@@ -123,11 +138,27 @@ export async function leaveCommunity(
     });
   }
 
+  // Liveness is `added_at > removed_at`: a tombstone dated before an
+  // `added_at` written by a device whose clock runs ahead would lose.
+  const addedAt = typeof entry?.added_at === "number" ? entry.added_at : 0;
   const outcome: LeaveOutcome = {
     communityId: id,
     listKinds: [],
     guestbook: "published",
   };
+  try {
+    outcome.listKinds = await writeMembership(
+      slots,
+      { kind: "leave", removedAt: Math.max(Date.now(), addedAt + 1) },
+      id,
+      { pubkey, signer },
+    );
+  } catch (error) {
+    throw new JoinError(
+      `You have not left: your community list could not be updated (${error instanceof Error ? error.message : String(error)}). Nothing was announced; try again.`,
+    );
+  }
+
   try {
     await publishGuestbookLeave(community, pubkey, signer);
   } catch (error) {
@@ -136,15 +167,13 @@ export async function leaveCommunity(
       error instanceof Error ? error.message : String(error);
   }
 
-  outcome.listKinds = await writeMembership(
-    slots,
-    { kind: "leave", removedAt: Date.now() },
-    id,
-    { pubkey, signer },
+  // The messages go only once the vault no longer holds the membership, so
+  // a failed re-read cannot leave an emptied community in the sidebar.
+  const synced = await syncCommunities(pubkey, signer).then(
+    () => true,
+    () => false,
   );
-
-  await syncCommunities(pubkey, signer).catch(() => undefined);
-  await clearCommunityRumors(id).catch(() => undefined);
+  if (synced) await clearCommunityRumors(id).catch(() => undefined);
   return outcome;
 }
 

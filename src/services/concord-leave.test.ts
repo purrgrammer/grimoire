@@ -135,6 +135,8 @@ beforeEach(async () => {
   loadStoredCommunities.mockResolvedValue([community]);
   publishEvent.mockClear();
   publishWrap.mockClear();
+  publishEvent.mockReset();
+  publishEvent.mockImplementation(async () => undefined);
   publishWrap.mockImplementation(async () => ({
     accepted: ["ws://r"],
     rejected: [],
@@ -231,6 +233,73 @@ describe("leaveCommunity (CORD-02 §5, §8)", () => {
     const outcome = await leaveCommunity(CID_HEX, pubkey, signer);
     expect(outcome.guestbook).toBe("failed");
     expect(published(0).list.tombstones).toHaveLength(1);
+  });
+
+  it("announces nothing when the List write fails: the tombstone goes first", async () => {
+    publishEvent.mockImplementationOnce(async () => {
+      throw new Error("blocked");
+    });
+    readListSlotsForWrite.mockResolvedValue({
+      slots: [slot(KIND_COMMUNITY_LIST_LEGACY, "", [CID_HEX])],
+      unreadable: 0,
+    });
+    await expect(leaveCommunity(CID_HEX, pubkey, signer)).rejects.toThrow(
+      /You have not left/,
+    );
+    expect(publishWrap).not.toHaveBeenCalled();
+    expect(clearCommunityRumors).not.toHaveBeenCalled();
+  });
+
+  it("refuses the owner, and a staffer holding the control_root", async () => {
+    for (const held of [
+      { ...community, owner: pubkey },
+      { ...community, controlRoot: random32() },
+    ]) {
+      loadStoredCommunities.mockResolvedValue([held]);
+      readListSlotsForWrite.mockResolvedValue({
+        slots: [slot(KIND_COMMUNITY_LIST_LEGACY, "", [CID_HEX])],
+        unreadable: 0,
+      });
+      await expect(leaveCommunity(CID_HEX, pubkey, signer)).rejects.toThrow(
+        /owner|control key/,
+      );
+    }
+    expect(publishEvent).not.toHaveBeenCalled();
+    expect(publishWrap).not.toHaveBeenCalled();
+  });
+
+  it("dates the tombstone past the entry's added_at, whatever this clock says", async () => {
+    const future = Date.now() + 3_600_000;
+    const s = slot(KIND_COMMUNITY_LIST_LEGACY, "", [CID_HEX]);
+    s.list.entries[0].added_at = future;
+    readListSlotsForWrite.mockResolvedValue({ slots: [s], unreadable: 0 });
+    await leaveCommunity(CID_HEX, pubkey, signer);
+    expect(published(0).list.tombstones[0].removed_at).toBe(future + 1);
+  });
+
+  it("rewrites only documents holding the membership", async () => {
+    readListSlotsForWrite.mockResolvedValue({
+      slots: [
+        slot(KIND_COMMUNITY_LIST, "0", [CID_HEX], { frags: 1 }),
+        slot(KIND_COMMUNITY_LIST_LEGACY, "", [OTHER]),
+      ],
+      unreadable: 0,
+    });
+    const outcome = await leaveCommunity(CID_HEX, pubkey, signer);
+    expect(outcome.listKinds).toEqual([KIND_COMMUNITY_LIST]);
+  });
+
+  it("does not exempt a write that grows: a tombstone-only page over the ceiling is not sent", async () => {
+    // §8 exempts only "a write that strictly shrinks a fragment".
+    const big = slot(KIND_COMMUNITY_LIST, "0", [OTHER], {
+      frags: 1,
+      padding: "x".repeat(70_000),
+    });
+    readListSlotsForWrite.mockResolvedValue({ slots: [big], unreadable: 0 });
+    await expect(leaveCommunity(CID_HEX, pubkey, signer)).rejects.toThrow(
+      /You have not left/,
+    );
+    expect(publishWrap).not.toHaveBeenCalled();
   });
 
   it("leaves even from a fragment over the ceiling: a shrinking write is exempt", async () => {

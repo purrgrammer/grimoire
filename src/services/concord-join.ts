@@ -63,6 +63,7 @@ import {
   syncCommunities,
 } from "@/services/concord-communities";
 import { dissolvedAt } from "@/services/concord-dissolution";
+import { readStoredRoster } from "@/services/concord-members";
 import { foldStoredControl } from "@/services/concord-state";
 import { publishWrap } from "@/services/concord-publish";
 import { publishEvent } from "@/services/hub";
@@ -113,6 +114,8 @@ interface ListWrite {
   list: CommunityList;
   /** The copy being replaced, whose `created_at` the write must outrank. */
   replaces?: WriteSlot;
+  /** A leave dropping this document's entry: exempt from the ceiling (§8). */
+  shrinks?: boolean;
   /**
    * What to write instead when {@link list} does not fit in one event.
    *
@@ -271,21 +274,24 @@ function planLeave(
       ],
     };
   };
+  // Only a document that holds the membership is rewritten; one that holds
+  // its entry SHRINKS, which is what the ceiling exemption covers.
+  const hasEntry = (slot: WriteSlot) =>
+    slot.list.entries.some((e) => same(e.community_id));
   const holds = (slot: WriteSlot) =>
-    slot.list.entries.some((e) => same(e.community_id)) ||
-    slot.list.tombstones.some((t) => same(t?.community_id));
-  const legacy = slots.find((slot) => slot.kind === KIND_COMMUNITY_LIST_LEGACY);
+    hasEntry(slot) || slot.list.tombstones.some((t) => same(t?.community_id));
+  const leave = (slot: WriteSlot): ListWrite => ({
+    kind: slot.kind,
+    d: slot.d,
+    list: withLeft(slot.list),
+    replaces: slot,
+    ...(hasEntry(slot) ? { shrinks: true } : {}),
+  });
+  const holding = slots.filter(holds);
+  if (holding.length > 0) return holding.map(leave);
+  // Held nowhere the read reached: the tombstone goes to the newest fragment,
+  // or the retired List when the member has no fragments.
   const fragments = slots.filter((slot) => slot.kind === KIND_COMMUNITY_LIST);
-  const writes: ListWrite[] = [];
-  if (legacy) {
-    writes.push({
-      kind: KIND_COMMUNITY_LIST_LEGACY,
-      d: "",
-      list: withLeft(legacy.list),
-      replaces: legacy,
-    });
-  }
-  const holding = fragments.filter(holds);
   const newest = fragments.reduce<WriteSlot | undefined>(
     (best, slot) =>
       !best ||
@@ -295,19 +301,9 @@ function planLeave(
         : best,
     undefined,
   );
-  for (const fragment of holding.length > 0
-    ? holding
-    : newest
-      ? [newest]
-      : []) {
-    writes.push({
-      kind: KIND_COMMUNITY_LIST,
-      d: fragment.d,
-      list: withLeft(fragment.list),
-      replaces: fragment,
-    });
-  }
-  return writes;
+  const target =
+    newest ?? slots.find((slot) => slot.kind === KIND_COMMUNITY_LIST_LEGACY);
+  return target ? [leave(target)] : [];
 }
 
 /**
@@ -373,7 +369,7 @@ export async function writeMembership(
     }
     // §8: "A write that strictly shrinks a fragment is exempt from the
     // ceiling": a member over it must still be able to leave.
-    if (fits(event) || change.kind === "leave") signed.push(event);
+    if (fits(event) || write.shrinks) signed.push(event);
   }
   if (signed.length === 0) {
     throw new JoinError(
@@ -563,6 +559,8 @@ export async function joinFromInvite(
     (c) => c.idHex === communityId,
   );
   let refused = 0;
+  /** A held member whose own Join stands in the stored Guestbook. */
+  let joinStands = false;
   if (held) {
     // Already a member: the only thing a bundle may add is Channel keys. The
     // base moves by a rekey whose `prevcommit` proves it extends the key held,
@@ -589,6 +587,13 @@ export async function joinFromInvite(
         "You are banned from this community, so its invite cannot seat you.",
       );
     }
+    // CORD-02 §5: "never publishes a Join while one of its own stands". The
+    // member's own coalesced state decides, not the vault: a kicked member,
+    // or one whose Join never landed, still needs one.
+    joinStands =
+      (
+        await readStoredRoster(held, folded).catch(() => undefined)
+      )?.coalesced.get(pubkey.toLowerCase())?.state === "join";
     ({ bundle, refused } = entitledBundle(
       bundle,
       folded,
@@ -668,8 +673,8 @@ export async function joinFromInvite(
     guestbook: "published",
     ...(refused > 0 ? { refusedChannels: refused } : {}),
   };
-  if (held) {
-    // A catch-up adds keys to a membership that already stands.
+  if (joinStands) {
+    // A catch-up adds keys to a membership whose Join already stands.
     outcome.guestbook = "standing";
     return outcome;
   }
