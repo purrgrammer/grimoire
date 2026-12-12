@@ -90,6 +90,10 @@ export function snapshotAuthorities(
   const out = new Set<string>();
   const refounderOf = new Map<bigint, string | undefined>();
   for (const held of community.heldRoots) {
+    // The FIRST entry at an epoch is the root it converged on; a losing
+    // sibling kept for reading follows it, and its Rotator is not the epoch's
+    // snapshot authority (CORD-06 §3).
+    if (refounderOf.has(held.epoch)) continue;
     refounderOf.set(held.epoch, held.refounder);
   }
   // The current epoch mirrors its `heldRoots` entry; a refounder recorded only

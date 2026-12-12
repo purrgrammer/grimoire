@@ -470,6 +470,27 @@ describe("snapshot authorities (CORD-02 §5)", () => {
     expect([...out].sort()).toEqual([past, now].sort());
   });
 
+  it("takes the WINNING sibling's Rotator at an epoch held twice, never the loser's (CORD-06 §3)", () => {
+    // "A client converging onto a sibling adopts all the sibling's rotation
+    // carries … its Rotator as the epoch's snapshot authority." The losing
+    // fork's root stays held for reading, after the winner's.
+    const winner = "a".repeat(64);
+    const loser = "b".repeat(64);
+    const out = snapshotAuthorities(
+      community({
+        rootEpoch: 1n,
+        refounder: winner,
+        heldRoots: [
+          { epoch: 1n, key: root, refounder: winner },
+          { epoch: 1n, key: random32(), refounder: loser },
+        ],
+      }),
+      [],
+      nobodyRotates,
+    );
+    expect([...out]).toEqual([winner]);
+  });
+
   it("an adopted epoch keeps the Rotator it verified, however early a rival snapshot lands", () => {
     // "A reader that adopted the rotation keeps the Rotator it verified." The
     // owner's earlier snapshot would win the joiner's rule — but this reader
