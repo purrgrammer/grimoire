@@ -37,8 +37,9 @@ const VERCEL_BUILD = process.env.VERCEL === "1";
  * form Vercel, the nsite and the Android app all honour. Build only: Vite's
  * dev server injects an inline HMR client that a policy would refuse. The
  * policy and why it says what it says live in src/lib/app-csp.ts.
+ * Exported for vite.orrery.config.ts, whose `orrery.html` gets the same one.
  */
-function appCsp(): Plugin {
+export function appCsp(): Plugin {
   let nsiteOrigin: string | undefined;
   return {
     name: "grimoire-app-csp",
@@ -58,9 +59,38 @@ function appCsp(): Plugin {
   };
 }
 
+/*
+ * Orrery (src/orrery/) is a second page, `orrery.html`, with `/orrery/*` as
+ * its route space. Vercel rewrites that in `vercel.json`; this does the same
+ * for `dev` and `preview`, whose SPA fallback would otherwise answer with
+ * Grimoire's index.html. Server hooks only: the page itself is built by
+ * vite.orrery.config.ts, so this config's output is what it was without it.
+ */
+function orreryRoutes(): Plugin {
+  const rewrite = (
+    req: { url?: string },
+    _res: unknown,
+    next: () => void,
+  ): void => {
+    if (req.url && /^\/orrery(\/|\?|$)/.test(req.url)) {
+      req.url = "/orrery.html";
+    }
+    next();
+  };
+  return {
+    name: "grimoire-orrery-routes",
+    configureServer(server) {
+      server.middlewares.use(rewrite);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(rewrite);
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss(), appCsp()],
+  plugins: [react(), tailwindcss(), appCsp(), orreryRoutes()],
   define: {
     __VERCEL_BUILD__: JSON.stringify(VERCEL_BUILD),
   },
