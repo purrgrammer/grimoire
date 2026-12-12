@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
@@ -18,7 +18,26 @@ beforeAll(() => {
 
 afterEach(cleanup);
 
-const section = (title: string) => screen.getByRole("region", { name: title });
+/*
+ * The page is large, and a role query walks every node under its container
+ * computing accessible names. Asked of the whole document it cost over a
+ * second a query, and timed out on CI. So each test scopes to the section it
+ * is about, found by the anchor the page gives it, and the timeout is a
+ * backstop for a slow runner, not the budget.
+ */
+vi.setConfig({ testTimeout: 20_000 });
+
+const slug = (title: string) =>
+  title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)/g, "");
+
+function section(title: string): HTMLElement {
+  const element = document.getElementById(slug(title));
+  if (!element) throw new Error(`No section "${title}" on the page`);
+  return element;
+}
 
 describe("the specimen", () => {
   it("is titled with the product's name", () => {
@@ -36,18 +55,27 @@ describe("the specimen", () => {
       ...SECTIONS.components,
     ];
     expect(titles).toHaveLength(17);
+    expect(
+      screen
+        .getAllByRole("heading", { level: 2 })
+        .map((heading) => heading.textContent),
+    ).toEqual(titles);
     for (const title of titles) {
-      expect(
-        screen.getByRole("heading", { level: 2, name: title }),
-        title,
-      ).toBeTruthy();
-      expect(section(title), title).toBeTruthy();
+      // Each is a landmark named by its own heading.
+      const region = section(title);
+      expect(region.tagName, title).toBe("SECTION");
+      const heading = document.getElementById(
+        region.getAttribute("aria-labelledby") ?? "",
+      );
+      expect(heading?.textContent, title).toBe(title);
     }
   });
 
   it("shows no stock theme: the switcher offers this system's two stones", () => {
     render(<Specimen />);
-    const switcher = screen.getAllByRole("radiogroup", { name: "Theme" })[0];
+    const switcher = within(
+      document.querySelector("header") as HTMLElement,
+    ).getByRole("radiogroup", { name: "Theme" });
     expect(
       within(switcher)
         .getAllByRole("radio")
@@ -179,7 +207,9 @@ describe("the theme switcher", () => {
     ).toBe("talisman");
     expect(activeMode()).toBe("dark");
 
-    const switcher = screen.getAllByRole("radiogroup", { name: "Theme" })[0];
+    const switcher = within(
+      document.querySelector("header") as HTMLElement,
+    ).getByRole("radiogroup", { name: "Theme" });
     fireEvent.click(within(switcher).getByRole("radio", { name: "Soapstone" }));
     expect(activeMode()).toBe("light");
 
@@ -208,10 +238,10 @@ describe("the words", () => {
       within(section("SignInSheet")).getAllByText(/Nothing will be posted/),
     ).not.toEqual([]);
     expect(
-      screen.getAllByRole("heading", {
+      within(section("Find an app")).getByRole("heading", {
         name: "Apps and sites by people you follow",
       }),
-    ).not.toEqual([]);
+    ).toBeTruthy();
   });
 
   it("never shouts or sells", () => {
