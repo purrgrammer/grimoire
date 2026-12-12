@@ -39,14 +39,14 @@ where the gaps are.
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
 of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries, then the re-audit at `d9cc3c5`
 ([Gap classification](#gap-classification-re-audit-at-d9cc3c5)), then plan
-item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display, then role mentions), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows), plan item 6 (leaving a Community), plan item 4a (Community List: seed reads, 13302 no longer written, extensions verbatim) and plan item 4b (CORD-06 rotations read through the library's codec, 7 rows). Plan item 3 changed no row: the legacy fold was not migrated ([Plan item 3 outcome](#plan-item-3-outcome)). The late-sibling follow-up (CORD-06 §3 down-only heal) rewrote two rows' notes and changed no status, so no count moved. The left-out notice follow-up (CORD-06 §2) rewrote two rows' notes and one "Library vs spec" item; the "visibly removes" row stays partial, so no count moved. Line numbers in untouched rows still refer
+item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display, then role mentions), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows), plan item 6 (leaving a Community), plan item 4a (Community List: seed reads, 13302 no longer written, extensions verbatim) and plan item 4b (CORD-06 rotations read through the library's codec, 7 rows). Plan item 3 changed no row: the legacy fold was not migrated ([Plan item 3 outcome](#plan-item-3-outcome)). The late-sibling follow-up (CORD-06 §3 down-only heal) rewrote two rows' notes and changed no status, so no count moved. The left-out notice follow-up (CORD-06 §2) rewrote two rows' notes and one "Library vs spec" item; the "visibly removes" row stays partial, so no count moved. The held-Banlist fix (CORD-04 §4, the hole plan item 3 found) moved one row, missing → implemented, and rewrote three rows' notes ([Plan item 3 outcome](#plan-item-3-outcome)). Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
 | --- | --- |
-| implemented | 430 (425 before plan item 4b; 423 before plan item 4a; 420 before plan item 7b; 419 before plan item 6; 406 before plan item 9; 404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
+| implemented | 431 (430 before the held-Banlist fix; 425 before plan item 4b; 423 before plan item 4a; 420 before plan item 7b; 419 before plan item 6; 406 before plan item 9; 404 before plan item 2; 397 before plan item 7; 391 before plan item 5; 377 before the re-audit) |
 | partial | 59 (61; 61; 60; 62; 64; 64; 68; 76) |
-| missing | 18 (20; 23; 24; 35; 38; 39; 47) |
+| missing | 17 (18; 20; 23; 24; 35; 38; 39; 47) |
 | divergent | 8 (9; 11; 11; 12; 16; 17; 20) |
 | n/a | 63 (58) |
 
@@ -57,7 +57,7 @@ Per section:
 | 01 Private Streams | 41 | 29 | 2 | 4 | 1 | 5 | `concord/wrap-owner` deletions; relay deletion policy |
 | 02 Communities | 121 | 96 | 11 | 5 | 0 | 9 | Community List fragment split on overflow; restoring a lost Join |
 | 03 Channels | 66 | 45 | 11 | 4 | 1 | 5 | pre-conversion history in a converted Channel; Categories on legacy Communities; forum and titled-post presentation |
-| 04 §1–5 Roles, Banlist, citations | 96 | 62 | 18 | 3 | 4 | 9 | fork siblings and withheld-head rules on the legacy Roster |
+| 04 §1–5 Roles, Banlist, citations | 96 | 63 | 18 | 2 | 4 | 9 | fork siblings and withheld-head rules on the legacy Roster |
 | 04 §6–10 removals, pins, ACL, Tenure, nicknames | 78 | 56 | 8 | 0 | 1 | 13 | partial rows only (see the table) |
 | 05 Invites | 45 | 38 | 1 | 0 | 0 | 6 | untagged Direct Invite in the general giftwrap inbox |
 | 06 Rekeys | 57 | 42 | 5 | 1 | 0 | 9 | sever carried through adoption; warning on a split Community downgraded by a legacy blob |
@@ -264,11 +264,11 @@ answers side by side, in
     a member strip their own Roles (`isSelfRemoval`, `:1107-1112`,
     `:1526-1531`).
 
-One finding runs the other way: the library's legacy mode refuses a Banlist
+One finding ran the other way: the library's legacy mode refuses a Banlist
 edition signed by a member the list beneath it bans (CORD-04 §4, "a member
 already on the held Banlist heads it only on a sealed standing"), and
-grimoire's legacy fold seats it. That one is grimoire's to fix, not the
-library's; the same file pins it.
+grimoire's legacy fold seated it. Grimoire's fold has the rule now
+(`foldBanlist`, `control.ts`); the same file pins both answers as equal.
 
 Readings 1, 2, 4, 25 and 26 are editions (or entries) the library seats and
 the spec refuses; an adapter can drop them. Readings 3 and 20–24 are editions
@@ -1084,29 +1084,62 @@ where no guard reaches.
   The differential file fails on the library's side the day one is fixed.
 - **What waited on it.**
   - *The §4 rule that a member already on the Banlist does not head it:
-    left, and it is a live hole.* The library has the rule; grimoire's
-    legacy fold does not. A banned member who still holds BAN and the staff
-    key lifts their own ban by publishing the next Banlist version without
-    their name (`legacy-fold-differential.test.ts`, the last case). It needs
-    the banner to have skipped the Grant strip a Ban is composed with
-    (CORD-04 §6), so a ban made the way the spec composes it is not exposed.
-    A fix was written on the branch `fix/concord-held-banlist-wip` and went
-    through three adversarial reviews; it is not merged. What the reviews
-    showed a complete fix needs, each with a working bypass or a regression
-    when left out:
-    - the §1 chain walk for the Banlist instead of the fall-through to any
-      other edition a BAN holder signed (an edition with a made-up `prev`
-      beside a decoy is seated otherwise), replayed from below the floor so
-      a reader that synced further agrees with a fresh one;
-    - equal-version siblings seated by authority, not by rumor id (a ground
-      id displaces the ban at the version that makes it);
-    - each edition judged on the Roster without what the members its held
-      list bans signed (a second key the banned member seats lifts the ban
-      for them), with no bound a moderator can spend before being banned;
-    - ban times read off the same Roster (a forged far-future `bannedAt`
-      hides a member who is not banned).
+    fixed after plan item 3, by folding the Banlist as a chain.* It was a
+    live hole: a banned member who still held BAN and the staff key lifted
+    their own ban by publishing the next Banlist version without their name.
+    It needed the banner to have skipped the Grant strip a Ban is composed
+    with (CORD-04 §6). A first fix (`fix/concord-held-banlist-wip`, never
+    merged) kept the fall-through fold, added a held-list check and bounded
+    how often it re-settled the Roster; three adversarial reviews each found
+    a way round. The premise was wrong, not the patches: a fall-through has
+    no list an edition is judged against (its own `prev` names one, which its
+    author picks), and any bound on Rosters is a number a moderator spends
+    before being banned. `foldBanlist` (`control.ts`) replaces it:
+    - the replay: versions oldest first, from below the floor, each judged on
+      the list the newest admitted version beneath it left (§3), never on its
+      own `prev`; a member on that list never heads it, however many versions
+      lie between;
+    - fork siblings judged together, the seat by authority and then rumor id
+      (§1), in the replay itself;
+    - a non-owner edition judged on the Roster settled without what the held
+      list's members signed, one Roster per distinct set, memoized and not
+      capped, and holding no floor (§3 "as a reader that never held it does");
+    - the head: the highest version the replay admits. `prev` links are not
+      consulted. A link walk needs a start nobody else picks, and on a plane
+      that begins at a compacted head there is none (review round 5: one
+      edition from a key with no rank, beneath the list, stranded it);
+    - ban times read off held lists only, on the Roster the final list leaves.
 
-    The row stays missing.
+    Four more review rounds ran against it; the PR's review comment has the
+    log. What it changes for a Community already out there, all on the legacy
+    Roster:
+    - a ban lifted by someone since demoted is a ban again for every reader,
+      and the member's own later edition no longer stands (accepted: every
+      legacy decision is unmade with its signer's authority);
+    - a gap is no clean slate: a reader holding an old ban of a member and
+      not its lift (kept from an older epoch, or re-served by anyone holding
+      the staff key) refuses that member's later Banlist editions until an
+      unbanned BAN holder publishes the next version. On the plane that is
+      a banned member's made-up `prev` above their ban, and only one reading
+      keeps a ban;
+    - an edition from a BAN holder in good standing is seated even when the
+      editions between it and the rest were never served (§1 strands it); a
+      tracking reader flags the Banlist incomplete and re-reads the plane;
+    - a reader that settled on a Banlist edition the Roster now refuses reads
+      the list a fresh reader reads, where it read no Banlist at all;
+    - a reader that settled on any entity's edition a since-banned member
+      signed falls back to what stood before (§1 "the settled one included"),
+      where the entity vanished for it; a re-signed copy keeps no floor;
+    - `bannedAt` counts held lists only, so a sibling that lost its version,
+      or a banned member's edition, no longer hides a Join.
+
+    Not closed, and not this rule: without a Tenure, banning a moderator
+    unmakes their demotions too, so a member they demoted and the owner once
+    seated holds BAN again and may lift the ban. The owner's own strip is the
+    remedy. And a moderator ranked at or below the banned member who writes
+    the next list drops their entry (§4, per-entry rank), as before.
+    `control.test.ts`, "the Banlist is folded as a chain";
+    `banlist-fold-property.test.ts`.
   - *Legacy Role name cut at 64 bytes: left.* The library's legacy mode and
     grimoire's port of armada's parser both refuse an over-cap name. Cutting
     it would seat a Role, and its holders' authority, that the other legacy
@@ -1542,7 +1575,7 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §1 | Coordinates for @everyone, ACL, Tenure, Channel sync, Writers ledger, Category | MUST | partial | `src/lib/concord/roles-v2.ts` | v2: the library folds all six; grimoire consumes `@everyone`, the Writers ledger, and (item 7) Categories — ACL, sync and Tenure results are not consumed yet |
 | §1 | Fold "taking the highest version whose chain is intact", "refuse to downgrade" | MUST | implemented | `version.ts:113-161`; `control.ts:257-274,283-291` | — |
 | §1 | Intact walk goes "through editions the Roster refuses, which still link" | MUST | implemented | `control.ts:226-300` | Chain walk precedes gating |
-| §1 | Same-version tiebreak "authority first, then the lower rumor id, never the author-settable timestamp" | MUST | partial | `control.ts:469-483` (roles/grants); `version.ts:124`, `control.ts:294-297` (others) | Authority-first only for Roles/Grants; metadata/channel/banlist/pins use id alone |
+| §1 | Same-version tiebreak "authority first, then the lower rumor id, never the author-settable timestamp" | MUST | partial | `control.ts:469-483` (roles/grants); `version.ts:124`, `control.ts:294-297` (others) | Authority-first for Roles/Grants and, since the held-Banlist fix, the Banlist (`foldBanlist`); metadata/channel/pins use id alone |
 | §1 | "An edition whose signer isn't authorized is dropped" | MUST | implemented | `control.ts:303-314,504-520,560-577` | — |
 | §1 | Marked editions: `SHA-256(signing_bytes ‖ "concord/edition-signer" ‖ signer)`; refuse `eb` bound to another Community | MUST | implemented | `src/lib/concord/roles-v2.ts` | v2 fold; marked vector `462cc81a…` pinned in `roles-v2.test.ts`; a v2 citation resolves against the marked head hash |
 | §1 | Refuse "an unmarked edition of a kind no older client wrote (vsk 13 to 18)" | MUST | implemented | `src/lib/concord/roles-v2.ts` | v2 fold refuses it (`roles-v2.test.ts`); the legacy fold never folds vsk 13–18 |
@@ -1596,11 +1629,11 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §3 | Staff "judged on effective permissions, @everyone included" | MUST | implemented | `src/lib/concord/roles.ts` (`isStaff`) | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
 | §3 | `control_wrap`: NIP-44 pairwise, plaintext padded base64 of `epoch_be[8]‖control_root[32]`; recipient tries served editions newest-first, checks epoch and `control_pk` | MUST | n/a | `roles.ts:201-213`; `src/lib/concord/types.ts:191-202`; `control-address.ts:54-66` | Round-tripped only; `controlRoot` comes solely from the Community List, so a staffer promoted via Grant can't NIP-42 the plane here Out of scope by owner decision (11 Dec 2026): grimoire writes no `control_wrap`. |
 | §3 | "a wrap empty or longer than 1024 characters is ignored" | MUST | implemented | `roles.ts:222,235-240` | — |
-| §4 | Banlist "honored only if its signer holds BAN" | MUST | implemented | `control.ts:902-904` | — |
-| §4 | Content "isn't an array of strings is no Banlist edition … never reads as an empty list" | MUST | implemented | `src/lib/concord/control.ts:1002-1017` (`banlistOf`, `banlistGate`) | Non-string element makes it no edition; predecessor stands (#467); `control.test.ts` "reads a content that isn't an array of strings". |
+| §4 | Banlist "honored only if its signer holds BAN" | MUST | implemented | `control.ts` (`holdsBan` in `foldBanlist`) | Judged on the Roster settled without what the held list's members signed. |
+| §4 | Content "isn't an array of strings is no Banlist edition … never reads as an empty list" | MUST | implemented | `src/lib/concord/control.ts` (`foldBanlist`) | Non-string element makes it no edition, never a head and linking nothing; predecessor stands (#467); `control.test.ts` "reads a content that isn't an array of strings". |
 | §4 | "Each entry stands only if its signer may ban that member, strictly outranking them" | MUST | implemented | `src/lib/concord/control.ts:1028-1040` (`standingEntries`) | Per-entry `outranksMember`, also for `bannedAt` (#467); `control.test.ts` "stands each entry only if its signer strictly outranks". |
 | §4 | Reader "keeps the first 500 entries that stand" | MUST | implemented | `src/lib/concord/control.ts:1036`; `types.ts:37` (`MAX_BANLIST_ENTRIES`) | Cap counts standing entries only (#467); `control.test.ts` "keeps the first 500 entries that STAND". |
-| §4 | "a member already on the held Banlist heads it only on a sealed standing" | MUST | missing | — | No Tenure, and no rule in the legacy fold either: the newest Banlist edition from any BAN holder with a satisfied citation is seated, so a banned member who was not stripped of BAN lifts their own ban. Found exploitable by plan item 3; pinned beside the library's answer in `legacy-fold-differential.test.ts`. v2: the library's walk refuses it. See [Plan item 3 outcome](#plan-item-3-outcome) for what a fix needs. |
+| §4 | "a member already on the held Banlist heads it only on a sealed standing" | MUST | implemented | `src/lib/concord/control.ts` (`foldBanlist`) | Legacy: no sealed standing exists, so never. The Banlist is replayed oldest version first, from below the floor; each edition is judged on the list the newest admitted version beneath it left and on the floorless Roster without what that list's members signed; siblings seat by authority; the head is the highest admitted version (no `prev` walk, see the outcome). `control.test.ts` ("a member already on the held Banlist", "the Banlist is folded as a chain"); `banlist-fold-property.test.ts`; `legacy-fold-differential.test.ts`. v2: the library's walk. See [Plan item 3 outcome](#plan-item-3-outcome) for the outcome changes. |
 | §4 | "drops **every** event a banned npub publishes" — chat, Guestbook, Control | MUST | implemented | `control.ts:669-685`; `concord-members.ts:73,94-99`; `concord-rekey-watch.ts:357,581` | — |
 | §4 | Ban "does not reach back into the decisions they made" — Tenure-sealed Channels, Roles, Grants, bans "outlive that moderator's ban" | MUST | divergent | `control.ts:674-680` | Pass 2 excludes *all* editions by the banned npub: banning a former admin erases every Channel/Role/Grant they authored |
 | §4 | Banned moderator's Kicks "count as members again" | MUST | implemented | `concord-members.ts:55-73` | Via `canActOnMember` against post-ban roster + `banned` option |
