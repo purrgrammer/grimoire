@@ -1097,40 +1097,49 @@ where no guard reaches.
     before being banned. `foldBanlist` (`control.ts`) replaces it:
     - the replay: versions oldest first, from below the floor, each judged on
       the list the newest admitted version beneath it left (§3), never on its
-      own `prev`; a member on that list never heads it;
+      own `prev`; a member on that list never heads it, however many versions
+      lie between;
     - fork siblings judged together, the seat by authority and then rumor id
       (§1), in the replay itself;
     - a non-owner edition judged on the Roster settled without what the held
       list's members signed, one Roster per distinct set, memoized and not
-      capped;
-    - the head: the highest admitted version the §1 walk reaches from the
-      settled edition and the lowest version served; behind a Refounding,
-      where no chain exists, the highest admitted version;
+      capped, and holding no floor (§3 "as a reader that never held it does");
+    - the head: the highest version the replay admits. `prev` links are not
+      consulted. A link walk needs a start nobody else picks, and on a plane
+      that begins at a compacted head there is none (review round 5: one
+      edition from a key with no rank, beneath the list, stranded it);
     - ban times read off held lists only, on the Roster the final list leaves.
 
-    What it changes for a Community already out there, all on the legacy
+    Four more review rounds ran against it; the PR's review comment has the
+    log. What it changes for a Community already out there, all on the legacy
     Roster:
     - a ban lifted by someone since demoted is a ban again for every reader,
       and the member's own later edition no longer stands (accepted: every
       legacy decision is unmade with its signer's authority);
+    - a gap is no clean slate: a reader holding an old ban of a member and
+      not its lift (kept from an older epoch, or re-served by anyone holding
+      the staff key) refuses that member's later Banlist editions until an
+      unbanned BAN holder publishes the next version. On the plane that is
+      a banned member's made-up `prev` above their ban, and only one reading
+      keeps a ban;
+    - an edition from a BAN holder in good standing is seated even when the
+      editions between it and the rest were never served (§1 strands it); a
+      tracking reader flags the Banlist incomplete and re-reads the plane;
     - a reader that settled on a Banlist edition the Roster now refuses reads
       the list a fresh reader reads, where it read no Banlist at all;
     - a reader that settled on any entity's edition a since-banned member
       signed falls back to what stood before (§1 "the settled one included"),
-      where the entity vanished for it;
+      where the entity vanished for it; a re-signed copy keeps no floor;
     - `bannedAt` counts held lists only, so a sibling that lost its version,
-      or a banned member's edition, no longer hides a Join;
-    - behind a Refounding, an old owner-signed ban re-wrapped into the current
-      epoch by anyone holding the staff key reads as the held list: the once
-      banned member's later editions are refused until an unbanned BAN holder
-      publishes the next version. The plane cannot tell that from a banned
-      member's made-up `prev` above their ban, and the spec's reading is the
-      one that keeps the ban.
+      or a banned member's edition, no longer hides a Join.
 
     Not closed, and not this rule: without a Tenure, banning a moderator
     unmakes their demotions too, so a member they demoted and the owner once
     seated holds BAN again and may lift the ban. The owner's own strip is the
-    remedy. `control.test.ts`, "the Banlist is folded by the chain walk".
+    remedy. And a moderator ranked at or below the banned member who writes
+    the next list drops their entry (§4, per-entry rank), as before.
+    `control.test.ts`, "the Banlist is folded as a chain";
+    `banlist-fold-property.test.ts`.
   - *Legacy Role name cut at 64 bytes: left.* The library's legacy mode and
     grimoire's port of armada's parser both refuse an over-cap name. Cutting
     it would seat a Role, and its holders' authority, that the other legacy
@@ -1620,11 +1629,11 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §3 | Staff "judged on effective permissions, @everyone included" | MUST | implemented | `src/lib/concord/roles.ts` (`isStaff`) | v2: `@applesauce/concord` fold via `roles-v2.ts`, tested in `roles-v2.test.ts` |
 | §3 | `control_wrap`: NIP-44 pairwise, plaintext padded base64 of `epoch_be[8]‖control_root[32]`; recipient tries served editions newest-first, checks epoch and `control_pk` | MUST | n/a | `roles.ts:201-213`; `src/lib/concord/types.ts:191-202`; `control-address.ts:54-66` | Round-tripped only; `controlRoot` comes solely from the Community List, so a staffer promoted via Grant can't NIP-42 the plane here Out of scope by owner decision (11 Dec 2026): grimoire writes no `control_wrap`. |
 | §3 | "a wrap empty or longer than 1024 characters is ignored" | MUST | implemented | `roles.ts:222,235-240` | — |
-| §4 | Banlist "honored only if its signer holds BAN" | MUST | implemented | `control.ts:1094-1101` (`holdsBan`) | Judged on the Roster settled without what the held list's members signed. |
-| §4 | Content "isn't an array of strings is no Banlist edition … never reads as an empty list" | MUST | implemented | `src/lib/concord/control.ts:1037-1055` (`foldBanlist`) | Non-string element makes it no edition, never a head and linking nothing; predecessor stands (#467); `control.test.ts` "reads a content that isn't an array of strings". |
+| §4 | Banlist "honored only if its signer holds BAN" | MUST | implemented | `control.ts` (`holdsBan` in `foldBanlist`) | Judged on the Roster settled without what the held list's members signed. |
+| §4 | Content "isn't an array of strings is no Banlist edition … never reads as an empty list" | MUST | implemented | `src/lib/concord/control.ts` (`foldBanlist`) | Non-string element makes it no edition, never a head and linking nothing; predecessor stands (#467); `control.test.ts` "reads a content that isn't an array of strings". |
 | §4 | "Each entry stands only if its signer may ban that member, strictly outranking them" | MUST | implemented | `src/lib/concord/control.ts:1028-1040` (`standingEntries`) | Per-entry `outranksMember`, also for `bannedAt` (#467); `control.test.ts` "stands each entry only if its signer strictly outranks". |
 | §4 | Reader "keeps the first 500 entries that stand" | MUST | implemented | `src/lib/concord/control.ts:1036`; `types.ts:37` (`MAX_BANLIST_ENTRIES`) | Cap counts standing entries only (#467); `control.test.ts` "keeps the first 500 entries that STAND". |
-| §4 | "a member already on the held Banlist heads it only on a sealed standing" | MUST | implemented | `src/lib/concord/control.ts:1018-1272` (`foldBanlist`) | Legacy: no sealed standing exists, so never. The Banlist is replayed oldest version first, from below the floor; each edition is judged on the list the newest admitted version beneath it left and on the Roster without what that list's members signed; siblings seat by authority; the head is what the §1 walk reaches. `control.test.ts` ("a member already on the held Banlist", "the Banlist is folded by the chain walk"); `legacy-fold-differential.test.ts`. v2: the library's walk. See [Plan item 3 outcome](#plan-item-3-outcome) for the outcome changes. |
+| §4 | "a member already on the held Banlist heads it only on a sealed standing" | MUST | implemented | `src/lib/concord/control.ts` (`foldBanlist`) | Legacy: no sealed standing exists, so never. The Banlist is replayed oldest version first, from below the floor; each edition is judged on the list the newest admitted version beneath it left and on the floorless Roster without what that list's members signed; siblings seat by authority; the head is the highest admitted version (no `prev` walk, see the outcome). `control.test.ts` ("a member already on the held Banlist", "the Banlist is folded as a chain"); `banlist-fold-property.test.ts`; `legacy-fold-differential.test.ts`. v2: the library's walk. See [Plan item 3 outcome](#plan-item-3-outcome) for the outcome changes. |
 | §4 | "drops **every** event a banned npub publishes" — chat, Guestbook, Control | MUST | implemented | `control.ts:669-685`; `concord-members.ts:73,94-99`; `concord-rekey-watch.ts:357,581` | — |
 | §4 | Ban "does not reach back into the decisions they made" — Tenure-sealed Channels, Roles, Grants, bans "outlive that moderator's ban" | MUST | divergent | `control.ts:674-680` | Pass 2 excludes *all* editions by the banned npub: banning a former admin erases every Channel/Role/Grant they authored |
 | §4 | Banned moderator's Kicks "count as members again" | MUST | implemented | `concord-members.ts:55-73` | Via `canActOnMember` against post-ban roster + `banned` option |

@@ -976,10 +976,10 @@ interface FoldedBanlist {
  * because the fall-through has no list an edition is judged against: either
  * the edition's own `prev` names it, which its author picks, or the versions
  * beneath it do, and then the order of the fall-through means nothing. So the
- * Banlist is folded the way §1 and §3 describe a chain, in two steps.
+ * Banlist is folded the way §1 and §3 describe a chain.
  *
- * **1. The replay.** Versions oldest first, "replayed from the oldest version
- * a reader holds, below its floor included, so a reader that settled on a
+ * **The replay.** Versions oldest first, "replayed from the oldest version a
+ * reader holds, below its floor included, so a reader that settled on a
  * version long ago judges it as a reader that never held it does" (§3). Each
  * version is judged on the list "the newest version the Roster admits below
  * it left" — the HELD list — and "never … on what its own `prev` names alone:
@@ -995,21 +995,31 @@ interface FoldedBanlist {
  *     moderator mints a Role, hands it to a second key, and that key lifts the
  *     ban for them. One Roster per distinct set of banned Roster authors,
  *     memoized and NOT capped: a cap is a number a moderator can spend before
- *     they are banned, after which the fold stops honoring bans.
+ *     they are banned, after which the fold stops honoring bans. Those
+ *     Rosters are settled holding no floor, so this reader's verdicts are the
+ *     ones a fresh reader reaches.
  *
  * Fork siblings are judged together and the version's seat is the best "by
  * authority first, then the lower rumor id" (§1), so an id ground beneath the
  * banning edition seats nothing, and a branch built off a losing sibling is
  * still judged on the list the seat left.
  *
- * **2. The head.** "The highest version that walk reaches whose signer the
- * Roster admits" (§1): the walk starts at the edition this reader settled on
- * and at the lowest version served, and follows every `prev` link upward,
- * through every sibling and through refused editions, which still link. An
- * edition it does not reach is no candidate — a made-up `prev` goes nowhere.
- * Behind a Refounding there is no chain to walk (a compacted head's `prev`
- * names an edition nobody re-wrapped), so every edition is a candidate, as it
- * was, and the replay alone decides.
+ * **The head** is the highest version the replay admits. `prev` links are
+ * not consulted: every edition the §1 link walk was there to keep out (a
+ * made-up `prev`, a branch off a sibling) is one the replay already refuses,
+ * and the walk needs a place to start that nobody else chooses. On a plane
+ * that begins at a compacted head (§1 "Folding across a Refounding") there is
+ * none: one edition at a lower version, from a key with no rank at all, was
+ * the lowest served and stranded the whole list, and the banned moderator's
+ * own was the lowest wrapped in the current epoch. What it costs is in the
+ * ledger: an edition from a BAN holder in good standing is seated even when
+ * the editions between it and the rest were never served.
+ *
+ * A gap in versions is not a clean slate either. A member named on the
+ * newest admitted list beneath their edition is on the held list, however
+ * many versions lie between: a banned moderator's made-up `prev` above their
+ * ban and a once-banned moderator's edition above a lift this reader was
+ * never served look the same on the plane, and only one reading keeps a ban.
  *
  * A reader that cannot see the edition it settled on judges nothing past it:
  * "only the owner, who acts whatever the rank, moves the entity on, and the
@@ -1057,19 +1067,9 @@ function foldBanlist(
     a.version < b.version ? -1 : a.version > b.version ? 1 : 0,
   );
 
-  // A Refounded Community: a compaction re-wrapped the head under the current
-  // epoch, and "a Refounding resets the floor" (§1). The lowest version
-  // wrapped there is the baseline, judged on authority alone, as the fresh
-  // joiner §1 describes judges it: what an older epoch's fragments left is
-  // not the list it was built on.
-  let baseline: bigint | undefined;
-  if (snapshotIds) {
-    for (const p of all) {
-      if (!snapshotIds.has(hexOf(p.rumorId))) continue;
-      if (baseline === undefined || p.version < baseline) baseline = p.version;
-    }
-  }
-  const compacted = baseline !== undefined;
+  const compacted =
+    snapshotIds !== undefined &&
+    all.some((p) => snapshotIds.has(hexOf(p.rumorId)));
 
   /**
    * The entries of an edition that STAND (§4): each only if its signer may
@@ -1100,7 +1100,7 @@ function foldBanlist(
       p.authority,
     );
 
-  // ── 1. The replay ─────────────────────────────────────────────────────────
+  // ── The replay ────────────────────────────────────────────────────────────
   interface Verdict {
     /** The entries that stood, on the Roster the edition was judged on. */
     entries: string[];
@@ -1115,7 +1115,6 @@ function foldBanlist(
   let held: ReadonlySet<string> = new Set();
   for (let i = 0; i < all.length;) {
     const version = all[i].version;
-    if (version === baseline) held = new Set();
     let on: RosterStage | undefined;
     let seat: ParsedEdition | undefined;
     for (; i < all.length && all[i].version === version; i++) {
@@ -1144,77 +1143,32 @@ function foldBanlist(
     }
   }
 
-  // ── 2. The head ───────────────────────────────────────────────────────────
+  // ── The head ──────────────────────────────────────────────────────────────
   const sameHash = (x: Uint8Array | undefined, y: Uint8Array) =>
     x !== undefined && hexOf(x) === hexOf(y);
-  const settled = floor
-    ? all.filter(
-        (p) => p.version === floor.version && sameHash(p.selfHash, floor.hash),
-      )
-    : [];
   /** The settled edition is not served: nothing is judged past it (§1). */
-  const blind = floor !== undefined && settled.length === 0;
-
-  let reached: Set<ParsedEdition>;
-  if (compacted) {
-    // While blind, only from where the owner moved the entity on.
-    let from = floor && blind ? undefined : 0n;
-    if (floor && blind) {
-      for (const p of all) {
-        if (p.author !== ownerHex || p.version < floor.version) continue;
-        if (from === undefined || p.version < from) from = p.version;
-      }
-    }
-    reached = new Set(
-      from === undefined
-        ? []
-        : all.filter(
-            (p) =>
-              p.version > from ||
-              (p.version === from && (!blind || p.author === ownerHex)),
-          ),
+  const blind =
+    floor !== undefined &&
+    !all.some(
+      (p) => p.version === floor.version && sameHash(p.selfHash, floor.hash),
     );
-  } else {
-    let anchors: ParsedEdition[];
-    if (floor && blind) {
-      anchors = all.filter(
-        (p) =>
-          p.author === ownerHex &&
-          (p.version === floor.version ||
-            (p.version === floor.version + 1n &&
-              sameHash(p.prevHash, floor.hash))),
-      );
-    } else {
-      // Holding no floor, a reader starts at the lowest version served: the
-      // genesis, or after a Refounding the compacted head.
-      anchors = [
-        ...settled,
-        ...all.filter((p) => p.version === all[0].version),
-      ];
-    }
-    const children = new Map<string, ParsedEdition[]>();
-    const linkKey = (version: bigint, hash: Uint8Array) =>
-      `${version}:${hexOf(hash)}`;
+  // While blind, only from where the owner moved the entity on: their
+  // edition at or above the settled version, and what the replay admits
+  // above it (the list the owner left is in hand again).
+  let from = 0n;
+  if (floor && blind) {
+    let moved: bigint | undefined;
     for (const p of all) {
-      if (p.prevHash === undefined) continue;
-      pushEdition(children, linkKey(p.version - 1n, p.prevHash), p);
+      if (p.author !== ownerHex || p.version < floor.version) continue;
+      if (moved === undefined || p.version < moved) moved = p.version;
     }
-    reached = new Set(anchors);
-    const queue = [...anchors];
-    while (queue.length > 0) {
-      const p = queue.pop()!;
-      for (const c of children.get(linkKey(p.version, p.selfHash)) ?? []) {
-        if (reached.has(c)) continue;
-        reached.add(c);
-        queue.push(c);
-      }
-    }
+    from = moved ?? -1n;
   }
-
   let head: ParsedEdition | undefined;
-  for (const p of reached) {
+  for (const p of from < 0n ? [] : all) {
     const verdict = admitted.get(p);
     if (!verdict) continue;
+    if (blind && !(p.version > from || p.author === ownerHex)) continue;
     if (
       !head ||
       p.version > head.version ||
@@ -1223,9 +1177,8 @@ function foldBanlist(
       head = p;
     }
   }
-  let gap = blind && !head;
-  // A head BELOW the settled edition is not refused: with that edition served
-  // this reader reads what a fresh one reads. Either a ban took the settled
+  // A head BELOW a settled edition that is served is not refused: this
+  // reader then reads what a fresh one reads. Either a ban took the settled
   // edition out — "the settled one included, so the client reads the entity
   // as a reader holding no floor would" (§1) — or the Roster as it now stands
   // refuses it, and "the client lets it go for the predecessor". §1 asks for
@@ -1235,12 +1188,23 @@ function foldBanlist(
   // floor was minted from, while anyone holding the staff key CAN fake a gap
   // with one dangling Grant edition — and the reader that then refused to
   // step down would read no Banlist at all.
-  // A tracking reader holding an edition that would stand, above a link it
-  // was not served: a withheld middle. Fail closed and refetch.
+  let gap = blind && !head;
+  // A data-availability signal only, for a reader that tracks the chain
+  // (behind a Refounding a dangling `prev` is the normal case): an edition
+  // the replay admits, above the settled one, built on an edition that was
+  // not served. What lies between may change who is on the held list, so
+  // re-read the plane.
   if (floor && !compacted && !gap) {
-    const top = head?.version ?? floor.version;
+    const served = new Set(all.map((p) => `${p.version}:${hexOf(p.selfHash)}`));
     gap = all.some(
-      (p) => p.version > top && admitted.has(p) && !reached.has(p),
+      (p) =>
+        p.version > floor.version &&
+        p.version > 1n &&
+        admitted.has(p) &&
+        !(
+          p.prevHash !== undefined &&
+          served.has(`${p.version - 1n}:${hexOf(p.prevHash)}`)
+        ),
     );
   }
 
@@ -1294,7 +1258,14 @@ function foldLegacy(
   const byVskServed = groupByEntity(editions);
 
   // 1. The Roster (owner-rooted fixpoint), settled once per set of members
-  //    whose editions are out of it.
+  //    whose editions are out of it. The Banlist is judged on these, and
+  //    they hold NO floor: each version "acts on what the newest version the
+  //    Roster admits below it left, replayed from the oldest version a reader
+  //    holds, below its floor included, so a reader that settled on a version
+  //    long ago judges it as a reader that never held it does" (CORD-04 §3).
+  //    With the floors left in, a Grant this reader settled on, re-signed by
+  //    an admin a since-banned member had seated, sat at an edition nothing
+  //    admits, and its moderator's ban was refused for this reader alone.
   const rosterEditions = editions.filter(
     (e) => e.vsk === VSK_ROLE || e.vsk === VSK_GRANT,
   );
@@ -1312,7 +1283,7 @@ function foldLegacy(
           : rosterEditions,
         communityId,
         ownerHex,
-        floorsWithout(priorHeads, rosterEditions, outSet),
+        undefined,
         snapshotIds,
       );
       rosters.set(key, stage);
@@ -1335,8 +1306,21 @@ function foldLegacy(
   const byVsk = dropped
     ? groupByEntity(editions.filter((e) => !ban.banned.has(e.author)))
     : byVskServed;
+  // This reader's own floors hold for what it renders, as they always did —
+  // but for the ones on an edition a banned member signed (`floorsWithout`).
   const floors = floorsWithout(priorHeads, editions, ban.banned);
-  const stage = rosterWithout(ban.banned);
+  const stage =
+    floors === undefined || floors.size === 0
+      ? rosterWithout(ban.banned)
+      : settleRoster(
+          dropped
+            ? rosterEditions.filter((e) => !ban.banned.has(e.author))
+            : rosterEditions,
+          communityId,
+          ownerHex,
+          floors,
+          snapshotIds,
+        );
   const roster = stage.roster;
   const heads = new Map(stage.heads);
   const gapHeld = new Set(stage.gapHeld);

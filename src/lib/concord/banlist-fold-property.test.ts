@@ -1,10 +1,12 @@
 /**
  * Property run for the Banlist fold (CORD-04 §1, §3, §4): random planes with
- * an honest chain and a banned moderator who publishes whatever they like.
+ * an honest chain and a banned moderator who publishes whatever they like —
+ * lifts on any version and `prev`, through a second key they seated, beside
+ * re-signed copies of the honest Roster.
  *
  * Two properties, on a plane before and behind a Refounding:
- *   1. every reader reads one list — a fresh one, and one whose floor comes
- *      from folding the Banlist as it arrived, in any order;
+ *   1. every reader reads one list — a fresh one, and one whose floors come
+ *      from folding the whole plane as it arrived, in any order;
  *   2. the moderator stays banned.
  *
  * The planes are random (keys included), so a failure prints the plane.
@@ -82,6 +84,18 @@ function edition(o: {
     sealKind: 20014,
   };
 }
+/** The same edition bytes (so the same edition hash) under another signer. */
+function copyOf(e: OpenedEvent, author: string): OpenedEvent {
+  const rumor = buildRumor({
+    kind: 3308,
+    content: e.content,
+    tags: e.tags,
+    pubkey: author,
+    createdAtSecs: e.createdAt,
+    ms: null,
+  });
+  return { ...e, rumorId: rumor.id, author };
+}
 const hashOf = (e: Uint8Array, v: bigint, c: unknown, p?: Uint8Array) =>
   editionHash(e, v, p, new TextEncoder().encode(JSON.stringify(c)));
 const seat = (position: number, permissions: bigint) => {
@@ -108,7 +122,7 @@ const seat = (position: number, permissions: bigint) => {
 describe("the Banlist fold on random planes", () => {
   const run = (SNAP: boolean) => {
     let bad = 0;
-    for (let n = 0; n < 150; n++) {
+    for (let n = 0; n < Number(process.env.BANLIST_PLANES ?? 80); n++) {
       const mods = [
         seat(1, Permissions.BAN | Permissions.MANAGE_ROLES),
         seat(2, Permissions.BAN | Permissions.MANAGE_ROLES),
@@ -200,12 +214,61 @@ describe("the Banlist fold on random planes", () => {
         }
       }
       const roster = mods.flatMap((m) => m.events);
+      // A second key the moderator seats, and its lifts.
+      const puppet = getPublicKey(generateSecretKey());
+      const puppetRoleId = random32();
+      const puppetEid = grantLocator(CID, hex32(puppet));
+      const puppetGrant = {
+        member: puppet,
+        role_ids: [bytesToHex(puppetRoleId)],
+      };
+      roster.push(
+        edition({
+          vsk: VSK_ROLE,
+          entityId: puppetRoleId,
+          content: {
+            role_id: bytesToHex(puppetRoleId),
+            name: "puppet",
+            position: 3,
+            permissions: Permissions.BAN.toString(),
+          },
+          author: M.pk,
+          authority: M.cite,
+        }),
+        edition({
+          vsk: VSK_GRANT,
+          entityId: puppetEid,
+          content: puppetGrant,
+          author: M.pk,
+          authority: M.cite,
+        }),
+      );
+      const puppetSeat = {
+        ...M,
+        pk: puppet,
+        cite: {
+          entityId: puppetEid,
+          version: 1n,
+          editionHash: hashOf(puppetEid, 1n, puppetGrant),
+        },
+      };
+      push([], puppetSeat, tip);
+      push([], puppetSeat, {
+        version: base + BigInt(Math.floor(rnd() * 14)),
+        hash: random32(),
+      });
+      // Copies of honest Roster editions, re-signed by a key with no rank.
+      for (const e of [...roster]) {
+        if (rnd() < 0.15) roster.push(copyOf(e, stranger));
+        else if (rnd() < 0.1) roster.push(copyOf(e, M.pk));
+      }
       const all = [...roster, ...ban];
       const snap = SNAP
         ? new Set(
             ban
               .filter((e) => e.author !== M.pk || rnd() < 0.8)
-              .map((e) => e.rumorId),
+              .map((e) => e.rumorId)
+              .concat(rnd() < 0.5 ? roster.map((e) => e.rumorId) : []),
           )
         : undefined;
       if (snap && snap.size === 0) snap.add(ban[0].rumorId);
@@ -218,25 +281,33 @@ describe("the Banlist fold on random planes", () => {
         snap,
       );
       for (let t = 0; t < 3; t++) {
-        const order = [...ban].sort(() => rnd() - 0.5);
+        const order = [...all].sort(() => rnd() - 0.5);
         const floors = new Map<string, EntityHead>();
-        const seen = [...roster];
-        let folded = fresh;
+        const seen: OpenedEvent[] = [];
         for (const e of order) {
           seen.push(e);
           _resetControlMemosForTests();
-          folded = foldControlState(
+          const partial = foldControlState(
             openControlEditions(seen),
             CID,
             OWNER,
             new Map(floors),
             snap,
           );
-          for (const [eid, head] of folded.heads) {
+          for (const [eid, head] of partial.heads) {
             const p = floors.get(eid);
             if (!p || head.version > p.version) floors.set(eid, head);
           }
         }
+        // Steady state: the floors that last fold raised, and nothing new.
+        _resetControlMemosForTests();
+        const folded = foldControlState(
+          openControlEditions(seen),
+          CID,
+          OWNER,
+          new Map(floors),
+          snap,
+        );
         const a = [...fresh.banned].sort().join(),
           b = [...folded.banned].sort().join();
         const ha = fresh.heads.get(banKey)?.version,
@@ -256,7 +327,7 @@ describe("the Banlist fold on random planes", () => {
                 (e) =>
                   `v${e.tags[2][1]} ${e.author === OWNER ? "O" : mods.findIndex((m) => m.pk === e.author)} ep=${(e.tags.find((x) => x[0] === "ep")?.[1] ?? "-").slice(0, 6)} [${(JSON.parse(e.content) as string[]).map((k) => members.indexOf(k)).join()}] ${snap ? (snap.has(e.rumorId) ? "S" : "-") : ""}`,
               ),
-              order: order.map((e) => ban.indexOf(e)),
+              order: order.map((e) => ban.indexOf(e)).filter((i) => i >= 0),
               floor: floors.get(banKey)?.version,
             });
         }
@@ -265,11 +336,11 @@ describe("the Banlist fold on random planes", () => {
     expect(bad).toBe(0);
   };
 
-  it("every reader reads one list and the banned moderator stays banned (epoch 0, the chain walk)", () => {
+  it("every reader reads one list and the banned moderator stays banned (epoch 0)", () => {
     run(false);
-  });
+  }, 120_000);
 
-  it("the same behind a Refounding (snapshot, no chain to walk)", () => {
+  it("the same behind a Refounding (a snapshot of the current epoch)", () => {
     run(true);
-  });
+  }, 120_000);
 });

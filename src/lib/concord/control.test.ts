@@ -762,39 +762,6 @@ describe("banlist (vsk 4)", () => {
       expect(folded.roster.grants.some((g) => g.member === puppet)).toBe(false);
     });
 
-    it("does not judge an edition whose predecessor is not held (CORD-04 §1 'Folding across a Refounding')", () => {
-      // The compacted head is the moderator's v7. An old ban of theirs, lifted
-      // long ago at a version nobody re-wrapped, is still readable. Nothing
-      // links the two, so the old list is not "the held Banlist" for v7: a
-      // relay re-serving a lifted ban must not unseat the moderator.
-      const compacted = edition({
-        vsk: VSK_BANLIST,
-        entityId: banEid,
-        content: [victim],
-        author: moderator,
-        version: 7n,
-        prevHash: random32(),
-        authority: cite,
-      });
-      const folded = fold(
-        [
-          ...base(),
-          edition({
-            vsk: VSK_BANLIST,
-            entityId: banEid,
-            content: banning,
-            version: 3n,
-            prevHash: random32(),
-          }),
-          compacted,
-        ],
-        undefined,
-        new Set([compacted.rumorId]),
-      );
-      expect([...folded.banned]).toEqual([victim]);
-      expect(headVersion(folded)).toBe(7n);
-    });
-
     it("does not judge past a settled edition it cannot see (CORD-04 §1 'only the owner … moves the entity on')", () => {
       // This reader settled on the owner's v1 and is no longer served it, so
       // it cannot know whether the moderator is on the list v2 builds on.
@@ -851,7 +818,7 @@ describe("banlist (vsk 4)", () => {
       expect(served.incomplete).toEqual([]);
     });
 
-    describe("an edition the chain walk does not reach is no candidate (CORD-04 §1 'takes the highest version that walk reaches')", () => {
+    describe("a made-up `prev`, a branch off a sibling, version 0: none gets a banned member anywhere (CORD-04 §3 'never … on what its own `prev` names alone')", () => {
       // The fold used to fall through a refused head to ANY other edition a
       // BAN holder signed. So the banned moderator supplied the refused head
       // themselves (a decoy built on the ban) and, beside it, an edition
@@ -1323,7 +1290,7 @@ describe("banlist (vsk 4)", () => {
   });
 });
 
-describe("the Banlist is folded by the chain walk, not by fall-through (CORD-04 §1, §3, §4)", () => {
+describe("the Banlist is folded as a chain, not by fall-through (CORD-04 §1, §3, §4)", () => {
   // The regressions the three review rounds of `fix/concord-held-banlist-wip`
   // left open, the honest cases a fix must not refuse, and the outcome
   // changes it brings (docs/concord-compliance.md, "Plan item 3 outcome").
@@ -1635,36 +1602,73 @@ describe("the Banlist is folded by the chain walk, not by fall-through (CORD-04 
       expect(sorted(fresh)).toEqual([victim, moderator.pk].sort());
     });
 
-    it("the compacted head is the baseline: an older epoch's fragment is not the list it was built on", () => {
-      // The moderator was banned at v3 and unbanned at a version nobody
-      // re-wrapped; they sign the compacted head, v7. A reader still holding
-      // the old v3 must not read the moderator as banned by it.
+    it("the lift wrapped in the current epoch and the ban left in the old one: still banned", () => {
+      // Review round 5. A Refounding is resumable, not atomic (CORD-06 §5),
+      // so the current epoch can hold the banned moderator's lift before the
+      // ban is re-wrapped. Treating the lowest version wrapped there as a
+      // baseline judged on authority alone wiped the held list just before
+      // the moderator's own edition was judged.
       const c = chain();
-      c.push([moderator.pk], undefined, {
-        on: { version: 2n, hash: random32() },
-      });
-      c.push([victim], moderator, { on: { version: 6n, hash: random32() } });
+      c.push([victim]);
+      const ban = c.push([victim, moderator.pk]);
+      c.push([], moderator);
       const events = [...moderator.events, ...c.events];
-      const fresh = fold(events, undefined, new Set([events.at(-1)!.rumorId]));
-      expect(sorted(fresh)).toEqual([victim]);
-      expect(headOf(fresh)).toBe(7n);
+      for (const snapshot of [
+        new Set([c.events[2].rumorId]),
+        new Set([
+          c.events[2].rumorId,
+          ...moderator.events.map((e) => e.rumorId),
+        ]),
+      ]) {
+        _resetControlMemosForTests();
+        const fresh = fold(events, undefined, snapshot);
+        expect(sorted(fresh)).toEqual([victim, moderator.pk].sort());
+        expect(headOf(fresh)).toBe(2n);
+        _resetControlMemosForTests();
+        const tracking = fold(events, new Map([[banKey, ban]]), snapshot);
+        expect(sorted(tracking)).toEqual([victim, moderator.pk].sort());
+      }
     });
 
-    it("TRADEOFF: an old ban re-wrapped into the current epoch reads as the held list", () => {
-      // Same plane, but someone holding the staff key re-serves the old v3
-      // under the current epoch. Nothing on the plane tells that from a
-      // banned moderator's made-up `prev` above their ban (the case two
-      // above), so the held list wins and the moderator's head is refused
-      // until an unbanned BAN holder publishes the next version.
+    it("nor with a gap in versions between the ban and the lift", () => {
+      const c = chain();
+      c.push([victim]);
+      c.push([victim, moderator.pk]);
+      c.push([], moderator, { on: { version: 5n, hash: random32() } });
+      const events = [...moderator.events, ...c.events];
+      const fresh = fold(events, undefined, new Set([c.events[2].rumorId]));
+      expect(sorted(fresh)).toEqual([victim, moderator.pk].sort());
+    });
+
+    it("TRADEOFF: a gap is no clean slate, so an old ban whose lift was never served holds the once-banned moderator's head back", () => {
+      // The moderator was banned at v3 and unbanned at a version this reader
+      // never held; they sign the compacted head, v7. On the plane that is
+      // the case above — a lower list naming them, a gap, their edition — and
+      // only one reading keeps a ban. So the old list is the held one, for a
+      // reader that kept it from an older epoch and for one it was re-served
+      // to, until an unbanned BAN holder publishes the next version. `main`
+      // seated the moderator's v7 (and their lift, in the case above).
       const c = chain();
       c.push([moderator.pk], undefined, {
         on: { version: 2n, hash: random32() },
       });
       c.push([victim], moderator, { on: { version: 6n, hash: random32() } });
       const events = [...moderator.events, ...c.events];
-      const snapshot = new Set(events.map((e) => e.rumorId));
-      const griefed = fold(events, undefined, snapshot);
-      expect(sorted(griefed)).toEqual([moderator.pk]);
+      for (const snapshot of [
+        new Set([events.at(-1)!.rumorId]),
+        new Set(events.map((e) => e.rumorId)),
+      ]) {
+        _resetControlMemosForTests();
+        expect(sorted(fold(events, undefined, snapshot))).toEqual([
+          moderator.pk,
+        ]);
+      }
+      // A reader that never held the old ban reads the head.
+      _resetControlMemosForTests();
+      const joiner = [...moderator.events, c.events[1]];
+      expect(
+        sorted(fold(joiner, undefined, new Set(joiner.map((e) => e.rumorId)))),
+      ).toEqual([victim]);
       // The owner's next version settles it for good.
       _resetControlMemosForTests();
       const repaired = [
@@ -1719,6 +1723,164 @@ describe("the Banlist is folded by the chain walk, not by fall-through (CORD-04 
       expect(headOf(byOwner)).toBe(8n);
       expect(byOwner.banned.size).toBe(0);
       expect(byOwner.incomplete).toEqual([]);
+    });
+  });
+
+  describe("the head is the highest version the replay admits: nobody picks where a walk starts (review round 5)", () => {
+    // A plane that begins at a compacted head has no genesis, and
+    // `concord-join` folds it with no floor and no snapshot. A link walk
+    // started at "the lowest version served", which is whatever anyone
+    // holding the staff key publishes beneath it.
+    const moderator = seat(2, Permissions.BAN);
+    const stranger = getPublicKey(generateSecretKey());
+    const compacted = () => {
+      const c = chain();
+      c.push([moderator.pk], undefined, {
+        on: { version: 6n, hash: random32() },
+      });
+      c.push([moderator.pk, victim]);
+      return c;
+    };
+
+    it("one edition from a key with no rank, beneath a compacted list, does not erase it", () => {
+      const c = compacted();
+      c.push([], undefined, { on: null });
+      const events = [...moderator.events, ...c.events];
+      events[events.length - 1] = edition({
+        vsk: VSK_BANLIST,
+        entityId: banEid,
+        content: [],
+        author: stranger,
+      });
+      const folded = fold(events);
+      expect(sorted(folded)).toEqual([moderator.pk, victim].sort());
+      expect(headOf(folded)).toBe(8n);
+      expect(folded.incomplete).toEqual([]);
+    });
+
+    it("nor does the banned moderator's own, at a version beneath the ban", () => {
+      // The same on `main`, there by the linear chain's lowest version.
+      const c = compacted();
+      c.push([], moderator, { on: { version: 4n, hash: random32() } });
+      c.push([], moderator, { on: null });
+      const events = [...moderator.events, ...c.events];
+      const folded = fold(events);
+      expect(sorted(folded)).toEqual([moderator.pk, victim].sort());
+      expect(headOf(folded)).toBe(8n);
+      everyReader(events);
+    });
+
+    it("an edition from a moderator in good standing is seated across a gap, and a tracking reader asks for the plane again", () => {
+      // What dropping the link walk costs: §1 strands an edition whose
+      // `prev` was never served. Its signer could have published the same
+      // list on the chain, so nothing is gained by it.
+      const c = chain();
+      const v1 = c.push([]);
+      c.push([victim], moderator, { on: { version: 4n, hash: random32() } });
+      const events = [...moderator.events, ...c.events];
+      const fresh = fold(events);
+      expect(sorted(fresh)).toEqual([victim]);
+      expect(fresh.incomplete).toEqual([]);
+      _resetControlMemosForTests();
+      const tracking = fold(events, new Map([[banKey, v1]]));
+      expect(sorted(tracking)).toEqual([victim]);
+      expect(tracking.incomplete).toEqual([banKey]);
+      // Not when the gap is a refused edition's: that is no data to wait for.
+      _resetControlMemosForTests();
+      const refused = chain();
+      const ban = refused.push([moderator.pk]);
+      refused.push([], moderator, { on: { version: 4n, hash: random32() } });
+      const held = fold(
+        [...moderator.events, ...refused.events],
+        new Map([[banKey, ban]]),
+      );
+      expect(sorted(held)).toEqual([moderator.pk]);
+      expect(held.incomplete).toEqual([]);
+    });
+  });
+
+  describe("the Banlist is judged on a Roster that holds no floor (CORD-04 §3 'as a reader that never held it does')", () => {
+    it("a moderator's ban stands for a reader floored on their Grant as re-signed by an admin a since-banned member seated", () => {
+      // The round-4 case one step removed: the admin who re-signed the
+      // Grant is not banned, the member their authority came from is. No
+      // floor names an edition a banned member signed, so none was let go,
+      // and the Grant sat at an edition nothing admits — for this reader
+      // only. `main` honoured the ban: it judged the Banlist with the banned
+      // member's editions still in.
+      const boss = seat(1, Permissions.MANAGE_ROLES | Permissions.BAN);
+      const moderator = seat(3, Permissions.BAN);
+      const admin = getPublicKey(generateSecretKey());
+      const adminRoleId = random32();
+      const adminRole = {
+        role_id: bytesToHex(adminRoleId),
+        name: "Admin",
+        position: 2,
+        permissions: Permissions.MANAGE_ROLES.toString(),
+      };
+      const adminEid = grantLocator(CID, hex32(admin));
+      const adminGrant = { member: admin, role_ids: [adminRole.role_id] };
+      const reissue = {
+        member: moderator.pk,
+        role_ids: [moderator.roleId],
+        control_wrap: "AA==",
+      };
+      const roster = [
+        ...boss.events,
+        ...moderator.events,
+        edition({
+          vsk: VSK_ROLE,
+          entityId: adminRoleId,
+          content: adminRole,
+          author: boss.pk,
+          authority: boss.cite,
+        }),
+        edition({
+          vsk: VSK_GRANT,
+          entityId: adminEid,
+          content: adminGrant,
+          author: boss.pk,
+          authority: boss.cite,
+        }),
+        edition({
+          vsk: VSK_GRANT,
+          entityId: moderator.grantEid,
+          content: reissue,
+          author: admin,
+          authority: {
+            entityId: adminEid,
+            version: 1n,
+            editionHash: hashOf(adminEid, 1n, adminGrant),
+          },
+          version: 2n,
+          prevHash: moderator.grantHash,
+        }),
+      ];
+      const c = chain();
+      c.push([boss.pk]);
+      c.push([victim], moderator);
+      const events = [...roster, ...c.events];
+      const fresh = fold(events);
+      expect(sorted(fresh)).toEqual([victim]);
+      _resetControlMemosForTests();
+      const tracking = fold(
+        events,
+        new Map([
+          [
+            bytesToHex(moderator.grantEid),
+            {
+              version: 2n,
+              hash: hashOf(
+                moderator.grantEid,
+                2n,
+                reissue,
+                moderator.grantHash,
+              ),
+            },
+          ],
+        ]),
+      );
+      expect(sorted(tracking)).toEqual([victim]);
+      expect(headOf(tracking)).toBe(2n);
     });
   });
 
