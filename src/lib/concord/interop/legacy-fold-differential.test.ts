@@ -468,12 +468,12 @@ describe("legacy fold, readings 25–26: editions the spec refuses and the libra
   });
 });
 
-describe("legacy fold: a rule the library has and grimoire lacks", () => {
-  it("CORD-04 §4 'a member already on the held Banlist heads it only on a sealed standing': grimoire lets a banned moderator lift their own ban", () => {
-    // A KNOWN HOLE on grimoire's side, pinned so it cannot be forgotten
-    // (docs/concord-compliance.md, "Plan item 3 outcome"). The owner bans a
-    // moderator without stripping their Grant; the moderator publishes the
-    // next version, empty. When grimoire's fold is fixed, flip `ours`.
+describe("legacy fold: where the library had a rule grimoire lacked", () => {
+  it("CORD-04 §4 'a member already on the held Banlist heads it only on a sealed standing': both keep a banned moderator banned", () => {
+    // Was a hole on grimoire's side (docs/concord-compliance.md, "Plan item 3
+    // outcome"): the owner bans a moderator without stripping their Grant, the
+    // moderator publishes the next version, empty, and grimoire's fold took
+    // the newest edition from any BAN holder. The library did not.
     const moderator = seatedAdmin(2, Permissions.BAN);
     const v1 = [moderator.pk];
     const events = [
@@ -486,7 +486,7 @@ describe("legacy fold: a rule the library has and grimoire lacks", () => {
         cite: moderator.cite,
       }),
     ];
-    expect([...ours(events).banned]).toEqual([]);
+    expect([...ours(events).banned]).toEqual([moderator.pk]);
     expect([...theirs(events).banlist]).toEqual([moderator.pk]);
   });
 });

@@ -704,12 +704,11 @@ const foldMemo = new Map<string, FoldedControl>();
  * community's proven owner, verified against the id commitment when the
  * membership entry was accepted.
  *
- * Runs in up to two passes: the first resolves the Banlist (itself
- * roster-gated), and if any edition was authored by a banned npub the fold
- * re-runs with those excluded — a banned npub's authority actions are dropped
- * like every other event of theirs (CORD-04 §4). The first pass's Banlist stays
- * the final word: the owner is never bannable, so the anti-roster cannot be used
- * to erase itself.
+ * The legacy Roster folds the Banlist first (`foldBanlist`, itself judged on
+ * the Roster) and everything else from the editions the banned members did
+ * not sign — a banned npub's authority actions are dropped like every other
+ * event of theirs (CORD-04 §4). The owner is never bannable, so the
+ * anti-roster cannot be used to erase itself.
  */
 export function foldControlState(
   editions: ParsedEdition[],
@@ -778,40 +777,13 @@ export function foldControlState(
     return v2;
   }
 
-  const first = foldOnce(
+  const result = foldLegacy(
     editions,
     communityId,
     ownerHex,
     priorHeads,
     snapshotIds,
   );
-  // The owner is "supreme and unremovable" (CORD-04 §2), so a Banlist naming
-  // them is honored for everyone it validly names and inert as to them. The
-  // filter belongs HERE, on the set every reader consumes, not in each reader:
-  // "every honest client drops every event from a banned npub" (§4) is applied
-  // by the chat fold, the guestbook and the member list alike, and a rule only
-  // some of them apply is one an authorized BAN holder can use to silence the
-  // owner in every member's client while the fold still honors their authority.
-  const banned = new Set([...first.banned].filter((pk) => pk !== ownerHex));
-  let result: FoldedControl =
-    banned.size === first.banned.size ? first : { ...first, banned };
-  if (banned.size > 0 && editions.some((e) => banned.has(e.author))) {
-    // Pass 1 stays authoritative for `incomplete`: pass 2 drops banned authors'
-    // editions by SEMANTICS (CORD-04 §4), not data loss — a gap it introduces
-    // must not read as "plane unserved".
-    result = {
-      ...foldOnce(
-        editions.filter((e) => !banned.has(e.author)),
-        communityId,
-        ownerHex,
-        priorHeads,
-        snapshotIds,
-      ),
-      banned,
-      bannedAt: first.bannedAt,
-      incomplete: first.incomplete,
-    };
-  }
 
   // Single entry per community so the memo doesn't grow unbounded.
   for (const k of foldMemo.keys())
@@ -820,52 +792,120 @@ export function foldControlState(
   return result;
 }
 
-function foldOnce(
-  editions: ParsedEdition[],
-  communityId: Uint8Array,
-  ownerHex: string,
-  priorHeads?: Map<string, EntityHead>,
-  snapshotIds?: Set<string>,
-): FoldedControl {
-  const cidHex = bytesToHex(communityId);
+/** vsk → entity id → that entity's editions. */
+type EditionsByEntity = Map<string, Map<string, ParsedEdition[]>>;
 
-  // 1. Group by (vsk, entity).
-  const byVsk = new Map<string, Map<string, ParsedEdition[]>>();
+function groupByEntity(editions: ParsedEdition[]): EditionsByEntity {
+  const byVsk: EditionsByEntity = new Map();
   for (const p of editions) {
     let m = byVsk.get(p.vsk);
     if (!m) byVsk.set(p.vsk, (m = new Map()));
     pushEdition(m, bytesToHex(p.entityId), p);
   }
+  return byVsk;
+}
 
+/** Ordered head candidates per entity of one vsk (floored per prior head). */
+function candidateLists(
+  byVsk: EditionsByEntity,
+  vsk: string,
+  floors: Map<string, EntityHead> | undefined,
+  snapshotIds: Set<string> | undefined,
+  onGap: (eid: string) => void,
+): Map<string, ParsedEdition[]> {
+  const out = new Map<string, ParsedEdition[]>();
+  for (const [eid, list] of byVsk.get(vsk) ??
+    new Map<string, ParsedEdition[]>()) {
+    // Current-epoch subset: when any edition of this entity arrived under the
+    // current control group, the chain walk anchors there — an entity never
+    // re-wrapped keeps full-set semantics.
+    const snap = snapshotIds
+      ? list.filter((p: ParsedEdition) =>
+          snapshotIds.has(bytesToHex(p.rumorId)),
+        )
+      : [];
+    out.set(
+      eid,
+      headCandidates(
+        list,
+        floors?.get(eid),
+        snap.length > 0 ? snap : undefined,
+        () => onGap(eid),
+      ),
+    );
+  }
+  return out;
+}
+
+/**
+ * The floors a fold keeps once `gone` authors' editions are taken out of it.
+ *
+ * "A ban … takes its target's editions out of the chain, …, the settled one
+ * included, so the client reads the entity as a reader holding no floor
+ * would, falling back to whatever stood before them" (CORD-04 §1). An entity
+ * whose settled edition one of them signed therefore loses its floor; left in
+ * place, the floor would hold the entity at an edition that is no longer
+ * there, the fold would seat nothing, and a reader that had synced further
+ * would disagree with a fresh one. A settled edition that someone else also
+ * signed (an unmarked hash names content alone) keeps its floor.
+ */
+function floorsWithout(
+  priorHeads: Map<string, EntityHead> | undefined,
+  editions: ParsedEdition[],
+  gone: ReadonlySet<string>,
+): Map<string, EntityHead> | undefined {
+  if (!priorHeads || priorHeads.size === 0 || gone.size === 0) {
+    return priorHeads;
+  }
+  const settledBy = new Map<string, { gone: boolean; kept: boolean }>();
+  for (const e of editions) {
+    const eid = bytesToHex(e.entityId);
+    const floor = priorHeads.get(eid);
+    if (
+      !floor ||
+      floor.version !== e.version ||
+      bytesToHex(floor.hash) !== bytesToHex(e.selfHash)
+    ) {
+      continue;
+    }
+    const seen = settledBy.get(eid) ?? { gone: false, kept: false };
+    if (gone.has(e.author)) seen.gone = true;
+    else seen.kept = true;
+    settledBy.set(eid, seen);
+  }
+  const out = new Map(priorHeads);
+  for (const [eid, seen] of settledBy) {
+    if (seen.gone && !seen.kept) out.delete(eid);
+  }
+  return out;
+}
+
+/** A settled Roster, and the Role/Grant heads a citation resolves against. */
+interface RosterStage {
+  roster: CommunityRoles;
+  heads: Map<string, EntityHead>;
+  gapHeld: Set<string>;
+}
+
+/**
+ * Settle the Roster (the owner-rooted fixpoint) from one set of Role and Grant
+ * editions. Its own function because the Banlist asks for it once per list it
+ * judges an edition against (`foldBanlist`), and the rest of the fold then
+ * stands on the one the final list leaves.
+ */
+function settleRoster(
+  editions: ParsedEdition[],
+  communityId: Uint8Array,
+  ownerHex: string,
+  floors: Map<string, EntityHead> | undefined,
+  snapshotIds: Set<string> | undefined,
+): RosterStage {
+  const byVsk = groupByEntity(editions);
   const heads = new Map<string, EntityHead>();
   const gapHeld = new Set<string>();
-  /** Ordered head candidates per entity of one vsk (floored per prior head). */
-  const candidatesOf = (vsk: string): Map<string, ParsedEdition[]> => {
-    const out = new Map<string, ParsedEdition[]>();
-    for (const [eid, list] of byVsk.get(vsk) ??
-      new Map<string, ParsedEdition[]>()) {
-      // Current-epoch subset: when any edition of this entity arrived under the
-      // current control group, the chain walk anchors there — an entity never
-      // re-wrapped keeps full-set semantics.
-      const snap = snapshotIds
-        ? list.filter((p: ParsedEdition) =>
-            snapshotIds.has(bytesToHex(p.rumorId)),
-          )
-        : [];
-      out.set(
-        eid,
-        headCandidates(
-          list,
-          priorHeads?.get(eid),
-          snap.length > 0 ? snap : undefined,
-          () => gapHeld.add(eid),
-        ),
-      );
-    }
-    return out;
-  };
+  const candidatesOf = (vsk: string) =>
+    candidateLists(byVsk, vsk, floors, snapshotIds, (eid) => gapHeld.add(eid));
 
-  // 2. Roster (owner-rooted fixpoint) — resolved before any gated entity.
   const roleCandidates = new Map<
     string,
     Array<{ role: Role; author: string; parsed: ParsedEdition }>
@@ -914,6 +954,394 @@ function foldOnce(
     ownerHex,
     heads,
   );
+  return { roster, heads, gapHeld };
+}
+
+/** What the Banlist folds to. */
+interface FoldedBanlist {
+  banned: Set<string>;
+  bannedAt: Map<string, number>;
+  head?: ParsedEdition;
+  /** The served editions don't account for the settled one: re-read the plane. */
+  gap: boolean;
+}
+
+/**
+ * Fold the Banlist (vsk 4, CORD-04 §4), the one anti-roster.
+ *
+ * It used to be one more gated entity: the newest edition any BAN holder
+ * signed, falling through the ones the gate refused. That seated a banned
+ * moderator's own lift, and three attempts to patch a held-list check onto it
+ * each left a way round (docs/concord-compliance.md, "Plan item 3 outcome"),
+ * because the fall-through has no list an edition is judged against: either
+ * the edition's own `prev` names it, which its author picks, or the versions
+ * beneath it do, and then the order of the fall-through means nothing. So the
+ * Banlist is folded the way §1 and §3 describe a chain, in two steps.
+ *
+ * **1. The replay.** Versions oldest first, "replayed from the oldest version
+ * a reader holds, below its floor included, so a reader that settled on a
+ * version long ago judges it as a reader that never held it does" (§3). Each
+ * version is judged on the list "the newest version the Roster admits below
+ * it left" — the HELD list — and "never … on what its own `prev` names alone:
+ * its author picks that, and could name a branch where nothing stood":
+ *
+ *   - the owner's edition stands, on no Roster at all;
+ *   - "a member already on the held Banlist heads it only on a sealed
+ *     standing" (§4), and a legacy Community has none (Tenure is Roles v2), so
+ *     there: never;
+ *   - anyone else is judged on the Roster as it stands WITHOUT what the held
+ *     list's members signed — "every honest client drops every event a banned
+ *     npub publishes — …, or a new authority action" (§4) — or a banned
+ *     moderator mints a Role, hands it to a second key, and that key lifts the
+ *     ban for them. One Roster per distinct set of banned Roster authors,
+ *     memoized and NOT capped: a cap is a number a moderator can spend before
+ *     they are banned, after which the fold stops honoring bans.
+ *
+ * Fork siblings are judged together and the version's seat is the best "by
+ * authority first, then the lower rumor id" (§1), so an id ground beneath the
+ * banning edition seats nothing, and a branch built off a losing sibling is
+ * still judged on the list the seat left.
+ *
+ * **2. The head.** "The highest version that walk reaches whose signer the
+ * Roster admits" (§1): the walk starts at the edition this reader settled on
+ * and at the lowest version served, and follows every `prev` link upward,
+ * through every sibling and through refused editions, which still link. An
+ * edition it does not reach is no candidate — a made-up `prev` goes nowhere.
+ * Behind a Refounding there is no chain to walk (a compacted head's `prev`
+ * names an edition nobody re-wrapped), so every edition is a candidate, as it
+ * was, and the replay alone decides.
+ *
+ * A reader that cannot see the edition it settled on judges nothing past it:
+ * "only the owner, who acts whatever the rank, moves the entity on, and the
+ * client refetches" (§1).
+ */
+function foldBanlist(
+  served: ParsedEdition[],
+  communityId: Uint8Array,
+  ownerHex: string,
+  floor: EntityHead | undefined,
+  snapshotIds: Set<string> | undefined,
+  /** The Roster settled without what these members signed. */
+  rosterWithout: (gone: ReadonlySet<string>) => RosterStage,
+): FoldedBanlist {
+  const hexOf = bytesToHex;
+  const before = (
+    a: { rank: number; id: string },
+    b: { rank: number; id: string },
+  ) => a.rank < b.rank || (a.rank === b.rank && a.id < b.id);
+
+  // The editions. One whose content isn't an array of strings "is no Banlist
+  // edition" (§4): "never a head and links nothing" (§1), so it never reads as
+  // an empty list. Version 0 "parses but never anchors a chain" (§1). A
+  // compaction re-wrap carries the same rumor: one candidacy per rumor.
+  const lists = new Map<ParsedEdition, string[]>();
+  const seenRumors = new Set<string>();
+  for (const p of served) {
+    if (p.version <= 0n) continue;
+    const id = hexOf(p.rumorId);
+    if (seenRumors.has(id)) continue;
+    seenRumors.add(id);
+    try {
+      const list: unknown = JSON.parse(p.content);
+      if (
+        Array.isArray(list) &&
+        list.every((e): e is string => typeof e === "string")
+      ) {
+        lists.set(p, list);
+      }
+    } catch {
+      // Not a Banlist edition.
+    }
+  }
+  const all = [...lists.keys()].sort((a, b) =>
+    a.version < b.version ? -1 : a.version > b.version ? 1 : 0,
+  );
+
+  // A Refounded Community: a compaction re-wrapped the head under the current
+  // epoch, and "a Refounding resets the floor" (§1). The lowest version
+  // wrapped there is the baseline, judged on authority alone, as the fresh
+  // joiner §1 describes judges it: what an older epoch's fragments left is
+  // not the list it was built on.
+  let baseline: bigint | undefined;
+  if (snapshotIds) {
+    for (const p of all) {
+      if (!snapshotIds.has(hexOf(p.rumorId))) continue;
+      if (baseline === undefined || p.version < baseline) baseline = p.version;
+    }
+  }
+  const compacted = baseline !== undefined;
+
+  /**
+   * The entries of an edition that STAND (§4): each only if its signer may
+   * ban that member, strictly outranking them on `roster`, so a moderator's
+   * list bans the members beneath them and nobody else; the owner is never
+   * one. An entry the signer cannot ban is skipped, never fatal to the
+   * edition, and a reader keeps the first 500 that stand.
+   */
+  const standing = (p: ParsedEdition, roster: CommunityRoles): string[] => {
+    const out: string[] = [];
+    for (const pk of lists.get(p) ?? []) {
+      if (!/^[0-9a-f]{64}$/i.test(pk)) continue;
+      const k = pk.toLowerCase();
+      if (k === ownerHex) continue;
+      if (!outranksMember(roster, p.author, ownerHex, k)) continue;
+      out.push(k);
+      if (out.length >= MAX_BANLIST_ENTRIES) break;
+    }
+    return out;
+  };
+  /** May `p` head the list on this Roster? (BAN, and a cited Grant, §5.) */
+  const holdsBan = (p: ParsedEdition, on: RosterStage): boolean =>
+    isAuthorized(on.roster, p.author, ownerHex, Permissions.BAN) &&
+    citationSatisfied(
+      { heads: on.heads, ownerHex },
+      communityId,
+      p.author,
+      p.authority,
+    );
+
+  // ── 1. The replay ─────────────────────────────────────────────────────────
+  interface Verdict {
+    /** The entries that stood, on the Roster the edition was judged on. */
+    entries: string[];
+    /** Authority among fork siblings: the owner, then the lowest Role rank. */
+    rank: number;
+    id: string;
+  }
+  const admitted = new Map<ParsedEdition, Verdict>();
+  /** Each version's seat: the editions whose list was the held one. */
+  const seats: ParsedEdition[] = [];
+  const noRoster = emptyRoles();
+  let held: ReadonlySet<string> = new Set();
+  for (let i = 0; i < all.length;) {
+    const version = all[i].version;
+    if (version === baseline) held = new Set();
+    let on: RosterStage | undefined;
+    let seat: ParsedEdition | undefined;
+    for (; i < all.length && all[i].version === version; i++) {
+      const p = all[i];
+      let verdict: Verdict;
+      if (p.author === ownerHex) {
+        verdict = { entries: standing(p, noRoster), rank: -1, id: "" };
+      } else {
+        // A non-owner edition MUST cite (§5), which costs no Roster to check.
+        if (held.has(p.author) || !p.authority) continue;
+        on ??= rosterWithout(held);
+        if (!holdsBan(p, on)) continue;
+        verdict = {
+          entries: standing(p, on.roster),
+          rank: highestPosition(on.roster, p.author) ?? Number.MAX_SAFE_INTEGER,
+          id: "",
+        };
+      }
+      verdict.id = hexOf(p.rumorId);
+      admitted.set(p, verdict);
+      if (!seat || before(verdict, admitted.get(seat)!)) seat = p;
+    }
+    if (seat) {
+      seats.push(seat);
+      held = new Set(admitted.get(seat)!.entries);
+    }
+  }
+
+  // ── 2. The head ───────────────────────────────────────────────────────────
+  const sameHash = (x: Uint8Array | undefined, y: Uint8Array) =>
+    x !== undefined && hexOf(x) === hexOf(y);
+  const settled = floor
+    ? all.filter(
+        (p) => p.version === floor.version && sameHash(p.selfHash, floor.hash),
+      )
+    : [];
+  /** The settled edition is not served: nothing is judged past it (§1). */
+  const blind = floor !== undefined && settled.length === 0;
+
+  let reached: Set<ParsedEdition>;
+  if (compacted) {
+    // While blind, only from where the owner moved the entity on.
+    let from = floor && blind ? undefined : 0n;
+    if (floor && blind) {
+      for (const p of all) {
+        if (p.author !== ownerHex || p.version < floor.version) continue;
+        if (from === undefined || p.version < from) from = p.version;
+      }
+    }
+    reached = new Set(
+      from === undefined
+        ? []
+        : all.filter(
+            (p) =>
+              p.version > from ||
+              (p.version === from && (!blind || p.author === ownerHex)),
+          ),
+    );
+  } else {
+    let anchors: ParsedEdition[];
+    if (floor && blind) {
+      anchors = all.filter(
+        (p) =>
+          p.author === ownerHex &&
+          (p.version === floor.version ||
+            (p.version === floor.version + 1n &&
+              sameHash(p.prevHash, floor.hash))),
+      );
+    } else {
+      // Holding no floor, a reader starts at the lowest version served: the
+      // genesis, or after a Refounding the compacted head.
+      anchors = [
+        ...settled,
+        ...all.filter((p) => p.version === all[0].version),
+      ];
+    }
+    const children = new Map<string, ParsedEdition[]>();
+    const linkKey = (version: bigint, hash: Uint8Array) =>
+      `${version}:${hexOf(hash)}`;
+    for (const p of all) {
+      if (p.prevHash === undefined) continue;
+      pushEdition(children, linkKey(p.version - 1n, p.prevHash), p);
+    }
+    reached = new Set(anchors);
+    const queue = [...anchors];
+    while (queue.length > 0) {
+      const p = queue.pop()!;
+      for (const c of children.get(linkKey(p.version, p.selfHash)) ?? []) {
+        if (reached.has(c)) continue;
+        reached.add(c);
+        queue.push(c);
+      }
+    }
+  }
+
+  let head: ParsedEdition | undefined;
+  for (const p of reached) {
+    const verdict = admitted.get(p);
+    if (!verdict) continue;
+    if (
+      !head ||
+      p.version > head.version ||
+      (p.version === head.version && before(verdict, admitted.get(head)!))
+    ) {
+      head = p;
+    }
+  }
+  let gap = blind && !head;
+  // A head BELOW the settled edition is not refused: with that edition served
+  // this reader reads what a fresh one reads. Either a ban took the settled
+  // edition out — "the settled one included, so the client reads the entity
+  // as a reader holding no floor would" (§1) — or the Roster as it now stands
+  // refuses it, and "the client lets it go for the predecessor". §1 asks for
+  // more evidence in the second case (every Role and Grant settled on is
+  // served too). Not asked for here, on purpose: the floor is session-only
+  // and this fold reads the whole store, so a relay cannot withhold what the
+  // floor was minted from, while anyone holding the staff key CAN fake a gap
+  // with one dangling Grant edition — and the reader that then refused to
+  // step down would read no Banlist at all.
+  // A tracking reader holding an edition that would stand, above a link it
+  // was not served: a withheld middle. Fail closed and refetch.
+  if (floor && !compacted && !gap) {
+    const top = head?.version ?? floor.version;
+    gap = all.some(
+      (p) => p.version > top && admitted.has(p) && !reached.has(p),
+    );
+  }
+
+  const banned = new Set(head ? admitted.get(head)!.entries : []);
+
+  // Ban history, for dropping a Join that predates a member's ban. Only a
+  // list that was HELD counts — a version's seat, or the head — so a losing
+  // sibling records nothing; and each entry is read off the Roster the final
+  // list leaves, so neither a banned member's edition nor one resting on
+  // authority they handed out can date a ban. A forged far-future time would
+  // otherwise hide a member who is not banned at all.
+  const bannedAt = new Map<string, number>();
+  const final = rosterWithout(banned);
+  for (const p of new Set(head ? [...seats, head] : seats)) {
+    if (banned.has(p.author)) continue;
+    let entries = admitted.get(p)!.entries;
+    if (p.author !== ownerHex) {
+      if (!holdsBan(p, final)) continue;
+      entries = entries.filter((k) =>
+        outranksMember(final.roster, p.author, ownerHex, k),
+      );
+    }
+    for (const k of entries) {
+      const prev = bannedAt.get(k);
+      if (prev === undefined || p.createdAt > prev)
+        bannedAt.set(k, p.createdAt);
+    }
+  }
+  return { banned, bannedAt, head, gap };
+}
+
+/**
+ * The legacy Roster's fold (a Community that never published `@everyone`).
+ *
+ * The Banlist first: "every honest client drops every event a banned npub
+ * publishes — …, or a new authority action" (CORD-04 §4), so everything else
+ * folds from the editions the banned members did NOT sign, on the Roster
+ * those leave. The owner is "supreme and unremovable" (§2) and is never an
+ * entry: the filter belongs HERE, on the set every reader consumes — the chat
+ * fold, the guestbook and the member list alike — not in each of them.
+ */
+function foldLegacy(
+  editions: ParsedEdition[],
+  communityId: Uint8Array,
+  ownerHex: string,
+  priorHeads?: Map<string, EntityHead>,
+  snapshotIds?: Set<string>,
+): FoldedControl {
+  const cidHex = bytesToHex(communityId);
+  const banEid = bytesToHex(banlistLocator(communityId));
+  const byVskServed = groupByEntity(editions);
+
+  // 1. The Roster (owner-rooted fixpoint), settled once per set of members
+  //    whose editions are out of it.
+  const rosterEditions = editions.filter(
+    (e) => e.vsk === VSK_ROLE || e.vsk === VSK_GRANT,
+  );
+  const rosterAuthors = new Set(rosterEditions.map((e) => e.author));
+  const rosters = new Map<string, RosterStage>();
+  const rosterWithout = (gone: ReadonlySet<string>): RosterStage => {
+    const out = [...gone].filter((pk) => rosterAuthors.has(pk)).sort();
+    const key = out.join(",");
+    let stage = rosters.get(key);
+    if (!stage) {
+      const outSet = new Set(out);
+      stage = settleRoster(
+        out.length > 0
+          ? rosterEditions.filter((e) => !outSet.has(e.author))
+          : rosterEditions,
+        communityId,
+        ownerHex,
+        floorsWithout(priorHeads, rosterEditions, outSet),
+        snapshotIds,
+      );
+      rosters.set(key, stage);
+    }
+    return stage;
+  };
+
+  // 2. The Banlist.
+  const ban = foldBanlist(
+    byVskServed.get(VSK_BANLIST)?.get(banEid) ?? [],
+    communityId,
+    ownerHex,
+    priorHeads?.get(banEid),
+    snapshotIds,
+    rosterWithout,
+  );
+
+  // 3. Everything else, without what the banned members signed.
+  const dropped = editions.some((e) => ban.banned.has(e.author));
+  const byVsk = dropped
+    ? groupByEntity(editions.filter((e) => !ban.banned.has(e.author)))
+    : byVskServed;
+  const floors = floorsWithout(priorHeads, editions, ban.banned);
+  const stage = rosterWithout(ban.banned);
+  const roster = stage.roster;
+  const heads = new Map(stage.heads);
+  const gapHeld = new Set(stage.gapHeld);
+  const candidatesOf = (vsk: string) =>
+    candidateLists(byVsk, vsk, floors, snapshotIds, (eid) => gapHeld.add(eid));
 
   // The `vac` authority-citation check (CORD-04 §5). A non-owner authority
   // action MUST cite the exact Grant it acts under, pinned by (eid, version,
@@ -1021,70 +1449,14 @@ function foldOnce(
     });
   }
 
-  // 5. Banlist (vsk 4): the one anti-roster; unauthorized head → empty.
-  const banned = new Set<string>();
-  const bannedAt = new Map<string, number>();
-  {
-    const eid = bytesToHex(banlistLocator(communityId));
-    const candidates = candidatesOf(VSK_BANLIST).get(eid) ?? [];
-    /**
-     * The edition's list, or undefined when its content isn't an array of
-     * strings — then it is no Banlist edition at all (CORD-04 §4, §1): never a
-     * head, so it never reads as an empty list and the fold falls to what
-     * stood before it, rather than lifting every ban on a malformed write.
-     */
-    const banlistOf = (p: ParsedEdition): string[] | undefined => {
-      try {
-        const list: unknown = JSON.parse(p.content);
-        return Array.isArray(list) &&
-          list.every((e): e is string => typeof e === "string")
-          ? list
-          : undefined;
-      } catch {
-        return undefined;
-      }
-    };
-    const banlistGate = (p: ParsedEdition): boolean => {
-      if (!isAuthorized(roster, p.author, ownerHex, Permissions.BAN))
-        return false;
-      if (!citationOk(p)) return false;
-      return banlistOf(p) !== undefined;
-    };
-    /**
-     * The entries of a gated edition that STAND (CORD-04 §4): each only if its
-     * signer may ban that member — holding BAN (the gate) and strictly
-     * outranking them in the roster as it stands, so a moderator's list bans
-     * the members beneath them and nobody else; the owner is never one. An
-     * entry the signer cannot ban is skipped, never fatal to the edition, and a
-     * reader keeps the first 500 that stand. Judged against THIS pass's roster:
-     * pass 1's Banlist stays the final word (`foldControlState`).
-     */
-    const standingEntries = (p: ParsedEdition): string[] => {
-      const out: string[] = [];
-      for (const pk of banlistOf(p) ?? []) {
-        if (!/^[0-9a-f]{64}$/i.test(pk)) continue;
-        const k = pk.toLowerCase();
-        if (k === ownerHex) continue;
-        if (!outranksMember(roster, p.author, ownerHex, k)) continue;
-        out.push(k);
-        if (out.length >= MAX_BANLIST_ENTRIES) break;
-      }
-      return out;
-    };
-    const head = pickHead(candidates, heads, banlistGate);
-    if (head) for (const k of standingEntries(head)) banned.add(k);
-    // Ban history: the newest AUTHORIZED edition whose entry for each npub
-    // STOOD. Same gate and the same per-entry rank as the head, so a forged
-    // banlist can't backdate-suppress a legit member, nor a moderator their
-    // superior.
-    for (const p of candidates) {
-      if (!banlistGate(p)) continue;
-      for (const k of standingEntries(p)) {
-        const prev = bannedAt.get(k);
-        if (prev === undefined || p.createdAt > prev)
-          bannedAt.set(k, p.createdAt);
-      }
-    }
+  // 5. Banlist (vsk 4): the one anti-roster, folded before everything else
+  //    (`foldBanlist`), since what it bans decides which editions fold at all.
+  const { banned, bannedAt } = ban;
+  if (ban.head) {
+    heads.set(bytesToHex(ban.head.entityId), {
+      version: ban.head.version,
+      hash: ban.head.selfHash,
+    });
   }
 
   // 6. Pin Lists (vsk 11), one per Channel, gated by PIN_MESSAGES in that
@@ -1169,13 +1541,26 @@ function foldOnce(
   // Data-availability roll-up: gap-held entities, plus floored entities with
   // ZERO served editions this fold. A floored entity whose editions were served
   // but authority-rejected is NOT flagged — that's a deliberate drop (a stripped
-  // role, a banned author's edition, CORD-04 §4).
+  // role, a banned author's edition, CORD-04 §4). Read off the editions AS
+  // SERVED, banned authors' included: dropping those is semantics, not data
+  // loss, and a gap it opens must not read as "plane unserved".
   const servedEids = new Set<string>();
-  for (const m of byVsk.values())
+  for (const m of byVskServed.values())
     for (const eid of m.keys()) servedEids.add(eid);
-  const incomplete = [...gapHeld];
+  let gaps = gapHeld;
+  if (dropped) {
+    gaps = new Set<string>();
+    for (const vsk of byVskServed.keys()) {
+      candidateLists(byVskServed, vsk, priorHeads, snapshotIds, (eid) =>
+        gaps.add(eid),
+      );
+    }
+  }
+  gaps.delete(banEid);
+  if (ban.gap) gaps.add(banEid);
+  const incomplete = [...gaps];
   for (const eid of priorHeads?.keys() ?? []) {
-    if (!servedEids.has(eid) && !gapHeld.has(eid)) incomplete.push(eid);
+    if (!servedEids.has(eid) && !gaps.has(eid)) incomplete.push(eid);
   }
 
   return {
