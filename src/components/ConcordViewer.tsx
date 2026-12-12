@@ -18,7 +18,11 @@ import {
   NotifLevelMenu,
   UnreadBadge,
 } from "./concord/ConcordChannelList";
-import { NoCommunitiesEmpty, StrandedBanner } from "./concord/ArmadaHandoff";
+import {
+  LeftOutBanner,
+  NoCommunitiesEmpty,
+  StrandedBanner,
+} from "./concord/ArmadaHandoff";
 import { EmptyConversationPane } from "./concord/EmptyConversationPane";
 import { emptyPaneShowsToggle } from "./concord/empty-pane";
 import { controlScope, onWireScopes } from "@/lib/concord/wire-bus";
@@ -290,7 +294,7 @@ export function ConcordViewer({
     refreshList();
     refresh();
   }, [refreshList, refresh]);
-  const { stranded } = useConcordRekeyWatch(
+  const { stranded, leftOutEpoch, dismissLeftOut } = useConcordRekeyWatch(
     community,
     state?.folded,
     handleAdopted,
@@ -1586,6 +1590,10 @@ export function ConcordViewer({
         {/* Above the pane, not instead of it: a stranded member can still read
             everything written before the rotation. */}
         {stranded && <StrandedBanner />}
+        {/* A rotation left this device out: say so, offer nothing that writes. */}
+        {leftOutEpoch !== undefined && (
+          <LeftOutBanner onDismiss={dismissLeftOut} />
+        )}
         {kicked && community && (
           <KickedBanner
             {...(account?.signer
