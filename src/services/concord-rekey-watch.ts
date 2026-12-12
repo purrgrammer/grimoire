@@ -115,6 +115,27 @@ export interface RekeyWatchResult {
    * staring at a community whose current epoch they silently cannot read.
    */
   stranded: boolean;
+  /**
+   * LEFT OUT: the epoch of a base rotation, newer than the root we hold, that
+   * this client can't or won't adopt, when it adopted none this round.
+   *
+   * Positive evidence only, so a slow load never sets it: the fold accounts
+   * for every entity it knows of, the rotation is honored (authorized, cited,
+   * extending the root we hold) and COMPLETE, and either
+   *
+   *   - it is refused under the omission rule (CORD-06 §2: a non-owner base
+   *     rotation with no blob for the owner, or for a Grant holder its
+   *     Rotator can't act on, "is neither adopted nor read as a removal by
+   *     anyone"), while clients that don't apply the rule move on; or
+   *   - it carries no blob for us and was published after we joined; or
+   *   - the blob at our locator won't open ("never a removal", §2, and not a
+   *     key either).
+   *
+   * A rotation that predates our join is `stranded`, not this. Reported on
+   * every round it holds, recorded nowhere: it is what the reader is told,
+   * never a verdict anything else acts on.
+   */
+  leftOut?: bigint;
 }
 
 // ── Cursors ─────────────────────────────────────────────────────────────────
@@ -697,6 +718,8 @@ export async function watchBaseRekey(
   // A complete rotation PAST our epoch that predates our join and holds no blob
   // for us: a stale invite dropped us onto a superseded epoch.
   let sawStrandingRotation = false;
+  // A complete rotation past our epoch that we can't or won't adopt.
+  let leftOut: bigint | undefined;
 
   for (const set of rotations) {
     // "A rotation carrying no blob removes nobody" (CORD-06 §2) — and it hands
@@ -711,6 +734,7 @@ export async function watchBaseRekey(
         console.debug(
           "[concord] base rotation not honored: it leaves out the owner or a Grant holder its Rotator does not outrank",
         );
+        leftOut = set.newEpoch;
       }
       continue;
     }
@@ -730,6 +754,9 @@ export async function watchBaseRekey(
         rotationPublishedAtMs(set),
         joinedAtMs,
       );
+      // Whoever the Rotator is to us, the epoch moved and we hold no key to
+      // it. One that predates our join is the strand below instead.
+      if (afterJoin) leftOut = set.newEpoch;
       if (
         afterJoin &&
         outranksMember(
@@ -751,6 +778,9 @@ export async function watchBaseRekey(
       continue;
     }
     const offered = await openOfferedRoot(set, mine, community.id, nip44);
+    // A blob at our locator that won't open hands us nothing. Complete sets
+    // only: an extension chunk may still carry one that does.
+    if (!offered && set.complete) leftOut = set.newEpoch;
     // Racing rotations converge on the lexicographically lowest new BASE key;
     // the control pair rides the winner's blobs, never compared (CORD-06 §3).
     if (
@@ -760,6 +790,11 @@ export async function watchBaseRekey(
       adopted = offered;
     }
   }
+  // Told only on a fold that accounts for every entity: while an edition is
+  // still owed (`incomplete`), a Grant or a ban not read yet could make a
+  // rotation look refused or look authorized.
+  const told =
+    leftOut !== undefined && folded.incomplete.length === 0 ? { leftOut } : {};
 
   if (adopted) {
     const prior = await readAdoption(viewer.pubkey, community.idHex);
@@ -784,14 +819,20 @@ export async function watchBaseRekey(
   if (sawExcludingRotation) {
     const prior = await readAdoption(viewer.pubkey, community.idHex);
     if (prior?.excludedAtEpoch === nextEpoch.toString()) {
-      return { adopted: false, excluded: false, stranded: false }; // already recorded
+      // already recorded
+      return { adopted: false, excluded: false, stranded: false, ...told };
     }
     const ok = await writeAdoption(viewer.pubkey, community.idHex, {
       excludedAtEpoch: nextEpoch.toString(),
     });
-    return { adopted: false, excluded: ok, stranded: false };
+    return { adopted: false, excluded: ok, stranded: false, ...told };
   }
-  return { adopted: false, excluded: false, stranded: sawStrandingRotation };
+  return {
+    adopted: false,
+    excluded: false,
+    stranded: sawStrandingRotation,
+    ...told,
+  };
 }
 
 // ── The channel watch ───────────────────────────────────────────────────────
@@ -1227,7 +1268,7 @@ export async function watchRekeys(
     viewer,
     joinedAtMs,
     opts,
-  ).catch((error: unknown) => {
+  ).catch((error: unknown): RekeyWatchResult => {
     console.debug("[concord] base rekey watch failed:", error);
     return { adopted: false, excluded: false, stranded: false };
   });
@@ -1245,5 +1286,6 @@ export async function watchRekeys(
     adopted: base.adopted || channels.adopted,
     excluded: base.excluded || channels.excluded,
     stranded: base.stranded,
+    ...(base.leftOut !== undefined ? { leftOut: base.leftOut } : {}),
   };
 }

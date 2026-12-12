@@ -536,7 +536,12 @@ describe("watchBaseRekey", () => {
       JOINED_MS,
       { pool },
     );
-    expect(result).toEqual({ adopted: false, excluded: true, stranded: false });
+    expect(result).toEqual({
+      adopted: false,
+      excluded: true,
+      stranded: false,
+      leftOut: 2n,
+    });
     expect((await readAdoption(me, idHex))?.excludedAtEpoch).toBe("2");
   });
 
@@ -656,7 +661,12 @@ describe("the strand signal", () => {
     pool = new RelayPool();
     expect(
       await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
-    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    ).toEqual({
+      adopted: false,
+      excluded: false,
+      stranded: false,
+      leftOut: 2n,
+    });
   });
 
   it("does not strand when the rotation carried our blob after all", async () => {
@@ -1170,7 +1180,12 @@ describe("removal verdicts on the base path (CORD-06 §2)", () => {
     pool = new RelayPool();
     expect(
       await watchBaseRekey(community(), folded(), viewer, JOINED_MS, { pool }),
-    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    ).toEqual({
+      adopted: false,
+      excluded: false,
+      stranded: false,
+      leftOut: 2n,
+    });
   });
 
   it("treats a blob width it doesn't understand as carrying no removal verdict", async () => {
@@ -1194,7 +1209,12 @@ describe("removal verdicts on the base path (CORD-06 §2)", () => {
     pool = new RelayPool();
     expect(
       await watchBaseRekey(community(), folded(), viewer, JOINED_MS, { pool }),
-    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    ).toEqual({
+      adopted: false,
+      excluded: false,
+      stranded: false,
+      leftOut: 2n,
+    });
   });
 
   it("does not ADOPT a non-owner base rotation carrying no blob for the owner", async () => {
@@ -1224,7 +1244,12 @@ describe("removal verdicts on the base path (CORD-06 §2)", () => {
     pool = new RelayPool();
     expect(
       await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
-    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    ).toEqual({
+      adopted: false,
+      excluded: false,
+      stranded: false,
+      leftOut: 2n,
+    });
   });
 
   it("does not read a REMOVAL off a non-owner base rotation carrying no blob for the owner", async () => {
@@ -1251,7 +1276,12 @@ describe("removal verdicts on the base path (CORD-06 §2)", () => {
     pool = new RelayPool();
     expect(
       await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
-    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    ).toEqual({
+      adopted: false,
+      excluded: false,
+      stranded: false,
+      leftOut: 2n,
+    });
   });
 
   it("does not adopt a non-owner base rotation omitting a BAN holder its Rotator can't act on", async () => {
@@ -1284,7 +1314,12 @@ describe("removal verdicts on the base path (CORD-06 §2)", () => {
     pool = new RelayPool();
     expect(
       await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
-    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    ).toEqual({
+      adopted: false,
+      excluded: false,
+      stranded: false,
+      leftOut: 2n,
+    });
   });
 
   it("adopts when the only BAN holder omitted is one the Rotator outranks", async () => {
@@ -2123,7 +2158,12 @@ describe("the omission rule reaches every Grant holder (CORD-06 §2, §3)", () =
     pool = new RelayPool();
     expect(
       await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
-    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    ).toEqual({
+      adopted: false,
+      excluded: false,
+      stranded: false,
+      leftOut: 2n,
+    });
   });
 
   it("does not read a REMOVAL off one either: the Rotator must strictly outrank every removed target", async () => {
@@ -2138,7 +2178,12 @@ describe("the omission rule reaches every Grant holder (CORD-06 §2, §3)", () =
     pool = new RelayPool();
     expect(
       await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
-    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    ).toEqual({
+      adopted: false,
+      excluded: false,
+      stranded: false,
+      leftOut: 2n,
+    });
     expect((await readAdoption(me, idHex))?.excludedAtEpoch).toBeUndefined();
   });
 
@@ -3129,5 +3174,261 @@ describe("a sibling rotation that arrives after its epoch was adopted (CORD-06 �
       await watchBaseRekey(joinedHere, fold, viewer, JOINED_MS, { pool }),
     ).toEqual({ adopted: false, excluded: false, stranded: false });
     expect(await readAdoption(me, idHex)).toBeUndefined();
+  });
+});
+
+describe("a rotation that left this device out (CORD-06 §2, §3)", () => {
+  // What the reader is told (`RekeyWatchResult.leftOut`): a base rotation
+  // newer than the root held that this client can't or won't adopt. Positive
+  // evidence only: honored, complete, and not adoptable.
+  const nextEpoch = 2n;
+  const newRoot = random32();
+  const address = () => baseRekeyGroupKey(root, communityId, nextEpoch);
+  const NOTHING = { adopted: false, excluded: false, stranded: false };
+  const mine = (fromSk?: Uint8Array) =>
+    blobForMe(
+      wrappedPlain(new Uint8Array(32), nextEpoch, newRoot),
+      ROOT_SCOPE_HEX,
+      nextEpoch,
+      fromSk,
+    );
+  const other = { locator: "ff".repeat(32), wrapped: "x" };
+  /** One rotation to epoch 2 on a fresh relay, then one base watch. */
+  async function watch(
+    over: Partial<Parameters<typeof rotationWrap>[0]>,
+    fold: FoldedControl = folded(),
+  ) {
+    relay = await startMockRelay({
+      kind: "paged",
+      events: [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [other],
+          ...over,
+        }),
+      ],
+    });
+    pool = new RelayPool();
+    return watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool });
+  }
+
+  describe("says so", () => {
+    it("when a rotation is refused under the omission rule, even one carrying OUR blob", async () => {
+      // §2: "A non-owner base rotation with no blob for the owner, or for a
+      // Grant holder its Rotator can't act on with BAN, is neither adopted
+      // nor read as a removal by anyone." Clients that don't apply the rule
+      // move on; this one stays, and now says why.
+      const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 5, {
+        viewerRoleless: true,
+      });
+      expect(await watch({ blobs: [mine()], vac }, fold)).toEqual({
+        ...NOTHING,
+        leftOut: nextEpoch,
+      });
+      expect(await readAdoption(me, idHex)).toBeUndefined();
+    });
+
+    it("when a complete rotation published after we joined carries no blob for us", async () => {
+      // §2: "Only once you hold all n chunks and none contains your locator
+      // have you been removed".
+      expect(await watch({})).toEqual({
+        adopted: false,
+        excluded: true,
+        stranded: false,
+        leftOut: nextEpoch,
+      });
+    });
+
+    it("on every later poll too, once the exclusion is recorded", async () => {
+      expect((await watch({})).excluded).toBe(true);
+      expect(
+        await watchBaseRekey(community(), folded(), viewer, JOINED_MS, {
+          pool,
+        }),
+      ).toEqual({ ...NOTHING, leftOut: nextEpoch });
+    });
+
+    it("when the blob at our locator won't open", async () => {
+      // §2: "a blob at your locator that won't open is never a removal". Not
+      // a key either: the epoch moved and this device can't follow.
+      expect(
+        await watch({
+          blobs: [
+            {
+              locator: myLocator(rotator, me, ROOT_SCOPE_HEX, nextEpoch),
+              wrapped: "not-a-ciphertext",
+            },
+          ],
+        }),
+      ).toEqual({ ...NOTHING, leftOut: nextEpoch });
+    });
+  });
+
+  describe("says nothing", () => {
+    it("while nothing has loaded: no rotation on the relay", async () => {
+      relay = await startMockRelay({ kind: "paged", events: [] });
+      pool = new RelayPool();
+      expect(
+        await watchBaseRekey(community(), folded(), viewer, JOINED_MS, {
+          pool,
+        }),
+      ).toEqual(NOTHING);
+    });
+
+    it("while no relay has answered at all", async () => {
+      expect(
+        await watchBaseRekey(
+          community({ relays: [] }),
+          folded(),
+          viewer,
+          JOINED_MS,
+        ),
+      ).toEqual(NOTHING);
+    });
+
+    it("while the Control fold still owes an edition: the Roster it judged by may change", async () => {
+      // The exclusion itself is recorded as before; only the telling waits.
+      expect(
+        await watch({}, folded({ incomplete: ["ab".repeat(32)] })),
+      ).toEqual({
+        adopted: false,
+        excluded: true,
+        stranded: false,
+      });
+      const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 5, {
+        viewerRoleless: true,
+      });
+      await db.concordRumors.clear();
+      await db.concordAdoptions.clear();
+      await _resetRekeyCursorsForTests();
+      pool?.close();
+      await relay?.close();
+      expect(
+        await watch(
+          { blobs: [mine()], vac },
+          { ...fold, incomplete: ["ab".repeat(32)] },
+        ),
+      ).toEqual(NOTHING);
+    });
+
+    it("on an INCOMPLETE rotation with no blob for us (a missing chunk is never a removal, §2)", async () => {
+      expect(await watch({ chunk: [1, 2] })).toEqual(NOTHING);
+    });
+
+    it("on an incomplete rotation that would be refused under the omission rule", async () => {
+      // The owner's blob may sit in the chunk not held yet.
+      const { fold, vac } = foldWithGrant(rotator, Permissions.BAN, 5, {
+        viewerRoleless: true,
+      });
+      expect(
+        await watch({ blobs: [mine()], vac, chunk: [1, 2] }, fold),
+      ).toEqual(NOTHING);
+    });
+
+    it("on an incomplete rotation whose blob for us won't open", async () => {
+      expect(
+        await watch({
+          chunk: [1, 2],
+          blobs: [
+            {
+              locator: myLocator(rotator, me, ROOT_SCOPE_HEX, nextEpoch),
+              wrapped: "not-a-ciphertext",
+            },
+          ],
+        }),
+      ).toEqual(NOTHING);
+    });
+
+    it("on a rotation from a signer the Roster gives no BAN (§3 Authority)", async () => {
+      const strangerSk = generateSecretKey();
+      expect(await watch({ rotatorSk: strangerSk })).toEqual(NOTHING);
+    });
+
+    it("on a rotation from a banned Rotator", async () => {
+      expect(await watch({}, folded({ banned: new Set([rotator]) }))).toEqual(
+        NOTHING,
+      );
+    });
+
+    it("on a non-owner rotation citing no Grant: it waits (§2, CORD-04 §5)", async () => {
+      const { fold } = foldWithGrant(rotator, Permissions.BAN, 5, {
+        viewerRoleless: true,
+      });
+      expect(await watch({}, fold)).toEqual(NOTHING);
+    });
+
+    it("on a rotation that does not extend the root we hold (§2 continuity)", async () => {
+      expect(await watch({ prevKey: random32() })).toEqual(NOTHING);
+    });
+
+    it("on a rotation carrying no blob at all (it removes nobody, §2)", async () => {
+      expect(await watch({ blobs: [] })).toEqual(NOTHING);
+    });
+
+    it("on a rotation that predates our join: that is the stale-invite strand", async () => {
+      expect(await watch({ createdAt: NOW - 7200 })).toEqual({
+        adopted: false,
+        excluded: false,
+        stranded: true,
+      });
+    });
+
+    it("when the rotation is adopted", async () => {
+      expect(await watch({ blobs: [mine()] })).toEqual({
+        adopted: true,
+        excluded: false,
+        stranded: false,
+      });
+    });
+
+    it("when a sibling is adopted beside one that is refused", async () => {
+      // The owner's rotation hands us a key; the admin's leaves the owner out.
+      const adminSk = generateSecretKey();
+      const { fold, vac } = foldWithGrant(
+        getPublicKey(adminSk),
+        Permissions.BAN,
+        5,
+        { viewerRoleless: true },
+      );
+      const events = [
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [mine()],
+        }),
+        await rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: nextEpoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [mine(adminSk)],
+          vac,
+          rotatorSk: adminSk,
+        }),
+      ];
+      relay = await startMockRelay({ kind: "paged", events });
+      pool = new RelayPool();
+      const result = await watchBaseRekey(
+        community(),
+        { ...fold, ownerHex: rotator },
+        viewer,
+        JOINED_MS,
+        { pool },
+      );
+      expect(result).toEqual({
+        adopted: true,
+        excluded: false,
+        stranded: false,
+      });
+      expect(result.leftOut).toBeUndefined();
+    });
   });
 });

@@ -7,7 +7,7 @@
  * offer it.
  */
 
-import { RefreshCw, TriangleAlert } from "lucide-react";
+import { KeyRound, RefreshCw, TriangleAlert, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "@/components/ExternalLink";
@@ -69,6 +69,39 @@ export function StrandedBanner() {
           Open Armada
         </ExternalLink>
       </p>
+    </div>
+  );
+}
+
+/**
+ * A rotation moved this community's keys on and this device holds none of
+ * them: it was refused under the omission rule (CORD-06 §2, §3), carried no
+ * blob for this account, or carried one that would not open.
+ *
+ * Read-only on purpose. Grimoire delivers no key and writes no rekey, so the
+ * only way forward is someone else's to take; the notice says so and offers
+ * nothing that writes. It can be put away, per community and epoch.
+ */
+export function LeftOutBanner({ onDismiss }: { onDismiss: () => void }) {
+  return (
+    <div
+      role="status"
+      className="flex items-start gap-2 border-b border-dotted bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+    >
+      <KeyRound className="mt-0.5 size-3.5 shrink-0" />
+      <p className="flex-1">
+        This community&apos;s keys changed and this device wasn&apos;t included.
+        Ask a member for a new invite.
+      </p>
+      <Button
+        size="icon"
+        variant="ghost"
+        className="-my-0.5 size-5 shrink-0"
+        aria-label="Dismiss"
+        onClick={onDismiss}
+      >
+        <X className="size-3" />
+      </Button>
     </div>
   );
 }

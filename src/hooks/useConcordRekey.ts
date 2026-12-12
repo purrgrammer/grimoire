@@ -16,7 +16,7 @@
  * only changes when the list is re-read.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { use$ } from "applesauce-react/hooks";
 
 import type { FoldedControl } from "@/lib/concord/control";
@@ -29,6 +29,11 @@ import {
   readWriterDepartures,
 } from "@/services/concord-members";
 import { watchReadDeliveries } from "@/services/concord-read-keys";
+import {
+  dismissLeftOut,
+  leftOutNotice,
+  readLeftOutDismissal,
+} from "@/services/concord-left-out";
 import { watchRekeys } from "@/services/concord-rekey-watch";
 import { watchWriterDeliveries } from "@/services/concord-writer-keys";
 
@@ -42,17 +47,36 @@ const POLL_MS = 2 * 60_000;
 const POLL_OWED_MS = 30_000;
 
 /**
- * @returns whether this member is STRANDED on a superseded epoch — dropped
- * there by a stale invite link, with no forward path on the wire.
+ * @returns `stranded`: whether this member is STRANDED on a superseded epoch —
+ * dropped there by a stale invite link, with no forward path on the wire.
+ * `leftOutEpoch`: the epoch of a rotation that left this device out, when the
+ * notice for it should show (`leftOutNotice`), with `dismissLeftOut` to put
+ * it away for that Community and epoch.
  */
 export function useConcordRekeyWatch(
   community: Community | undefined,
   folded: FoldedControl | undefined,
   onAdopted: () => void,
-): { stranded: boolean } {
+): {
+  stranded: boolean;
+  leftOutEpoch: bigint | undefined;
+  dismissLeftOut: () => void;
+} {
   // Keyed by subject, like the other Concord hooks: the verdict belongs to the
   // community it was computed for, and the viewer switches in place.
   const [strandedAt, setStrandedAt] = useState<string>();
+  /** The last round's left-out verdict, and the account it was judged for. */
+  const [leftOut, setLeftOut] = useState<{
+    pubkey: string;
+    idHex: string;
+    epoch: bigint;
+  }>();
+  /** The dismissal read for (account, community); absent while loading. */
+  const [dismissal, setDismissal] = useState<{
+    pubkey: string;
+    idHex: string;
+    epoch: bigint | undefined;
+  }>();
   const account = use$(accountManager.active$);
   const pubkey = account?.pubkey;
   const signer = account?.signer;
@@ -102,6 +126,13 @@ export function useConcordRekeyWatch(
         // the same rotation on every poll, because the `Community` it reads
         // only advances when the list is re-read.
         if (result.stranded) setStrandedAt(community.idHex);
+        // Every round: the verdict lifts when the rotation is adopted after
+        // all (an extension chunk, a Grant that changed the omission rule).
+        setLeftOut(
+          result.leftOut !== undefined
+            ? { pubkey, idHex: community.idHex, epoch: result.leftOut }
+            : undefined,
+        );
         if (result.adopted || result.excluded) onAdopted();
       } catch (error) {
         if (!cancelled) console.debug("[concord] rekey watch:", error);
@@ -172,5 +203,37 @@ export function useConcordRekeyWatch(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idHex, rootEpoch, watchKey, pubkey, signer, folded, onAdopted]);
 
-  return { stranded: strandedAt !== undefined && strandedAt === idHex };
+  useEffect(() => {
+    if (!pubkey || !idHex) return;
+    let cancelled = false;
+    void readLeftOutDismissal(pubkey, idHex).then((epoch) => {
+      if (!cancelled) setDismissal({ pubkey, idHex, epoch });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pubkey, idHex]);
+
+  const stranded = strandedAt !== undefined && strandedAt === idHex;
+  const mine = <T extends { pubkey: string; idHex: string }>(state?: T) =>
+    state && state.pubkey === pubkey && state.idHex === idHex
+      ? state
+      : undefined;
+  const leftOutEpoch =
+    rootEpoch === undefined
+      ? undefined
+      : leftOutNotice({
+          leftOut: mine(leftOut)?.epoch,
+          rootEpoch,
+          stranded,
+          dismissed: mine(dismissal) ? mine(dismissal)!.epoch : "loading",
+        });
+
+  const dismiss = useCallback(() => {
+    if (!pubkey || !idHex || leftOutEpoch === undefined) return;
+    setDismissal({ pubkey, idHex, epoch: leftOutEpoch });
+    void dismissLeftOut(pubkey, idHex, leftOutEpoch);
+  }, [pubkey, idHex, leftOutEpoch]);
+
+  return { stranded, leftOutEpoch, dismissLeftOut: dismiss };
 }
