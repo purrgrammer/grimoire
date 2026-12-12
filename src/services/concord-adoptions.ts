@@ -203,7 +203,14 @@ export function applyAdoption(
         heldRoots: [
           winnerHeld,
           loserHeld,
-          ...out.heldRoots.filter((r) => r.epoch !== epoch),
+          // Every other key held at this epoch stays held: a third sibling
+          // converged onto later leaves two losing forks to read.
+          ...out.heldRoots.filter(
+            (r) =>
+              r.epoch !== epoch ||
+              (bytesToHex(r.key) !== bytesToHex(winnerHeld.key) &&
+                bytesToHex(r.key) !== bytesToHex(loserHeld.key)),
+          ),
         ],
       };
       spent = false;

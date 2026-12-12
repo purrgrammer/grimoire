@@ -125,6 +125,76 @@ describe("applyAdoption — roots", () => {
     }
   });
 
+  it("layers a late lower sibling over the sibling adopted first (CORD-06 §3)", () => {
+    // The rekey watch records a sibling that arrived after its epoch was
+    // adopted FIRST in the row, ahead of the one it supersedes: "a client
+    // converging onto a sibling adopts all the sibling's rotation carries, as
+    // if it had adopted it first", and "MAY keep the losing fork's key".
+    const low = new Uint8Array(32).fill(0x01);
+    const high = new Uint8Array(32).fill(0x02);
+    const lowRow = {
+      epoch: "2",
+      key: bytesToHex(low),
+      controlPk: "0c".repeat(32),
+      refounder: "cc".repeat(32),
+      retiredAt: 90,
+    };
+    const highRow = {
+      epoch: "2",
+      key: bytesToHex(high),
+      controlPk: "0d".repeat(32),
+      refounder: "dd".repeat(32),
+      retiredAt: 100,
+    };
+
+    // The list is still on the epoch below: the first entry leads.
+    const led = applyAdoption(community(), row({ roots: [lowRow, highRow] }));
+    expect(led.spent).toBe(false);
+    expect(led.community.rootEpoch).toBe(2n);
+    expect(bytesToHex(led.community.root)).toBe(bytesToHex(low));
+    expect(led.community.controlPk).toBe(lowRow.controlPk);
+    expect(led.community.refounder).toBe(lowRow.refounder);
+    expect(
+      led.community.heldRoots.map((r) => [r.epoch, bytesToHex(r.key)]),
+    ).toEqual([
+      [2n, bytesToHex(low)],
+      [2n, bytesToHex(high)],
+      [1n, bytesToHex(root)],
+    ]);
+    expect(led.community.heldRoots[2].retiredAt).toBe(90);
+
+    // The list caught up with the HIGHER sibling: the adoption still wins,
+    // and the root both stepped off keeps the list's read cutoff.
+    const listed = community({
+      root: high,
+      rootEpoch: 2n,
+      controlPk: highRow.controlPk,
+      heldRoots: [
+        { epoch: 2n, key: high, controlPk: highRow.controlPk },
+        { epoch: 1n, key: root, retiredAt: 100 },
+      ],
+    });
+    const healed = applyAdoption(listed, row({ roots: [lowRow] }));
+    expect(bytesToHex(healed.community.root)).toBe(bytesToHex(low));
+    expect(healed.community.controlPk).toBe(lowRow.controlPk);
+    expect(healed.community.heldRoots[2].retiredAt).toBe(100);
+  });
+
+  it("keeps every losing sibling held when a third converges (CORD-06 §3)", () => {
+    const [low, mid, high] = [0x01, 0x02, 0x03].map((b) =>
+      new Uint8Array(32).fill(b),
+    );
+    const at = (key: Uint8Array) => ({ epoch: "2", key: bytesToHex(key) });
+    const { community: out } = applyAdoption(
+      community(),
+      row({ roots: [at(low), at(mid), at(high)] }),
+    );
+    expect(bytesToHex(out.root)).toBe(bytesToHex(low));
+    expect(
+      out.heldRoots.filter((r) => r.epoch === 2n).map((r) => bytesToHex(r.key)),
+    ).toEqual([low, high, mid].map(bytesToHex));
+  });
+
   it("keeps the WINNER's control pair through a same-epoch race", () => {
     // The pair is minted beside the root it ships with (CORD-06 §1), so only
     // the winner's belongs to this epoch. Pinning the loser's `control_pk` onto

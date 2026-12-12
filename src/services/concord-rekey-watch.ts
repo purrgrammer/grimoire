@@ -52,6 +52,7 @@ import {
   findBlob,
   findBlobs,
   groupRotations,
+  isStrictlyLowerKey,
   lowerKeyWins,
   myLocator,
   parseRekey,
@@ -73,7 +74,7 @@ import type { Community } from "@/lib/concord/types";
 import { readAdoption, writeAdoption } from "@/services/concord-adoptions";
 import { dissolvedAt } from "@/services/concord-dissolution";
 import { queryRekeyRounds, writeOpened } from "@/services/concord-rumor-store";
-import db from "@/services/db";
+import db, { type ConcordAdoptionRow } from "@/services/db";
 import { pageScope, whenAuthAnswered } from "@/lib/concord/plane-sync";
 
 /** Per-request page size. Rotations are rare and small. */
@@ -182,8 +183,12 @@ async function pruneChannelCursors(idHex: string, keep: string): Promise<void> {
   }
 }
 
+/** (scope, relay) pairs whose sibling re-read ran in full this session. */
+const rereadThisSession = new Set<string>();
+
 /** Test seam: forget every rekey cursor. */
 export async function _resetRekeyCursorsForTests(): Promise<void> {
+  rereadThisSession.clear();
   await db.concordKv.where("key").startsWith(CURSOR_PREFIX).delete();
 }
 
@@ -224,13 +229,21 @@ async function fetchRounds(
   scope: string,
   addresses: Map<string, RekeyAddress>,
   pool?: RelayPool,
+  opts: { rereadOncePerSession?: boolean } = {},
 ): Promise<void> {
   const authors = [...addresses.keys()];
   if (authors.length === 0) return;
 
   await Promise.all(
     community.relays.map(async (url) => {
-      const since = await readCursor(scope, url);
+      // The sibling re-read asks each relay for the whole address once per
+      // session: a sibling can reach a relay late with a `created_at` below
+      // the cursor its own epoch's adoption left there (a Refounder that
+      // resumes re-publishes the same events, CORD-06 §3).
+      const reread =
+        opts.rereadOncePerSession === true &&
+        !rereadThisSession.has(cursorKey(scope, url));
+      const since = reread ? undefined : await readCursor(scope, url);
       const filter: Filter = {
         kinds: [KIND_WRAP],
         authors,
@@ -284,6 +297,7 @@ async function fetchRounds(
         stored = true;
         out = await walk();
       }
+      if (out.answered && reread) rereadThisSession.add(cursorKey(scope, url));
       if (!out.answered || served === 0) return;
       // Cursor stays put on either failure — see the docstring. A truncated
       // walk left rotation chunks below the newest page unread, and a `since`
@@ -400,6 +414,212 @@ function omitsAnUntouchable(
   return false;
 }
 
+/** A root a base rotation hands this reader, with what rides its blob. */
+interface OfferedRoot {
+  key: Uint8Array;
+  rotator: string;
+  publishedAtMs: number;
+  controlPk?: string;
+  controlRoot?: Uint8Array;
+}
+
+/**
+ * The base rotations a reader may honor at one continuity point: `prevEpoch`
+ * and the root held there.
+ *
+ * Authorized rotators only: a removed member still holding the prior root can
+ * CONSTRUCT a perfect rotation, so authority is the roster, never key
+ * possession (CORD-06 §Authority). A banned rotator is dropped outright —
+ * every event from a banned npub is, authority actions included (CORD-04 §4).
+ */
+function honoredBaseRotations(
+  sets: RekeyRotationSet[],
+  folded: FoldedControl,
+  communityId: Uint8Array,
+  prevEpoch: bigint,
+  prevRoot: Uint8Array,
+): RekeyRotationSet[] {
+  return sets.filter(
+    (set) =>
+      set.scopeIdHex === ROOT_SCOPE_HEX &&
+      set.consistent &&
+      !folded.banned.has(set.rotator) &&
+      (set.rotator === folded.ownerHex ||
+        hasPermission(folded.roster, set.rotator, Permissions.BAN)) &&
+      // CORD-04 §5: a rotation cites the Grant it acts under, so a lagging
+      // client never honors a just-demoted admin's Refounding — the whole
+      // community's keys turn on this one.
+      cited(set, folded, communityId) &&
+      checkContinuity(set, prevEpoch, prevRoot).ok,
+  );
+}
+
+/** Open the root a base rotation carries at our locator, if it carries one. */
+async function openOfferedRoot(
+  set: RekeyRotationSet,
+  mine: ReadonlyArray<{ wrapped: string }>,
+  communityId: Uint8Array,
+  nip44: NonNullable<PairwiseDecryptor["nip44"]>,
+): Promise<OfferedRoot | undefined> {
+  const wrapped = await openMine(
+    mine,
+    async (blob) =>
+      decodeWrappedBaseKey(
+        base64ToBytes(await nip44.decrypt(set.rotator, blob)),
+        communityId,
+        set.newEpoch,
+      ),
+    (opened) => opened.newRoot,
+  );
+  if (!wrapped) return undefined;
+  return {
+    key: wrapped.newRoot,
+    rotator: set.rotator,
+    publishedAtMs: rotationPublishedAtMs(set),
+    ...(wrapped.controlPk ? { controlPk: wrapped.controlPk } : {}),
+    ...(wrapped.controlRoot ? { controlRoot: wrapped.controlRoot } : {}),
+  };
+}
+
+/** An offered root as the adoption row keeps it. */
+function rootEntry(
+  epoch: bigint,
+  offered: OfferedRoot,
+  retiredAt: number | undefined,
+): ConcordAdoptionRow["roots"][number] {
+  return {
+    epoch: epoch.toString(),
+    key: bytesToHex(offered.key),
+    ...(offered.controlPk ? { controlPk: offered.controlPk } : {}),
+    ...(offered.controlRoot
+      ? { controlRoot: bytesToHex(offered.controlRoot) }
+      : {}),
+    refounder: offered.rotator,
+    // The root this rotation steps off is retired at the rotation's own
+    // publish time — the hard cutoff past which nothing sealed under it is
+    // read again.
+    ...(retiredAt !== undefined ? { retiredAt } : {}),
+  };
+}
+
+/**
+ * Re-read the epoch we HOLD for a sibling rotation that reached us after the
+ * epoch was adopted, and converge onto it if the spec prefers it.
+ *
+ * "Two rotations racing to the same epoch converge deterministically: among
+ * authorized candidates at the same continuity point, the lexicographically
+ * lowest new base key wins … The same-epoch heal is down-only — a held epoch
+ * re-converges solely to a strictly lower sibling, so a flaky fetch that
+ * returns only the higher sibling can never re-fork a settled epoch" (CORD-06
+ * §3). The forward watch looks at `rootEpoch + 1` only, so before this a
+ * member who adopted the higher sibling first stayed on it for good while
+ * members who saw both took the lower: one epoch, two keys.
+ *
+ * A sibling is judged exactly as a first adoption is: the same authority,
+ * citation, continuity (off the root held at `rootEpoch − 1`, the point both
+ * siblings extend), omission rule and blob binding. Nothing is waived for
+ * arriving late. What it adds is the down-only test against the held root.
+ *
+ *   - AUTHORITY IS THE FOLD HELD NOW, not the one held when the epoch was
+ *     adopted: a Rotator banned or demoted since is refused. A removed admin
+ *     still holds the prior root and can mint an arbitrarily low key at any
+ *     time; honoring it on the roster it was removed from would hand the
+ *     Community to it.
+ *   - A sibling that carries NO blob for us changes nothing: neither a
+ *     removal nor a convergence. The forward watch draws the same line when
+ *     both siblings are in view (a rotation carrying our blob is adopted).
+ *   - A member holding no root at `rootEpoch − 1` (joined at this epoch) can
+ *     neither derive the address nor check continuity, and stays put.
+ *
+ * "A client converging onto a sibling adopts all the sibling's rotation
+ * carries, as if it had adopted it first: its control pair … and its Rotator
+ * as the epoch's snapshot authority. A client MAY keep the losing fork's key
+ * to read what was sent into it": the row keeps both, winner first, and
+ * `applyAdoption` holds the loser as a read-only root. The read cutoff on the
+ * root both stepped off STAYS where the first adoption put it: the sibling's
+ * time is its Rotator's claim, and arriving late must neither reopen a window
+ * on a retired root nor hide history already read.
+ *
+ * @returns `"healed"` when a lower sibling was recorded, `"pending"` when one
+ * is recorded but the `community` handed in predates it (the reload has not
+ * landed), `"settled"` otherwise.
+ */
+async function healHeldEpoch(
+  community: Community,
+  folded: FoldedControl,
+  viewer: { pubkey: string },
+  nip44: NonNullable<PairwiseDecryptor["nip44"]>,
+  pool?: RelayPool,
+): Promise<"healed" | "pending" | "settled"> {
+  const epoch = community.rootEpoch;
+  if (epoch < 1n) return "settled";
+  // The first entry at an epoch is the one that epoch converged on.
+  const prior = community.heldRoots.find((r) => r.epoch === epoch - 1n);
+  if (!prior) return "settled";
+
+  const address = baseRekeyGroupKey(prior.key, community.id, epoch);
+  // The scope the forward watch used for this epoch, so its cursor carries on.
+  await fetchRounds(
+    community,
+    `base:${community.idHex}:${epoch}`,
+    new Map([[address.pk, { key: address, newEpoch: epoch }]]),
+    pool,
+    { rereadOncePerSession: true },
+  );
+  const sets = await storedRotations(community.idHex, [
+    { scopeIdHex: ROOT_SCOPE_HEX, newEpoch: epoch },
+  ]);
+
+  let lowest: OfferedRoot | undefined;
+  for (const set of honoredBaseRotations(
+    sets,
+    folded,
+    community.id,
+    epoch - 1n,
+    prior.key,
+  )) {
+    if (!carriesBlobs(set)) continue;
+    if (set.rotator !== folded.ownerHex && omitsAnUntouchable(set, folded)) {
+      continue;
+    }
+    const mine = findBlobs(
+      set,
+      myLocator(set.rotator, viewer.pubkey, set.scopeIdHex, set.newEpoch),
+    );
+    if (mine.length === 0) continue;
+    const offered = await openOfferedRoot(set, mine, community.id, nip44);
+    if (!offered) continue;
+    // Down-only: strictly below the held root, and the lowest of those.
+    if (!isStrictlyLowerKey(community.root, offered.key)) continue;
+    if (!lowest || isStrictlyLowerKey(lowest.key, offered.key)) {
+      lowest = offered;
+    }
+  }
+  if (!lowest) return "settled";
+
+  const row = await readAdoption(viewer.pubkey, community.idHex);
+  const lowestHex = bytesToHex(lowest.key);
+  const roots = row?.roots ?? [];
+  // Already recorded, and this `community` predates it: nothing changed, and
+  // nothing may be adopted off the root it still shows.
+  const first = roots.find((r) => BigInt(r.epoch) === epoch);
+  if (first?.key === lowestHex) return "pending";
+
+  const ok = await writeAdoption(viewer.pubkey, community.idHex, {
+    roots: [
+      rootEntry(
+        epoch,
+        lowest,
+        prior.retiredAt ?? retirementSecond(lowest.publishedAtMs),
+      ),
+      ...roots.filter(
+        (r) => !(BigInt(r.epoch) === epoch && r.key === lowestHex),
+      ),
+    ],
+  });
+  return ok ? "healed" : "settled";
+}
+
 /**
  * Watch the NEXT epoch's base-rekey address and react:
  *
@@ -414,6 +634,11 @@ function omitsAnUntouchable(
  *     excluded. A missing chunk is never an exclusion, and neither is a
  *     rotation that predates our join: that is community history a stale invite
  *     dropped us onto.
+ *
+ * Before any of that, the epoch already held is re-read for a lower sibling
+ * (`healHeldEpoch`): a held epoch settles before the next one is looked at,
+ * since a rotation minted off the losing sibling extends a root the
+ * Community did not converge on.
  */
 export async function watchBaseRekey(
   community: Community,
@@ -430,6 +655,19 @@ export async function watchBaseRekey(
     return { adopted: false, excluded: false, stranded: false };
   }
 
+  const healed = await healHeldEpoch(
+    community,
+    folded,
+    viewer,
+    nip44,
+    opts.pool,
+  );
+  if (healed !== "settled") {
+    // A recorded sibling this `community` predates is not re-announced, and
+    // the next epoch is not read off the root it supersedes.
+    return { adopted: healed === "healed", excluded: false, stranded: false };
+  }
+
   const nextEpoch = community.rootEpoch + 1n;
   const address = baseRekeyGroupKey(community.root, community.id, nextEpoch);
   const scope = `base:${community.idHex}:${nextEpoch}`;
@@ -444,35 +682,17 @@ export async function watchBaseRekey(
     { scopeIdHex: ROOT_SCOPE_HEX, newEpoch: nextEpoch },
   ]);
 
-  // Authorized rotators only: a removed member still holding the prior root can
-  // CONSTRUCT a perfect rotation, so authority is the roster, never key
-  // possession (CORD-06 §Authority). A banned rotator is dropped outright —
-  // every event from a banned npub is, authority actions included (CORD-04 §4).
-  const rotations = sets.filter(
-    (set) =>
-      set.scopeIdHex === ROOT_SCOPE_HEX &&
-      set.consistent &&
-      !folded.banned.has(set.rotator) &&
-      (set.rotator === folded.ownerHex ||
-        hasPermission(folded.roster, set.rotator, Permissions.BAN)) &&
-      // CORD-04 §5: a rotation cites the Grant it acts under, so a lagging
-      // client never honors a just-demoted admin's Refounding — the whole
-      // community's keys turn on this one.
-      cited(set, folded, community.id) &&
-      checkContinuity(set, community.rootEpoch, community.root).ok,
+  const rotations = honoredBaseRotations(
+    sets,
+    folded,
+    community.id,
+    community.rootEpoch,
+    community.root,
   );
   if (rotations.length === 0)
     return { adopted: false, excluded: false, stranded: false };
 
-  let adopted:
-    | {
-        key: Uint8Array;
-        rotator: string;
-        publishedAtMs: number;
-        controlPk?: string;
-        controlRoot?: Uint8Array;
-      }
-    | undefined;
+  let adopted: OfferedRoot | undefined;
   let sawExcludingRotation = false;
   // A complete rotation PAST our epoch that predates our join and holds no blob
   // for us: a stale invite dropped us onto a superseded epoch.
@@ -530,30 +750,14 @@ export async function watchBaseRekey(
       }
       continue;
     }
-    const wrapped = await openMine(
-      mine,
-      async (blob) =>
-        decodeWrappedBaseKey(
-          base64ToBytes(await nip44.decrypt(set.rotator, blob)),
-          community.id,
-          set.newEpoch,
-        ),
-      (opened) => opened.newRoot,
-    );
+    const offered = await openOfferedRoot(set, mine, community.id, nip44);
     // Racing rotations converge on the lexicographically lowest new BASE key;
     // the control pair rides the winner's blobs, never compared (CORD-06 §3).
     if (
-      wrapped &&
-      (!adopted ||
-        lowerKeyWins(adopted.key, wrapped.newRoot) === wrapped.newRoot)
+      offered &&
+      (!adopted || lowerKeyWins(adopted.key, offered.key) === offered.key)
     ) {
-      adopted = {
-        key: wrapped.newRoot,
-        rotator: set.rotator,
-        publishedAtMs: rotationPublishedAtMs(set),
-        ...(wrapped.controlPk ? { controlPk: wrapped.controlPk } : {}),
-        ...(wrapped.controlRoot ? { controlRoot: wrapped.controlRoot } : {}),
-      };
+      adopted = offered;
     }
   }
 
@@ -571,19 +775,7 @@ export async function watchBaseRekey(
     const ok = await writeAdoption(viewer.pubkey, community.idHex, {
       roots: [
         ...(prior?.roots ?? []).filter((r) => BigInt(r.epoch) !== nextEpoch),
-        {
-          epoch: nextEpoch.toString(),
-          key: bytesToHex(adopted.key),
-          ...(adopted.controlPk ? { controlPk: adopted.controlPk } : {}),
-          ...(adopted.controlRoot
-            ? { controlRoot: bytesToHex(adopted.controlRoot) }
-            : {}),
-          refounder: adopted.rotator,
-          // The root this rotation steps off is retired at the rotation's own
-          // publish time — the hard cutoff past which nothing sealed under it
-          // is read again.
-          retiredAt: retirementSecond(adopted.publishedAtMs),
-        },
+        rootEntry(nextEpoch, adopted, retirementSecond(adopted.publishedAtMs)),
       ],
     });
     return { adopted: ok, excluded: false, stranded: false };

@@ -2761,3 +2761,373 @@ describe("differential against @applesauce/concord 0.4.0 (readRekey, readChannel
     expect(theirs.kind).toBe("none");
   });
 });
+
+describe("a sibling rotation that arrives after its epoch was adopted (CORD-06 §3)", () => {
+  // §3: "Two rotations racing to the same epoch converge deterministically:
+  // among authorized candidates at the same continuity point, the
+  // lexicographically lowest new base key wins … The same-epoch heal is
+  // down-only — a held epoch re-converges solely to a strictly lower sibling,
+  // so a flaky fetch that returns only the higher sibling can never re-fork a
+  // settled epoch."
+  const epoch = 2n;
+  const low = new Uint8Array(32).fill(0x01);
+  const high = new Uint8Array(32).fill(0xf0);
+  const lowControlPk = new Uint8Array(32).fill(0x0c);
+  const address = () => baseRekeyGroupKey(root, communityId, epoch);
+  /** A second Rotator: a BAN holder under the owner, citing its Grant. */
+  const adminSk = generateSecretKey();
+  const admin = getPublicKey(adminSk);
+  const staffed = () => {
+    const { fold, vac } = foldWithGrant(admin, Permissions.BAN, 5, {
+      viewerRoleless: true,
+    });
+    return { fold: { ...fold, ownerHex: rotator }, vac };
+  };
+  /** The owner's blob in the admin's rotation: the omission rule needs it. */
+  const ownerBlob = () => ({
+    locator: myLocator(admin, rotator, ROOT_SCOPE_HEX, epoch),
+    wrapped: "x",
+  });
+
+  /** The owner's rotation to `key`. */
+  const fromOwner = (key: Uint8Array, createdAt: number) =>
+    rotationWrap({
+      address: address(),
+      scopeIdHex: ROOT_SCOPE_HEX,
+      newEpoch: epoch,
+      prevEpoch: 1n,
+      prevKey: root,
+      blobs: [
+        blobForMe(
+          wrappedPlain(new Uint8Array(32), epoch, key),
+          ROOT_SCOPE_HEX,
+          epoch,
+        ),
+      ],
+      createdAt,
+    });
+  /** The admin's rotation to `key`, with whatever the case leaves out. */
+  const fromAdmin = (
+    key: Uint8Array,
+    createdAt: number,
+    over: {
+      vac?: string[];
+      forMe?: boolean;
+      forOwner?: boolean;
+      prevKey?: Uint8Array;
+      controlPk?: Uint8Array;
+    } = {},
+  ) =>
+    rotationWrap({
+      address: address(),
+      scopeIdHex: ROOT_SCOPE_HEX,
+      newEpoch: epoch,
+      prevEpoch: 1n,
+      prevKey: over.prevKey ?? root,
+      blobs: [
+        ...(over.forMe === false
+          ? []
+          : [
+              blobForMe(
+                wrappedPlain(new Uint8Array(32), epoch, key, over.controlPk),
+                ROOT_SCOPE_HEX,
+                epoch,
+                adminSk,
+              ),
+            ]),
+        ...(over.forOwner === false ? [] : [ownerBlob()]),
+      ],
+      createdAt,
+      vac: "vac" in over ? over.vac : staffed().vac,
+      rotatorSk: adminSk,
+    });
+
+  /** The community as the next list read produces it. */
+  const reloaded = async () =>
+    applyAdoption(community(), await readAdoption(me, idHex)).community;
+
+  /** Serve `first`, adopt it, and hand back the relay's mutable event list. */
+  async function adoptFirst(
+    first: NostrEvent,
+    fold: FoldedControl,
+  ): Promise<NostrEvent[]> {
+    const events = [first];
+    relay = await startMockRelay({ kind: "paged", events });
+    pool = new RelayPool();
+    expect(
+      await watchBaseRekey(community(), fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: true, excluded: false, stranded: false });
+    return events;
+  }
+
+  it("converges DOWN onto a lower sibling that arrives after the higher one was adopted", async () => {
+    const { fold } = staffed();
+    const events = await adoptFirst(await fromOwner(high, NOW - 60), fold);
+    const before = await reloaded();
+    expect(bytesToHex(before.root)).toBe(bytesToHex(high));
+    const cutoffBefore = before.heldRoots.find(
+      (r) => r.epoch === 1n,
+    )!.retiredAt;
+    expect(cutoffBefore).toBe(NOW - 60);
+
+    // The lower sibling reaches the relay late, stamped BELOW the cursor the
+    // first adoption left there: a Refounder that resumes re-publishes the
+    // same events (§3 "Failure and races").
+    events.push(await fromAdmin(low, NOW - 90, { controlPk: lowControlPk }));
+    expect(
+      await watchBaseRekey(before, fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: true, excluded: false, stranded: false });
+
+    const after = await reloaded();
+    expect(after.rootEpoch).toBe(epoch);
+    expect(bytesToHex(after.root)).toBe(bytesToHex(low));
+    // "adopts all the sibling's rotation carries, as if it had adopted it
+    // first: its control pair … and its Rotator as the epoch's snapshot
+    // authority."
+    expect(after.refounder).toBe(admin);
+    expect(after.controlPk).toBe(bytesToHex(lowControlPk));
+    expect(after.heldRoots[0]).toMatchObject({
+      epoch,
+      refounder: admin,
+      controlPk: bytesToHex(lowControlPk),
+    });
+    // "A client MAY keep the losing fork's key to read what was sent into it."
+    expect(
+      after.heldRoots
+        .filter((r) => r.epoch === epoch)
+        .map((r) => bytesToHex(r.key)),
+    ).toEqual([bytesToHex(low), bytesToHex(high)]);
+    // The root both stepped off keeps the read cutoff the first adoption put
+    // on it: the late sibling's earlier time hides nothing already read.
+    expect(after.heldRoots.find((r) => r.epoch === 1n)!.retiredAt).toBe(
+      NOW - 60,
+    );
+
+    // Settled: the next poll, before or after the reload, changes nothing.
+    for (const state of [before, after]) {
+      expect(
+        await watchBaseRekey(state, fold, viewer, JOINED_MS, { pool }),
+      ).toEqual({ adopted: false, excluded: false, stranded: false });
+    }
+  });
+
+  it("stays on the lower sibling when the HIGHER one arrives late (down-only)", async () => {
+    const { fold } = staffed();
+    const events = await adoptFirst(await fromAdmin(low, NOW - 60), fold);
+    const before = await reloaded();
+    const rowBefore = await readAdoption(me, idHex);
+
+    events.push(await fromOwner(high, NOW - 30));
+    expect(
+      await watchBaseRekey(before, fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    expect((await readAdoption(me, idHex))?.roots).toEqual(rowBefore?.roots);
+    const after = await reloaded();
+    expect(bytesToHex(after.root)).toBe(bytesToHex(low));
+    expect(after.refounder).toBe(admin);
+    expect(after.heldRoots.filter((r) => r.epoch === epoch)).toHaveLength(1);
+  });
+
+  it("converges when the LIST already carries the higher sibling", async () => {
+    // Another device published the adoption; no row is left here.
+    const { fold } = staffed();
+    const events: NostrEvent[] = [
+      await fromOwner(high, NOW - 60),
+      await fromAdmin(low, NOW - 50),
+    ];
+    relay = await startMockRelay({ kind: "paged", events });
+    pool = new RelayPool();
+    const listed = community({
+      root: high,
+      rootEpoch: epoch,
+      refounder: rotator,
+      heldRoots: [
+        { epoch, key: high, refounder: rotator },
+        { epoch: 1n, key: root, retiredAt: NOW - 60 },
+      ],
+    });
+    expect(
+      await watchBaseRekey(listed, fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: true, excluded: false, stranded: false });
+    const { community: after, spent } = applyAdoption(
+      listed,
+      await readAdoption(me, idHex),
+    );
+    expect(spent).toBe(false);
+    expect(bytesToHex(after.root)).toBe(bytesToHex(low));
+    expect(after.refounder).toBe(admin);
+    expect(
+      after.heldRoots
+        .filter((r) => r.epoch === epoch)
+        .map((r) => bytesToHex(r.key)),
+    ).toEqual([bytesToHex(low), bytesToHex(high)]);
+  });
+
+  it("never reopens the retired root's read window for a late sibling", async () => {
+    const { fold } = staffed();
+    const events = await adoptFirst(await fromOwner(high, NOW - 60), fold);
+    const before = await reloaded();
+    // The sibling's rumor claims a later time than the rotation adopted.
+    events.push(await fromAdmin(low, NOW - 5));
+    expect(
+      (await watchBaseRekey(before, fold, viewer, JOINED_MS, { pool })).adopted,
+    ).toBe(true);
+    const after = await reloaded();
+    expect(bytesToHex(after.root)).toBe(bytesToHex(low));
+    expect(after.heldRoots.find((r) => r.epoch === 1n)!.retiredAt).toBe(
+      NOW - 60,
+    );
+  });
+
+  describe("a late sibling the spec does not prefer changes nothing", () => {
+    /** Adopt the owner's higher root, deliver `late`, and expect no change. */
+    async function unchanged(
+      late: () => Promise<NostrEvent>,
+      foldAfter?: FoldedControl,
+    ) {
+      const { fold } = staffed();
+      const events = await adoptFirst(await fromOwner(high, NOW - 60), fold);
+      const before = await reloaded();
+      const rowBefore = await readAdoption(me, idHex);
+      events.push(await late());
+      expect(
+        await watchBaseRekey(before, foldAfter ?? fold, viewer, JOINED_MS, {
+          pool,
+        }),
+      ).toEqual({ adopted: false, excluded: false, stranded: false });
+      const rowAfter = await readAdoption(me, idHex);
+      expect(rowAfter?.roots).toEqual(rowBefore?.roots);
+      expect(rowAfter?.excludedAtEpoch).toBeUndefined();
+      expect(bytesToHex((await reloaded()).root)).toBe(bytesToHex(high));
+    }
+
+    it("from a signer the Roster gives no BAN (holding the prior root is not authority)", async () => {
+      // §3 Authority: "a removed member still holding the prior root … can
+      // construct a perfectly shaped rotation".
+      const strangerSk = generateSecretKey();
+      await unchanged(() =>
+        rotationWrap({
+          address: address(),
+          scopeIdHex: ROOT_SCOPE_HEX,
+          newEpoch: epoch,
+          prevEpoch: 1n,
+          prevKey: root,
+          blobs: [
+            blobForMe(
+              wrappedPlain(new Uint8Array(32), epoch, low),
+              ROOT_SCOPE_HEX,
+              epoch,
+              strangerSk,
+            ),
+          ],
+          createdAt: NOW - 30,
+          rotatorSk: strangerSk,
+        }),
+      );
+    });
+
+    it("from a Rotator BANNED since the epoch was adopted", async () => {
+      const { fold } = staffed();
+      await unchanged(() => fromAdmin(low, NOW - 30), {
+        ...fold,
+        banned: new Set([admin]),
+      });
+    });
+
+    it("from a Rotator DEMOTED since: its citation no longer stands (CORD-04 §5)", async () => {
+      await unchanged(() => fromAdmin(low, NOW - 30), folded());
+    });
+
+    it("citing no Grant at all", async () => {
+      await unchanged(() => fromAdmin(low, NOW - 30, { vac: undefined }));
+    });
+
+    it("leaving out the owner (the omission rule, §2)", async () => {
+      await unchanged(() => fromAdmin(low, NOW - 30, { forOwner: false }));
+    });
+
+    it("that does not extend the root both siblings stepped off (§2 continuity)", async () => {
+      await unchanged(() => fromAdmin(low, NOW - 30, { prevKey: random32() }));
+    });
+
+    it("carrying no blob for us: neither a convergence nor a removal", async () => {
+      await unchanged(() => fromAdmin(low, NOW - 30, { forMe: false }));
+    });
+
+    it("a replay of the rotation already adopted", async () => {
+      await unchanged(() => fromOwner(high, NOW - 10));
+    });
+  });
+
+  it("settles the held epoch before looking at the next one", async () => {
+    // A rotation minted off the losing sibling extends a root the Community
+    // did not converge on.
+    const { fold } = staffed();
+    const events = await adoptFirst(await fromOwner(high, NOW - 60), fold);
+    const before = await reloaded();
+    const next = random32();
+    events.push(
+      await fromAdmin(low, NOW - 50),
+      await rotationWrap({
+        address: baseRekeyGroupKey(high, communityId, 3n),
+        scopeIdHex: ROOT_SCOPE_HEX,
+        newEpoch: 3n,
+        prevEpoch: 2n,
+        prevKey: high,
+        blobs: [
+          blobForMe(
+            wrappedPlain(new Uint8Array(32), 3n, next),
+            ROOT_SCOPE_HEX,
+            3n,
+          ),
+        ],
+        createdAt: NOW - 20,
+      }),
+    );
+    expect(
+      (await watchBaseRekey(before, fold, viewer, JOINED_MS, { pool })).adopted,
+    ).toBe(true);
+    const after = await reloaded();
+    expect(after.rootEpoch).toBe(epoch);
+    expect(bytesToHex(after.root)).toBe(bytesToHex(low));
+    // A poll that still holds the pre-heal community (the reload has not
+    // landed) must not step to epoch 3 off the root the heal superseded.
+    expect(
+      await watchBaseRekey(before, fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    expect((await reloaded()).rootEpoch).toBe(epoch);
+  });
+
+  it("re-reads the held epoch's address in full once per session, then resumes from the cursor", async () => {
+    const { fold } = staffed();
+    await adoptFirst(await fromOwner(high, NOW - 60), fold);
+    const before = await reloaded();
+    const heldAddress = address().pk;
+    const asks = () =>
+      relay!
+        .reqFilters()
+        .filter((f) => (f.authors as string[]).includes(heldAddress));
+    const firstAsks = asks().length;
+    await watchBaseRekey(before, fold, viewer, JOINED_MS, { pool });
+    await watchBaseRekey(before, fold, viewer, JOINED_MS, { pool });
+    const later = asks().slice(firstAsks);
+    expect(later[0].since).toBeUndefined();
+    expect(later[later.length - 1].since).toBe(NOW - 60);
+  });
+
+  it("looks at nothing when no root is held at the epoch below (joined at this one)", async () => {
+    const events: NostrEvent[] = [await fromAdmin(low, NOW - 30)];
+    relay = await startMockRelay({ kind: "paged", events });
+    pool = new RelayPool();
+    const { fold } = staffed();
+    const joinedHere = community({
+      root: high,
+      rootEpoch: epoch,
+      heldRoots: [{ epoch, key: high }],
+    });
+    expect(
+      await watchBaseRekey(joinedHere, fold, viewer, JOINED_MS, { pool }),
+    ).toEqual({ adopted: false, excluded: false, stranded: false });
+    expect(await readAdoption(me, idHex)).toBeUndefined();
+  });
+});

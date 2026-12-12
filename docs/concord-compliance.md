@@ -39,7 +39,7 @@ where the gaps are.
 on `main`, not the PR bodies), #476 (Roles v2) and the CORD-04 §8–§9 rows
 of the channel-permissions (#478), Timeouts (#479) and Nicknames (#480) PRs, the CORD-03 §2 sealed-metadata rows, the CORD-03 §1 restricted- and Locked-Channel reader, the access-plane reader for writer and certifier keys, writing at writer addresses, read-key deliveries, and read-only history deliveries, then the re-audit at `d9cc3c5`
 ([Gap classification](#gap-classification-re-audit-at-d9cc3c5)), then plan
-item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display, then role mentions), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows), plan item 6 (leaving a Community), plan item 4a (Community List: seed reads, 13302 no longer written, extensions verbatim) and plan item 4b (CORD-06 rotations read through the library's codec, 7 rows). Plan item 3 changed no row: the legacy fold was not migrated ([Plan item 3 outcome](#plan-item-3-outcome)). Line numbers in untouched rows still refer
+item 8 (CORD-07 §4–§5 call presence, 9 rows), plan item 5 (member write hygiene and key entitlement), plan item 7 (channel display, then role mentions), plan item 2 (library codecs: App. B event cap, CORD-04 §7 lowercase `keys`), plan item 9 (CORD-07 §7 reader-side call moderation, 13 rows), plan item 6 (leaving a Community), plan item 4a (Community List: seed reads, 13302 no longer written, extensions verbatim) and plan item 4b (CORD-06 rotations read through the library's codec, 7 rows). Plan item 3 changed no row: the legacy fold was not migrated ([Plan item 3 outcome](#plan-item-3-outcome)). The late-sibling follow-up (CORD-06 §3 down-only heal) rewrote two rows' notes and changed no status, so no count moved. Line numbers in untouched rows still refer
 to `bb70958`.
 
 | Status | Rules |
@@ -382,6 +382,20 @@ exported. So grimoire's walk and `applyAdoption` stay, and the differential
 cases run the library's readers over the same stored rounds: on a plain
 base adoption, a plain Channel adoption and a plain Channel removal they
 agree with grimoire, field for field.
+
+**The down-only re-read (CORD-06 §3) is grimoire's too.** The library does it
+in `/client` (`sync/epoch-walk.ts`, not adopted); grimoire's is
+`healHeldEpoch` in `concord-rekey-watch.ts`, sharing the library's
+`isStrictlyLowerKey` so both order siblings alike. Three choices the spec
+leaves open, each the conservative one: a late sibling's Rotator is judged
+on the fold held now (one banned or demoted since is refused: it still holds
+the prior root and could mint an arbitrarily low key); the read cutoff on
+the root both siblings stepped off stays where the first adoption put it;
+and a sibling with no blob for this reader is neither a convergence nor a
+removal, as when both are in view. The held epoch settles before the next
+one is read, as the library's walk does: a reader that finds both a lower
+sibling and a rotation minted off the higher one takes the sibling, and
+reaches the other branch only if its Rotator re-issues on the winning chain.
 
 ### Writing in restricted and Locked Channels (design)
 
@@ -1121,9 +1135,10 @@ where no guard reaches.
   cutoff on the key it supersedes (`retirementSecond`), as the library does;
   before, a time of 0 hid everything sealed under that key.
 - **Left:** the fragment split (L761, L762) is a writer-side repack, not a
-  rotation read. Stock relays (L733) likewise. A rotation that arrives after
+  rotation read. Stock relays (L733) likewise. ~~A rotation that arrives after
   its epoch was adopted is not re-read, so the down-only heal to a lower
-  sibling happens only while both are in view (`main` already had this).
+  sibling happens only while both are in view~~: fixed in the follow-up
+  (`healHeldEpoch`, CORD-06 §3 row "same-epoch heal is down-only").
 - **Lines:** see the PR. The plan's −1,000 / +250 for item 4 assumed the
   library's readers could be taken whole.
 
@@ -1785,9 +1800,9 @@ The tables follow. Line numbers refer to `main` at `bb70958`.
 | §3 | Rotation duties: re-seal Pin List/metadata; "MUST NOT re-seal what it couldn't read"; MAY backstop | MUST | n/a | — | Writer-only |
 | §3 | Refounding "resumable, not atomic"; state acquired before first publish | rule | n/a | — | Writer-only |
 | §3 | Race: "lexicographically lowest new base key wins — the control_root pair rides the winner's blobs, never compared" | MUST | implemented | `rekey.ts:374-376`; `concord-rekey-watch.ts:434-443`; `concord-adoptions.ts:139-183` | Channel race: `concord-rekey-watch.ts:633` |
-| §3 | Converging client "adopts all the sibling's rotation carries… its control pair, its sever mark and its Rotator as the epoch's snapshot authority" | MUST | partial | `concord-adoptions.ts:147-175, 278-291`; `guestbook.ts:56` | Control pair and refounder follow the winner; `sever` not tracked at all |
+| §3 | Converging client "adopts all the sibling's rotation carries… its control pair, its sever mark and its Rotator as the epoch's snapshot authority" | MUST | partial | `concord-adoptions.ts:147-175, 278-291`; `guestbook.ts:56` | Control pair and refounder follow the winner, a late sibling's included (`healHeldEpoch` records it ahead of the root it supersedes); the read cutoff on the root both stepped off stays as first adopted; every losing sibling stays held; the snapshot authority at an epoch held twice is the winner's (`guestbook.ts` `snapshotAuthorities`); `sever` not tracked at all |
 | §3 | "A client MAY keep the losing fork's key" | MAY | implemented | `concord-adoptions.ts:176-181` | Both roots held |
-| §3 | "same-epoch heal is down-only — a held epoch re-converges solely to a strictly lower sibling" | MUST | implemented | `concord-adoptions.ts:138-145` | |
+| §3 | "same-epoch heal is down-only — a held epoch re-converges solely to a strictly lower sibling" | MUST | implemented | `src/services/concord-rekey-watch.ts` (`healHeldEpoch`); `concord-adoptions.ts` (`applyAdoption`) | Was implemented only while both siblings were in view: the watch read `rootEpoch + 1` alone, so a sibling arriving after its epoch was adopted was never read. Now the held epoch's address (under the root held at `rootEpoch − 1`) is re-read on every poll, in full once per session and relay, and a strictly lower sibling is adopted after the same checks as a first adoption: authority and citation on the fold held now, continuity, the omission rule, the blob's binding. The held epoch settles before the next one is looked at. Limits: a sibling carrying no blob for this reader changes nothing; a member who joined at the held epoch holds no root below it and can't re-read. `concord-rekey-watch.test.ts` "a sibling rotation that arrives after its epoch was adopted". |
 | §3 | Rotator "MUST mint the split" on any base rotation | MUST | n/a | — | Writer-only |
 | §3 | "A reader honors a 72-byte base blob at any epoch, folding that epoch's Control at the legacy address" | MUST | implemented | `rekey.ts:143`; `concord-adoptions.ts:195-200`; `src/lib/concord/control-address.ts:49-53` | |
 | §3 | "SHOULD warn when that downgrades a split Community" | SHOULD | missing | `concord-adoptions.ts:199` | A legacy blob after a split epoch silently clears `controlPk`; no warning anywhere |
