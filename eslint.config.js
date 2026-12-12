@@ -237,6 +237,40 @@ const noInlineDynamicImport = {
   },
 };
 
+// The whole containment argument for a pre-1.0 dependency is that a
+// breaking change lands in one file. It leaked to five before this rule
+// existed. Type-only imports are exempt — they are erased at build and a
+// breaking type change fails tsc loudly.
+const kehtoSeam = {
+  group: ["@kehto/*", "@napplet/*"],
+  importNames: undefined,
+  allowTypeImports: true,
+  message:
+    "Import Kehto only through src/services/kehto.ts, the single seam. Add what you need to its re-exports.",
+};
+
+// Orrery (src/orrery/) is an experiment with its own design system and its
+// own entry (orrery.html). The boundary runs both ways so that it can be
+// lifted out, or deleted, without touching Grimoire: Astryx and StyleX are
+// its dependencies alone, and nothing of Grimoire's may come to rely on it.
+// Orrery itself may import Grimoire's core; an override below lifts these
+// for src/orrery/. No type-import exemption: a type import is still a
+// dependency on the package being installed.
+const orreryBoundary = [
+  {
+    group: ["@astryxdesign/*", "@stylexjs/*"],
+    message:
+      "Astryx and StyleX belong to Orrery: import them only inside src/orrery/. Grimoire's own UI is shadcn/Radix.",
+  },
+  {
+    group: ["@/orrery", "@/orrery/**", "**/orrery/**"],
+    message:
+      "Nothing outside src/orrery/ may import from it: Orrery is an experiment that has to stay removable.",
+  },
+];
+
+const restrictedImports = [kehtoSeam, ...orreryBoundary];
+
 export default tseslint.config(
   // .agents holds vendored agent skills (installed via `npx skills add`);
   // .claude holds agent config and git worktrees. Neither is our source.
@@ -279,24 +313,8 @@ export default tseslint.config(
       // See relaySyntaxRules and blockedRelaySyntaxRules above.
       "no-restricted-syntax": ["error", ...relaySyntaxRules],
 
-      // The whole containment argument for a pre-1.0 dependency is that a
-      // breaking change lands in one file. It leaked to five before this rule
-      // existed. Type-only imports are exempt below — they are erased at build
-      // and a breaking type change fails tsc loudly.
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            {
-              group: ["@kehto/*", "@napplet/*"],
-              importNames: undefined,
-              allowTypeImports: true,
-              message:
-                "Import Kehto only through src/services/kehto.ts, the single seam. Add what you need to its re-exports.",
-            },
-          ],
-        },
-      ],
+      // Two boundaries, both defined above: the Kehto seam, and Orrery's.
+      "no-restricted-imports": ["error", { patterns: restrictedImports }],
 
       // --- Rules newly promoted to error by eslint 10 / react-hooks 7 ---
       // They flagged ~140 sites in pre-existing code and were pinned to "warn"
@@ -320,8 +338,22 @@ export default tseslint.config(
     },
   },
   {
-    // The seam itself, and the tests that pin our constants to Kehto's.
+    // The seam itself, and the tests that pin our constants to Kehto's:
+    // exempt from the Kehto rule, still outside Orrery.
     files: ["src/services/kehto.ts", "**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": ["error", { patterns: orreryBoundary }],
+    },
+  },
+  {
+    // Inside Orrery the boundary is home ground; the Kehto seam still holds.
+    files: ["src/orrery/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": ["error", { patterns: [kehtoSeam] }],
+    },
+  },
+  {
+    files: ["src/orrery/**/*.test.{ts,tsx}"],
     rules: { "no-restricted-imports": "off" },
   },
   {

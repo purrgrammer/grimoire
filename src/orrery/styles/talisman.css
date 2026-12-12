@@ -1,0 +1,853 @@
+/*
+ * The components' own CSS. Every value is a token: an Astryx one
+ * (`--color-*`, `--radius-*`, `--duration-*`, `--ease-*`) or one of ours
+ * (`--tal-*`), and both come from theme/tokens.ts. A literal here is a
+ * layout fact (a grid, a gap between two parts of one component), never a
+ * look.
+ */
+
+.tal-root {
+  min-height: 100dvh;
+  background: var(--color-background-body);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-body);
+  font-size: var(--text-body-size);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  --tal-ring-color: var(--color-text-primary);
+}
+
+.tal-root :is(h1, h2, h3, h4, p, ul, ol, figure, dl, dd) {
+  margin: 0;
+}
+.tal-root :is(ul, ol) {
+  padding: 0;
+  list-style: none;
+}
+.tal-root :is(h1, h2, h3, h4) {
+  font-weight: var(--tal-display-weight);
+  letter-spacing: var(--tal-display-tracking);
+}
+
+.tal-root button:not([class*="astryx"]):focus-visible,
+.tal-root a:focus-visible {
+  outline: var(--focus-outline-width) solid var(--color-text-primary);
+  outline-offset: 3px;
+}
+
+.tal-caption {
+  font-size: var(--tal-caption-size);
+  font-weight: var(--tal-caption-weight);
+  letter-spacing: var(--tal-caption-tracking);
+  color: var(--color-text-secondary);
+}
+
+.tal-reading {
+  font-size: var(--tal-reading-size);
+  font-weight: var(--tal-reading-weight);
+  letter-spacing: var(--tal-reading-tracking);
+  line-height: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The lip: an edge you can grab. */
+.tal-lip {
+  display: block;
+  width: var(--tal-lip-width);
+  height: var(--tal-lip-height);
+  margin: 10px auto;
+  border-radius: var(--radius-full);
+  background: var(--color-border-emphasized);
+}
+
+/* Fresh. */
+.tal-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--tal-caption-size);
+  color: var(--color-text-secondary);
+}
+.tal-live__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--tal-fresh);
+  animation: tal-breathe var(--duration-slow-max) var(--ease-standard) infinite
+    alternate;
+}
+@keyframes tal-breathe {
+  to {
+    transform: scale(1.5);
+    opacity: 0.55;
+  }
+}
+
+/* ── The seal ─────────────────────────────────────────────────────────── */
+
+.tal-seal {
+  position: relative;
+  display: inline-flex;
+  justify-content: center;
+  min-width: var(--tal-seal-size);
+}
+.tal-seal__button {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  cursor: pointer;
+  border-radius: var(--radius-element);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.tal-seal__disc {
+  display: grid;
+  place-items: center;
+  width: var(--tal-seal-size);
+  height: var(--tal-seal-size);
+  border-radius: var(--tal-seal-radius);
+  background: var(--tal-seal);
+  color: var(--tal-on-seal);
+  transition:
+    transform var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+.tal-seal[data-kind="system"] .tal-seal__disc {
+  background: var(--tal-seal-system);
+  color: var(--tal-on-seal-system);
+}
+/* A site stands inside its own ring. The disc gives up the room the ring
+   takes, so a site and an app have the same footprint. */
+.tal-seal[data-kind="site"] .tal-seal__disc {
+  --inset: calc(var(--tal-ring-gap) + var(--tal-ring-width));
+  width: calc(var(--tal-seal-size) - 2 * var(--inset));
+  height: calc(var(--tal-seal-size) - 2 * var(--inset));
+  margin: var(--inset);
+  outline: var(--tal-ring-width) solid var(--tal-ring-color);
+  outline-offset: var(--tal-ring-gap);
+}
+.tal-seal__glyph {
+  width: var(--tal-seal-glyph);
+  height: var(--tal-seal-glyph);
+}
+.tal-seal__letter {
+  font-size: var(--tal-seal-letter);
+  font-weight: var(--tal-seal-letter-weight);
+  line-height: 1;
+}
+.tal-seal__label {
+  max-width: calc(var(--tal-seal-size) + 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--tal-seal-label-size);
+  color: var(--color-text-primary);
+}
+
+/* Pressed: into the stone. */
+.tal-seal__button:active .tal-seal__disc,
+.tal-seal[data-state="pressed"] .tal-seal__disc {
+  transform: scale(var(--tal-press-scale));
+}
+
+/* Held: it rises for as long as the hold takes, so the lift is visible
+   before it completes. */
+.tal-seal[data-holding] .tal-seal__disc {
+  transform: translateY(-5px) scale(var(--tal-lift-scale));
+  box-shadow: var(--tal-shadow-lift);
+  transition:
+    transform var(--tal-hold) var(--ease-standard),
+    box-shadow var(--tal-hold) var(--ease-standard);
+}
+
+/* Editing: lifted, and it stays lifted. Only this casts a shadow. */
+.tal-seal[data-editing] .tal-seal__disc {
+  transform: translateY(-3px) scale(1.04);
+  box-shadow: var(--tal-shadow-lift);
+  animation: tal-float var(--duration-slow-max) ease-in-out infinite alternate;
+}
+@keyframes tal-float {
+  to {
+    transform: translateY(-6px) scale(1.04);
+  }
+}
+
+/* Couldn't be verified: the seal is broken open. */
+.tal-seal[data-state="broken"] .tal-seal__disc {
+  background: transparent;
+  color: var(--color-text-secondary);
+  border: var(--tal-ring-width) dashed var(--color-border-emphasized);
+  box-sizing: border-box;
+}
+.tal-seal[data-state="broken"][data-kind="site"] .tal-seal__disc {
+  outline-style: dashed;
+  outline-color: var(--color-border-emphasized);
+}
+.tal-seal[data-state="broken"] .tal-seal__label {
+  color: var(--color-text-secondary);
+}
+
+/* Fresh: the cinnabar dot. */
+.tal-seal__dot {
+  position: absolute;
+  top: -4px;
+  left: calc(50% + var(--tal-seal-size) / 2 - var(--tal-dot-size) + 4px);
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: var(--tal-dot-size);
+  height: var(--tal-dot-size);
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--tal-fresh);
+  color: var(--tal-on-fresh);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.tal-seal__remove {
+  all: unset;
+  box-sizing: border-box;
+  position: absolute;
+  top: -8px;
+  right: calc(50% + var(--tal-seal-size) / 2 - var(--tal-remove-size) + 6px);
+  display: grid;
+  place-items: center;
+  width: var(--tal-remove-size);
+  height: var(--tal-remove-size);
+  border-radius: var(--radius-full);
+  background: var(--color-text-primary);
+  color: var(--color-background-body);
+  cursor: pointer;
+}
+/* The control is small; the place a finger can land on is not. */
+.tal-seal__remove::after {
+  content: "";
+  position: absolute;
+  inset: calc((var(--tal-remove-size) - var(--tal-target)) / 2);
+}
+.tal-seal__remove svg {
+  width: 14px;
+  height: 14px;
+}
+.tal-seal__remove--static {
+  position: absolute;
+  top: -8px;
+  left: -8px;
+  right: auto;
+}
+
+/* ── Dock ─────────────────────────────────────────────────────────────── */
+
+.tal-dock {
+  margin: 0 14px 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-full);
+  background: var(--color-background-muted);
+}
+.tal-dock__slots {
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+}
+.tal-dock__slot {
+  display: grid;
+}
+.tal-dock__empty {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: var(--tal-seal-size);
+  height: var(--tal-seal-size);
+  border-radius: var(--tal-seal-radius);
+  border: var(--tal-ring-width) dashed var(--color-border-emphasized);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.tal-dock__empty svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* ── Home ─────────────────────────────────────────────────────────────── */
+
+.tal-home {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tal-home__bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 14px 0;
+}
+.tal-home__pages {
+  flex: 1;
+  min-height: 0;
+}
+/* A page stops short of the edge, so the next one shows: there is more
+   that way. Carousel wraps each child; the wrapper is what gets the width. */
+.tal-home__pages .astryx-carousel-scroller {
+  height: 100%;
+  align-items: stretch;
+}
+.tal-home__pages .astryx-carousel-scroller > * {
+  flex: 0 0 calc(100% - 34px);
+  min-width: 0;
+  min-height: 0;
+}
+.tal-home__pages .astryx-carousel-scroller > :last-child {
+  flex-basis: 100%;
+}
+.tal-home__page {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 12px 0 12px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.tal-home__pages .astryx-carousel-scroller > :last-child .tal-home__page {
+  padding-right: 20px;
+}
+.tal-home__widgets {
+  display: grid;
+  gap: 14px;
+}
+.tal-home__grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--tal-grid-gap) 0;
+  justify-items: center;
+  padding-top: 8px;
+}
+
+.tal-strokes {
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  height: 32px;
+  padding-bottom: 6px;
+}
+.tal-strokes__stroke {
+  all: unset;
+  display: grid;
+  align-items: end;
+  justify-items: center;
+  width: 16px;
+  height: 28px;
+  cursor: pointer;
+  border-radius: var(--radius-inner);
+}
+.tal-strokes__stroke::before {
+  content: "";
+  width: var(--tal-stroke-width);
+  height: var(--tal-stroke-length);
+  border-radius: var(--radius-full);
+  background: var(--tal-text-faint);
+  transition:
+    height var(--duration-medium) var(--ease-standard),
+    background-color var(--duration-medium) var(--ease-standard);
+}
+.tal-strokes__stroke[aria-current="page"]::before {
+  height: var(--tal-stroke-length-current);
+  background: var(--color-text-primary);
+}
+
+/* ── Widget ───────────────────────────────────────────────────────────── */
+
+.tal-widget {
+  position: relative;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  padding: var(--tal-panel-pad);
+  border-radius: var(--tal-radius-panel);
+  background: var(--color-background-card);
+}
+/* A number needs no panel: it stands on the stone. */
+.tal-widget[data-size="small"] {
+  padding: 4px 0;
+  background: none;
+  border-radius: 0;
+}
+.tal-widget__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.tal-widget__title {
+  font-size: var(--tal-caption-size);
+  font-weight: var(--tal-caption-weight);
+  letter-spacing: var(--tal-caption-tracking);
+  color: var(--color-text-secondary);
+}
+.tal-widget__reading {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.tal-widget__unit {
+  font-size: 1.0625rem;
+  color: var(--color-text-secondary);
+}
+.tal-widget__body {
+  display: grid;
+  gap: 10px;
+}
+.tal-widget__posts {
+  display: grid;
+  gap: 16px;
+}
+.tal-widget[data-size="large"] .tal-widget__posts {
+  max-height: 300px;
+  overflow-y: auto;
+}
+.tal-post {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+}
+.tal-post__author {
+  font-weight: 600;
+}
+.tal-post__ago {
+  font-size: var(--tal-caption-size);
+  color: var(--color-text-secondary);
+}
+.tal-post__text {
+  grid-column: 1 / -1;
+  color: var(--color-text-secondary);
+}
+/* Medium is a glance: one line each. Large is for reading. */
+.tal-widget[data-size="medium"] .tal-post__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tal-widget__trouble {
+  justify-items: start;
+  color: var(--color-text-primary);
+}
+.tal-widget[data-editing] {
+  box-shadow: var(--tal-shadow-lift);
+}
+.tal-widget[data-editing][data-size="small"] {
+  box-shadow: none;
+}
+.tal-widget[data-editing][data-size="small"] .tal-widget__head {
+  padding-left: 24px;
+}
+.tal-widget__resize {
+  all: unset;
+  box-sizing: border-box;
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  display: grid;
+  place-items: center;
+  width: var(--tal-remove-size);
+  height: var(--tal-remove-size);
+  border-radius: var(--radius-full);
+  background: var(--color-text-primary);
+  color: var(--color-background-body);
+  cursor: pointer;
+}
+.tal-widget__resize::after {
+  content: "";
+  position: absolute;
+  inset: calc((var(--tal-remove-size) - var(--tal-target)) / 2);
+}
+.tal-widget__resize svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* ── Switcher ─────────────────────────────────────────────────────────── */
+
+.tal-switcher {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-height: 0;
+}
+.tal-switcher__cards {
+  display: flex;
+  gap: 14px;
+  padding: 34px 20px 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.tal-card {
+  flex: 0 0 72%;
+  scroll-snap-align: start;
+  padding: 0 16px 16px;
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+  cursor: grab;
+  touch-action: pan-x;
+  user-select: none;
+  -webkit-user-select: none;
+  will-change: transform;
+}
+.tal-card[data-dragging] {
+  cursor: grabbing;
+  box-shadow: var(--tal-shadow-lift);
+}
+.tal-card__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.tal-card__names {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.tal-card__name {
+  font-weight: 600;
+}
+.tal-card__close,
+.tal-frame__control {
+  all: unset;
+  box-sizing: border-box;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--tal-target);
+  height: var(--tal-target);
+  border-radius: var(--radius-full);
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+:is(.tal-card__close, .tal-frame__control):hover {
+  background: var(--color-overlay-hover);
+}
+:is(.tal-card__close, .tal-frame__control):active {
+  background: var(--color-overlay-pressed);
+}
+:is(.tal-card__close, .tal-frame__control):disabled {
+  color: var(--tal-text-faint);
+  cursor: default;
+  background: none;
+}
+:is(.tal-card__close, .tal-frame__control) svg {
+  width: 20px;
+  height: 20px;
+}
+.tal-card__preview {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+.tal-card__preview span {
+  height: 12px;
+  border-radius: var(--radius-full);
+  background: var(--color-background-muted);
+}
+.tal-card__preview span:nth-child(2) {
+  width: 80%;
+}
+.tal-card__preview span:nth-child(3) {
+  width: 55%;
+  margin-bottom: 44px;
+}
+.tal-switcher__hint {
+  text-align: center;
+}
+
+/* ── App frame and site bar ───────────────────────────────────────────── */
+
+.tal-frame {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tal-frame__bar {
+  display: grid;
+  grid-template-columns: var(--tal-target) 1fr var(--tal-target);
+  align-items: center;
+  padding: 6px 8px;
+}
+.tal-frame__title {
+  display: grid;
+  justify-items: center;
+}
+.tal-frame__name {
+  font-weight: 600;
+}
+.tal-frame__content {
+  flex: 1;
+  min-height: 0;
+  margin: 0 8px;
+  border-radius: var(--radius-container);
+  background: var(--color-background-card);
+  overflow: auto;
+}
+.tal-frame__home {
+  all: unset;
+  display: block;
+  width: 100%;
+  cursor: pointer;
+}
+
+.tal-sitebar {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 6px 16px 14px;
+}
+.tal-sitebar__address {
+  padding: 5px 14px;
+  border-radius: var(--radius-full);
+  outline: var(--tal-ring-width) solid var(--tal-ring-color);
+  font-weight: 500;
+}
+.tal-sitebar[data-verification="checking"] .tal-sitebar__address,
+.tal-sitebar[data-verification="failed"] .tal-sitebar__address {
+  outline-style: dashed;
+  outline-color: var(--color-border-emphasized);
+}
+
+/* ── Sheets ───────────────────────────────────────────────────────────── */
+
+/* The real sheet is Astryx's; these are our tokens on it. */
+.tal-root .astryx-bottom-sheet {
+  background: var(--color-background-surface);
+  border-start-start-radius: var(--tal-radius-sheet);
+  border-start-end-radius: var(--tal-radius-sheet);
+  box-shadow: var(--tal-shadow-sheet);
+}
+.tal-sheet {
+  margin-top: auto;
+  background: var(--color-background-surface);
+  border-radius: var(--tal-radius-sheet) var(--tal-radius-sheet) 0 0;
+  box-shadow: var(--tal-shadow-sheet);
+}
+.tal-sheet__content {
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.tal-form {
+  display: grid;
+  gap: 18px;
+  padding: 6px 20px 28px;
+}
+.tal-form__title {
+  font-size: 1.625rem;
+  line-height: 1.1;
+}
+.tal-form__lede {
+  color: var(--color-text-secondary);
+}
+.tal-form__group {
+  display: grid;
+  gap: 12px;
+}
+.tal-form__heading {
+  font-size: var(--tal-caption-size);
+  font-weight: var(--tal-caption-weight);
+  color: var(--color-text-secondary);
+}
+.tal-dockedit {
+  display: grid;
+  gap: 6px;
+}
+.tal-dockedit__row {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto auto;
+  align-items: center;
+  gap: 4px;
+  --tal-seal-size: 40px;
+  --tal-seal-letter: 1rem;
+  --tal-seal-glyph: 18px;
+  --tal-ring-gap: 3px;
+}
+.tal-dockedit__name {
+  padding-left: 10px;
+  font-weight: 500;
+}
+
+/* ── Listing ──────────────────────────────────────────────────────────── */
+
+.tal-listing {
+  display: grid;
+  gap: 18px;
+  padding: 6px 20px 28px;
+}
+.tal-listing__head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.tal-listing__names {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.tal-listing__name {
+  font-size: 1.625rem;
+  line-height: 1.1;
+}
+.tal-listing__summary {
+  font-size: 1.0625rem;
+}
+.tal-listing__section {
+  display: grid;
+  gap: 8px;
+}
+.tal-listing__heading {
+  font-size: var(--tal-caption-size);
+  font-weight: var(--tal-caption-weight);
+  color: var(--color-text-secondary);
+}
+.tal-listing__can {
+  display: grid;
+  gap: 6px;
+}
+.tal-listing__note {
+  color: var(--color-text-secondary);
+}
+.tal-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 500;
+}
+.tal-check__mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-full);
+  background: var(--color-text-primary);
+  color: var(--color-background-surface);
+}
+.tal-check__mark svg {
+  width: 14px;
+  height: 14px;
+}
+.tal-check:not([data-verification="checked"]) .tal-check__mark {
+  box-sizing: border-box;
+  background: none;
+  color: var(--color-text-secondary);
+  border: var(--tal-ring-width) dashed var(--color-border-emphasized);
+}
+.tal-check[data-verification="failed"] {
+  align-items: flex-start;
+  font-weight: 400;
+}
+
+/* ── Shelf ────────────────────────────────────────────────────────────── */
+
+.tal-shelf {
+  display: grid;
+  gap: 16px;
+}
+.tal-shelf__title {
+  padding: 0 20px;
+  font-size: 1.375rem;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+.tal-shelf__item {
+  flex: none;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 4px;
+  width: 92px;
+  padding-top: 8px;
+  text-align: center;
+}
+.tal-shelf__empty {
+  padding: 0 20px;
+  color: var(--color-text-secondary);
+}
+
+/* ── Setup ────────────────────────────────────────────────────────────── */
+
+.tal-setup {
+  display: grid;
+  gap: 18px;
+}
+.tal-setup__name {
+  font-size: 1.875rem;
+  line-height: 1.05;
+}
+.tal-setup__pages {
+  display: grid;
+  gap: 12px;
+}
+.tal-setup__page {
+  display: grid;
+  gap: 14px;
+  padding: var(--tal-panel-pad);
+  border-radius: var(--tal-radius-panel);
+  background: var(--color-background-card);
+}
+.tal-setup__page-name {
+  font-size: 1.0625rem;
+}
+.tal-setup__apps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 10px;
+  padding-top: 4px;
+}
+.tal-setup__feeds {
+  display: grid;
+  gap: 4px;
+  color: var(--color-text-secondary);
+}
+.tal-setup__new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.tal-setup__new .tal-live__dot {
+  animation: none;
+}
+.tal-setup__note {
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+.tal-setup__done {
+  padding: 12px 0;
+  text-align: center;
+  font-weight: 600;
+}
+
+/* Reduced motion: nothing floats, breathes or travels by itself. */
+@media (prefers-reduced-motion: reduce) {
+  .tal-seal[data-editing] .tal-seal__disc,
+  .tal-live__dot {
+    animation: none;
+  }
+  .tal-seal__disc,
+  .tal-seal[data-holding] .tal-seal__disc,
+  .tal-strokes__stroke::before {
+    transition-duration: 0.01ms;
+  }
+}
