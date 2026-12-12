@@ -846,8 +846,14 @@ function candidateLists(
  * whose settled edition one of them signed therefore loses its floor; left in
  * place, the floor would hold the entity at an edition that is no longer
  * there, the fold would seat nothing, and a reader that had synced further
- * would disagree with a fresh one. A settled edition that someone else also
- * signed (an unmarked hash names content alone) keeps its floor.
+ * would disagree with a fresh one.
+ *
+ * Whoever ELSE signed the same bytes does not keep the floor. An unmarked
+ * hash names content alone, so anyone holding the staff key can re-sign a
+ * copy of the settled edition, and "a copy … proves nothing about the
+ * edition it copies" (§1): were a copy enough, one from a key with no rank
+ * would pin the entity at an edition nobody admitted signed. A copy whose
+ * signer the Roster does admit is seated by the fold without any floor.
  */
 function floorsWithout(
   priorHeads: Map<string, EntityHead> | undefined,
@@ -857,8 +863,9 @@ function floorsWithout(
   if (!priorHeads || priorHeads.size === 0 || gone.size === 0) {
     return priorHeads;
   }
-  const settledBy = new Map<string, { gone: boolean; kept: boolean }>();
+  let out: Map<string, EntityHead> | undefined;
   for (const e of editions) {
+    if (!gone.has(e.author)) continue;
     const eid = bytesToHex(e.entityId);
     const floor = priorHeads.get(eid);
     if (
@@ -868,16 +875,9 @@ function floorsWithout(
     ) {
       continue;
     }
-    const seen = settledBy.get(eid) ?? { gone: false, kept: false };
-    if (gone.has(e.author)) seen.gone = true;
-    else seen.kept = true;
-    settledBy.set(eid, seen);
+    (out ??= new Map(priorHeads)).delete(eid);
   }
-  const out = new Map(priorHeads);
-  for (const [eid, seen] of settledBy) {
-    if (seen.gone && !seen.kept) out.delete(eid);
-  }
-  return out;
+  return out ?? priorHeads;
 }
 
 /** A settled Roster, and the Role/Grant heads a citation resolves against. */

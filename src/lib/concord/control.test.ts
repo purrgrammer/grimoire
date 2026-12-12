@@ -1878,6 +1878,107 @@ describe("the Banlist is folded by the chain walk, not by fall-through (CORD-04 
       expect(tracking.incomplete).toEqual([]);
     });
 
+    describe("a re-signed copy of the settled edition does not keep its floor (CORD-04 §1 'a copy … proves nothing about the edition it copies')", () => {
+      // Review round 4. A legacy hash names content alone, so anyone holding
+      // the staff key re-signs the settled edition under a key of their own.
+      // The floor was kept whenever "someone else also signed" it: the
+      // banned member's original was taken out, the copy was inadmissible,
+      // and the entity sat at a floor nothing could reach.
+      const stranger = getPublicKey(generateSecretKey());
+
+      /** A reader as `concord-state` runs it: floors raised from each fold. */
+      const track = (batches: OpenedEvent[][]) => {
+        const floors = new Map<string, EntityHead>();
+        const seen: OpenedEvent[] = [];
+        let folded = fold([]);
+        for (const batch of batches) {
+          seen.push(...batch);
+          _resetControlMemosForTests();
+          folded = fold(seen, new Map(floors));
+          for (const [eid, head] of folded.heads) {
+            const prior = floors.get(eid);
+            if (!prior || head.version > prior.version) floors.set(eid, head);
+          }
+        }
+        return folded;
+      };
+
+      it("a moderator's ban stands when their Grant was last re-signed by a since-banned admin", () => {
+        const admin = seat(1, Permissions.MANAGE_ROLES | Permissions.BAN);
+        const moderator = seat(2, Permissions.BAN);
+        const target = seat(3, Permissions.BAN);
+        const reissue = {
+          member: moderator.pk,
+          role_ids: [moderator.roleId],
+          control_wrap: "AA==",
+        };
+        const resigned = (author: string, authority?: AuthorityCitation) =>
+          edition({
+            vsk: VSK_GRANT,
+            entityId: moderator.grantEid,
+            content: reissue,
+            author,
+            authority,
+            version: 2n,
+            prevHash: moderator.grantHash,
+          });
+        const c = chain();
+        c.push([admin.pk]);
+        c.push([admin.pk, target.pk], moderator);
+        const batches = [
+          [
+            ...admin.events,
+            ...moderator.events,
+            ...target.events,
+            resigned(admin.pk, admin.cite),
+          ],
+          [c.events[0]],
+          [resigned(stranger)],
+          [c.events[1]],
+        ];
+        expect(fold(batches.flat()).banned.has(target.pk)).toBe(true);
+        const tracking = track(batches);
+        expect(tracking.banned.has(target.pk)).toBe(true);
+        expect(headOf(tracking)).toBe(2n);
+      });
+
+      it("a Channel a banned admin renamed falls back for every reader, copy or not", () => {
+        const admin = seat(2, Permissions.MANAGE_CHANNELS);
+        const channelId = random32();
+        const key = bytesToHex(channelId);
+        const first = { name: "general", private: false };
+        const renamed = { name: "renamed", private: false };
+        const h1 = hashOf(channelId, 1n, first);
+        const rename = (author: string, authority?: AuthorityCitation) =>
+          edition({
+            vsk: VSK_CHANNEL,
+            entityId: channelId,
+            content: renamed,
+            author,
+            authority,
+            version: 2n,
+            prevHash: h1,
+          });
+        const batches = [
+          [
+            ...admin.events,
+            edition({ vsk: VSK_CHANNEL, entityId: channelId, content: first }),
+            rename(admin.pk, admin.cite),
+          ],
+          [
+            edition({
+              vsk: VSK_BANLIST,
+              entityId: banEid,
+              content: [admin.pk],
+            }),
+          ],
+          [rename(stranger)],
+        ];
+        expect(fold(batches.flat()).channels.get(key)?.name).toBe("general");
+        expect(track(batches).channels.get(key)?.name).toBe("general");
+      });
+    });
+
     it("BY THE SPEC: banning a moderator unmakes their demotions, so a member they demoted holds BAN again", () => {
       // Not a way round the rule: without a Tenure "a ban … takes its
       // target's editions out", the strip included, and the member the
