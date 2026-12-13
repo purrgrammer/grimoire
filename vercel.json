@@ -37,10 +37,6 @@
   ],
   "rewrites": [
     {
-      "source": "/orrery/(.*)",
-      "destination": "/orrery.html"
-    },
-    {
       "source": "/((?!.well-known).*)",
       "destination": "/"
     }
