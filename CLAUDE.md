@@ -25,6 +25,7 @@ deliberately omits:
 | Napplets (NIP-5D, Kehto runtime, capability consent) | `docs/napplets.md` |
 | Android app (Capacitor), release contract, CI, Zapstore, owner gates | `docs/android-zapstore.md` |
 | POST composer: tagged people, inbox relays (NIP-65), drafts | `docs/post-composer.md` |
+| Orrery experiment (second page `orrery.html`, Astryx, import boundary) | `src/orrery/README.md` |
 | Concord: spec compliance ledger (CORD-01..08), security gaps, library decision | `docs/concord-compliance.md` |
 
 The official **`applesauce` skill** (`.claude/skills/applesauce`) and the

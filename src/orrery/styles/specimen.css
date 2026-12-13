@@ -1,0 +1,319 @@
+/* The specimen page: how the components are laid out to be looked at. */
+
+html,
+body {
+  margin: 0;
+}
+
+.spec {
+  box-sizing: content-box;
+  max-width: 1200px;
+  overflow-x: clip;
+  margin: 0 auto;
+  padding: 0 40px 120px;
+}
+
+.spec-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 24px;
+  padding: 72px 0 56px;
+}
+.spec-top__name {
+  display: grid;
+  gap: 20px;
+  max-width: 640px;
+}
+.spec-top__title {
+  font-size: clamp(3.5rem, 12vw, 7.5rem);
+  font-weight: 300;
+  letter-spacing: -0.055em;
+  line-height: 0.85;
+}
+.spec-top__idea {
+  font-size: 1.25rem;
+  line-height: 1.35;
+  color: var(--color-text-secondary);
+  text-wrap: pretty;
+}
+
+.spec-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  padding: 40px 0;
+  align-content: start;
+}
+.spec-section__head {
+  display: grid;
+  gap: 8px;
+  max-width: 560px;
+}
+.spec-section__title {
+  font-size: 2rem;
+  line-height: 1.05;
+}
+.spec-section__lede {
+  color: var(--color-text-secondary);
+  text-wrap: pretty;
+}
+
+.spec-scenes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(390px, 1fr));
+  gap: 0 56px;
+}
+.spec-scenes .spec-section__head {
+  min-height: 7.5rem;
+  align-content: start;
+}
+
+.spec-actions {
+  display: flex;
+  gap: 12px;
+}
+
+/* A phone to show a scene in: a ring on the stone, nothing more. */
+.tal-phone {
+  box-sizing: border-box;
+  width: 390px;
+  max-width: 100%;
+  height: 800px;
+  padding: 9px;
+  border-radius: var(--tal-radius-device);
+  outline: var(--tal-ring-width) solid var(--color-border-emphasized);
+  outline-offset: -1px;
+}
+.tal-phone__screen {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  border-radius: calc(var(--tal-radius-device) - 9px);
+  background: var(--color-background-body);
+}
+
+.spec-store {
+  padding-top: 28px;
+}
+.spec-pad {
+  padding: 28px 20px;
+  overflow-y: auto;
+}
+/* Home, dimmed behind a sheet that is drawn at rest. */
+.spec-behind {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  opacity: 0.4;
+}
+.spec-behind + .tal-sheet {
+  position: relative;
+}
+
+/* The grammar. */
+.spec-rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 40px 32px;
+}
+.spec-rule {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.spec-rule__stage {
+  display: grid;
+  place-items: center start;
+  height: 112px;
+}
+.spec-rule__shape {
+  font-size: 1.125rem;
+}
+.spec-rule__text {
+  color: var(--color-text-secondary);
+  text-wrap: pretty;
+}
+.spec-edge {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  justify-items: center;
+  width: 200px;
+  padding: 0 16px 16px;
+  border-radius: var(--tal-radius-sheet) var(--tal-radius-sheet) 0 0;
+  background: var(--color-background-surface);
+  font-weight: 500;
+  cursor: grab;
+}
+.spec-bleed {
+  display: flex;
+  gap: 12px;
+  width: 226px;
+  overflow: hidden;
+}
+.spec-bleed span {
+  flex: none;
+  width: var(--tal-seal-size);
+  height: var(--tal-seal-size);
+  border-radius: var(--tal-seal-radius);
+  background: var(--tal-seal);
+}
+
+/* The index. */
+.spec-index {
+  margin-top: 40px;
+}
+.spec-states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 40px 32px;
+  align-items: flex-start;
+}
+.spec-state {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+.spec-state[data-wide] {
+  flex: 0 1 372px;
+  min-width: min(100%, 320px);
+}
+.spec-state[data-wide] .spec-state__stage {
+  width: 100%;
+}
+.spec-state__stage {
+  display: grid;
+  padding: 10px 0 0 10px;
+}
+.spec-state[data-wide] .spec-state__stage {
+  padding-left: 0;
+}
+.spec-state__stage > .tal-dock {
+  margin: 0;
+}
+.spec-state__stage > .tal-sheet,
+.spec-state__stage > .tal-listing,
+.spec-state__stage > .tal-shelf {
+  border-radius: var(--tal-radius-sheet);
+  background: var(--color-background-surface);
+  box-shadow: none;
+}
+.spec-state__stage > .tal-listing,
+.spec-state__stage > .tal-shelf {
+  padding-top: 24px;
+  padding-bottom: 24px;
+}
+.spec-screen {
+  display: flex;
+  flex-direction: column;
+  height: 560px;
+  overflow: hidden;
+  border-radius: var(--radius-page);
+  outline: var(--tal-ring-width) solid var(--color-border);
+  outline-offset: -1px;
+}
+.spec-screen--short {
+  height: 300px;
+}
+.spec-filler {
+  padding: 20px;
+  color: var(--color-text-secondary);
+}
+
+/* Tokens. */
+.spec-tokens {
+  display: grid;
+  gap: 40px;
+}
+.spec-swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 20px 16px;
+}
+.spec-swatch {
+  display: grid;
+  gap: 6px;
+}
+.spec-swatch__chips {
+  display: flex;
+}
+.spec-swatch__chips span {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-full);
+  outline: 1px solid var(--color-border);
+  outline-offset: -1px;
+}
+.spec-swatch__chips span + span {
+  margin-left: -8px;
+}
+.spec-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 24px 32px;
+}
+.spec-facts dt {
+  font-weight: 600;
+}
+.spec-facts dd {
+  color: var(--color-text-secondary);
+}
+
+.tal-stub {
+  display: grid;
+  gap: 12px;
+  padding: 72px 24px;
+  max-width: 480px;
+  margin: 0 auto;
+}
+.tal-stub a {
+  color: inherit;
+}
+
+/* On a phone the frame goes away and the scene is the screen. */
+@media (max-width: 520px) {
+  .spec {
+    padding: 0 0 80px;
+  }
+  .spec-top {
+    padding: 48px 20px 32px;
+  }
+  .spec-section {
+    padding: 28px 0;
+  }
+  .spec-section__head,
+  .spec-actions,
+  .spec-rules,
+  .spec-states,
+  .spec-tokens {
+    padding-inline: 20px;
+  }
+  .spec-scenes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .spec-section {
+    min-width: 0;
+  }
+  .spec-scenes .spec-section__head {
+    min-height: 0;
+  }
+  .tal-phone {
+    width: 100%;
+    height: min(800px, 100svh);
+    padding: 0;
+    border-radius: 0;
+    outline: none;
+    border-block: var(--tal-ring-width) solid var(--color-border);
+  }
+  .tal-phone__screen {
+    border-radius: 0;
+  }
+  .spec-state[data-wide] {
+    flex-basis: 100%;
+  }
+}

@@ -1,0 +1,14 @@
+/*
+ * The stylesheet entry. Astryx ships precompiled CSS in cascade layers, so
+ * there is no StyleX compiler in this build: `reset` < `astryx-base` <
+ * `astryx-theme` < `talisman`. Our own rules are plain CSS that reads tokens,
+ * and sit in the last layer so they win without specificity games. The font
+ * is a file inside its npm package, served from this origin.
+ */
+@layer reset, astryx-base, astryx-theme, talisman;
+
+@import "@fontsource-variable/bricolage-grotesque/opsz.css";
+@import "@astryxdesign/core/reset.css";
+@import "@astryxdesign/core/astryx.css";
+@import "./talisman.css" layer(talisman);
+@import "./specimen.css" layer(talisman);
