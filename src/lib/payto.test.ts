@@ -5,6 +5,7 @@ import {
   getPaymentDisplayAddress,
   isWebPaymentTarget,
   getPaymentLabel,
+  getPaymentType,
   getPaytoTargets,
   mergeProfilePayments,
   PAYMENT_TYPES,
@@ -259,6 +260,40 @@ describe("display and link behaviour", () => {
     }
     for (const type of ["bitcoin", "monero", "lightning", "unknowntype"]) {
       expect(isWebPaymentTarget({ type, address: "x" })).toBe(false);
+    }
+  });
+});
+
+describe("Scruple", () => {
+  const LEGACY = `xsl1:${"ab".repeat(32)}`;
+  const BECH32M =
+    "xsl1p5d7rjq7g6rdk2yhzks9smlaqtedr4dekq08ge8ztwac72sfr9rusxg3297";
+
+  it("labels both the network name and the ticker as Scruple", () => {
+    expect(getPaymentLabel("scruple")).toBe("Scruple");
+    expect(getPaymentLabel("xsl")).toBe("Scruple");
+  });
+
+  it("marks it with ℈ alone, kept out of the label", () => {
+    for (const type of ["scruple", "xsl"]) {
+      expect(getPaymentType(type)?.symbol).toBe("℈");
+      expect(getPaymentLabel(type)).not.toContain("℈");
+    }
+  });
+
+  it("matches an uppercase ticker once the tag is read", () => {
+    const [target] = getPaytoTargets(event([["payto", "XSL", BECH32M]]));
+    expect(target.type).toBe("xsl");
+    expect(getPaymentType(target.type)?.label).toBe("Scruple");
+  });
+
+  it("has no URI — the spec defines no scheme — and is not a web target", () => {
+    for (const type of ["scruple", "xsl"]) {
+      for (const address of [BECH32M, LEGACY]) {
+        expect(buildPaymentUri({ type, address })).toBeUndefined();
+        expect(isWebPaymentTarget({ type, address })).toBe(false);
+        expect(getPaymentDisplayAddress({ type, address })).toBe(address);
+      }
     }
   });
 });
