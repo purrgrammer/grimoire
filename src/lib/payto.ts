@@ -38,6 +38,8 @@ export interface PaymentType {
 /** BITCOIN SIGN, the BIP-353 display prefix. */
 const BITCOIN_SIGN = "\u20BF";
 
+const SCRUPLE: PaymentType = { label: "Scruple", symbol: "\u2108" };
+
 /**
  * A symbol is only used where the codepoint is likely to be in a system font
  * and reads as a currency mark. Where it is not — lightning (U+26A1 is
@@ -85,6 +87,12 @@ export const PAYMENT_TYPES: Record<string, PaymentType> = {
   dash: { label: "Dash", symbol: "Đ", scheme: "dash" },
   tether: { label: "Tether", symbol: "₮" },
   cardano: { label: "Cardano", symbol: "₳", scheme: "web+cardano" },
+  // ℈ is U+2108 SCRUPLE. The Scruple spec defines no URI scheme, so like
+  // tether the QR carries the bare address and nothing becomes an href.
+  scruple: SCRUPLE,
+  // `scruple` follows NIP-A3's network-name convention (`bitcoin`, not
+  // `btc`); `xsl` is accepted too because publishers use the ticker.
+  xsl: SCRUPLE,
   cashme: {
     label: "Cash App",
     symbol: "$",

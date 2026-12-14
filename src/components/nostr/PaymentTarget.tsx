@@ -28,9 +28,13 @@ import {
  * The app font first, so glyphs it covers match the address beside them;
  * then a symbol-capable stack for the ones it lacks, so they resolve on
  * Windows, Linux and Android instead of rendering as tofu.
+ *
+ * `serif` comes after `sans-serif` for Android: Roboto has no ℈ (U+2108)
+ * but Noto Serif, Android's `serif`, does. Being last, it only draws a glyph
+ * every earlier family lacks.
  */
 const SYMBOL_FONT_STACK =
-  'var(--font-mono), "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", sans-serif';
+  'var(--font-mono), "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", sans-serif, serif';
 
 /**
  * The network's glyph where one exists and reads as text, an icon otherwise.
