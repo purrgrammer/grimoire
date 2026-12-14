@@ -31,9 +31,9 @@ export interface SupporterInfo {
 }
 
 /**
- * Monthly donation goal in sats (210k sats = 0.0021 BTC)
+ * Monthly donation goal in sats (21k sats = 0.00021 BTC)
  */
-export const MONTHLY_GOAL_SATS = 210_000;
+export const MONTHLY_GOAL_SATS = 21_000;
 
 /**
  * Premium supporter threshold per month (2.1k sats)
