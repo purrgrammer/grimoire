@@ -533,6 +533,9 @@ describe("parseScrupleTip", () => {
     const good = base.tags.find((t) => t[0] === "scash")![1];
     const alphabet =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=+/ ";
+    // Loop-invariant: building a config signs an event, so build it once.
+    const cfg = config();
+    const otherTags = base.tags.filter((t) => t[0] !== "scash");
     for (let i = 0; i < 3000; i++) {
       let scash: string;
       const mode = i % 3;
@@ -558,14 +561,12 @@ describe("parseScrupleTip", () => {
             () => alphabet[rand() % alphabet.length],
           ).join("");
       }
-      const event = {
-        ...base,
-        tags: base.tags.map((t) => (t[0] === "scash" ? ["scash", scash] : t)),
-      };
-      expect(() => parseScrupleTip(event, config())).not.toThrow();
+      const event = { ...base, tags: [["scash", scash], ...otherTags] };
+      expect(() => parseScrupleTip(event, cfg)).not.toThrow();
       expect(() => decodeScash(scash)).not.toThrow();
     }
-  });
+    // Explicit budget: CI runners are several times slower than a laptop.
+  }, 30_000);
 });
 
 describe("tipRecipient — one rule for the decoder and the 10022 lookup", () => {
