@@ -211,6 +211,8 @@ export interface TipOptions {
   /** Salt tag value to publish, if it should differ from the one used. */
   saltTag?: string;
   e?: string;
+  /** Relay hint on the `e` tag. */
+  eRelay?: string;
   a?: string;
   k?: string;
   content?: string;
@@ -248,7 +250,7 @@ export function buildTip(o: TipOptions = {}): NostrEvent {
   tags.push(["p", recipient]);
   tags.push(["u", o.uTag ?? bytesToHex(fedId), "https://mint.example.com/"]);
   if (o.amountTag) tags.push(["amount", o.amountTag]);
-  if (o.e) tags.push(["e", o.e, "ws://localhost:1/"]);
+  if (o.e) tags.push(["e", o.e, o.eRelay ?? "ws://localhost:1/"]);
   if (o.a) tags.push(["a", o.a]);
   if (o.k) tags.push(["k", o.k]);
   if (o.tags) tags.push(...o.tags);
