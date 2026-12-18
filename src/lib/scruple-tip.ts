@@ -266,7 +266,8 @@ export function decodeScash(input: unknown): DecodeResult<TokenV1> {
     const memo = decodeUtf8(
       r.bytes(r.bounded(BigInt(MAX_MEMO_LENGTH), "memo length")),
     );
-    const noteCount = r.bounded(BigInt(MAX_NOTES), "note count");
+    const noteCount = Number(r.varint());
+    if (noteCount > MAX_NOTES) fail("too many notes for this view");
     if (noteCount < 1) fail("token has no notes");
 
     const notes: CompactNote[] = [];
@@ -387,24 +388,31 @@ export interface ScrupleTipConfig {
   federations: Set<string>;
 }
 
-/** Read a kind-10022 event. Malformed tags are skipped, never fatal. */
+/**
+ * Read a kind-10022 event, or `undefined` if it is unusable. Appendix A
+ * requires exactly one `pubkey` and at least one `mint`; a config missing
+ * either is treated as no config at all. Malformed `pubkey_prev` and `mint`
+ * tags are skipped.
+ */
 export function parseScrupleTipConfig(
   event: NostrEvent | undefined | null,
   configKind: number,
 ): ScrupleTipConfig | undefined {
   if (!event || event.kind !== configKind || !Array.isArray(event.tags))
     return undefined;
-  const receiverKeys = new Set<string>();
+  const active = tagsNamed(event, "pubkey");
+  if (active.length !== 1 || !isHex(active[0][1], HEX166)) return undefined;
+  const receiverKeys = new Set<string>([active[0][1]]);
   const federations = new Set<string>();
   for (const tag of event.tags) {
-    if (!Array.isArray(tag) || typeof tag[1] !== "string") continue;
-    const [name, value] = tag;
-    if ((name === "pubkey" || name === "pubkey_prev") && HEX166.test(value)) {
-      receiverKeys.add(value);
-    } else if (name === "mint" && HEX64.test(value)) {
-      federations.add(value);
+    if (!Array.isArray(tag)) continue;
+    if (tag[0] === "pubkey_prev" && isHex(tag[1], HEX166)) {
+      receiverKeys.add(tag[1]);
+    } else if (tag[0] === "mint" && isHex(tag[1], HEX64)) {
+      federations.add(tag[1]);
     }
   }
+  if (federations.size === 0) return undefined;
   return { owner: event.pubkey, receiverKeys, federations };
 }
 
@@ -436,7 +444,9 @@ export interface CheckedScrupleTip extends TipBase {
   /**
    * - `valid`: every offline check passed against the recipient's kind 10022.
    * - `recipient-unchecked`: token, federation tag and salt fine, but no kind
-   *   10022 to match the lock key and federation against (yet).
+   *   10022 was supplied to match the lock key and federation against. Never
+   *   displayed as is: {@link resolveTipView} turns it into "checking" or
+   *   invalid, because without a 10022 anyone can claim any amount.
    * - `refundable`: as either of the above, but some note has a locktime, so
    *   the sender can still take it back — pending, not final.
    *
@@ -447,8 +457,6 @@ export interface CheckedScrupleTip extends TipBase {
   /** Whether the kind 10022 was available and matched. */
   recipientChecked: boolean;
   fedId: string;
-  /** Hostname of the `u` tag's gateway hint, as plain text. Never fetched. */
-  gatewayHost?: string;
   notes: ScrupleTipNote[];
   /** Sum of every decoded note, in grains. */
   totalGrains: bigint;
@@ -466,21 +474,33 @@ export interface InvalidScrupleTip extends TipBase {
 
 export type ScrupleTip = CheckedScrupleTip | InvalidScrupleTip;
 
+/** Every tag with this name, whatever its value — what "exactly one" counts. */
+function tagsNamed(event: NostrEvent, name: string): unknown[][] {
+  if (!Array.isArray(event?.tags)) return [];
+  return event.tags.filter((t) => Array.isArray(t) && t[0] === name);
+}
+
+/** Tags with this name and a string value (for `e` / `a` lookups). */
 function tagValues(event: NostrEvent, name: string): string[][] {
-  if (!Array.isArray(event.tags)) return [];
-  return event.tags.filter(
-    (t) => Array.isArray(t) && t[0] === name && typeof t[1] === "string",
+  return tagsNamed(event, name).filter(
+    (t): t is string[] => typeof t[1] === "string",
   );
 }
 
-function gatewayHostname(hint: unknown): string | undefined {
-  if (typeof hint !== "string" || hint.length > 2048) return undefined;
+function isHex(value: unknown, pattern: RegExp): value is string {
+  return typeof value === "string" && pattern.test(value);
+}
+
+/**
+ * The tip's recipient: the value of its only `p` tag, if there is exactly one
+ * tag named `p` at all and its value is 64-hex. The single rule both the
+ * decoder and the 10022 lookup use — they must never disagree on who the
+ * recipient is.
+ */
+export function tipRecipient(event: NostrEvent): string | undefined {
   try {
-    const url = new URL(hint);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-    return url.hostname && url.hostname.length <= 253
-      ? url.hostname
-      : undefined;
+    const p = tagsNamed(event, "p");
+    return p.length === 1 && isHex(p[0][1], HEX64) ? p[0][1] : undefined;
   } catch {
     return undefined;
   }
@@ -531,25 +551,23 @@ function parseUnsafe(
 
   if (!HEX64.test(sender)) return invalid("malformed sender pubkey");
 
-  const pTags = tagValues(event, "p");
-  if (pTags.length !== 1 || !HEX64.test(pTags[0][1]))
-    return invalid("needs exactly one recipient (p tag)");
-  const recipient = pTags[0][1];
+  const recipient = tipRecipient(event);
+  if (!recipient) return invalid("needs exactly one recipient (p tag)");
   base.recipient = recipient;
 
-  const uTags = tagValues(event, "u");
-  if (uTags.length !== 1 || !HEX64.test(uTags[0][1]))
+  const uTags = tagsNamed(event, "u");
+  if (uTags.length !== 1 || !isHex(uTags[0][1], HEX64))
     return invalid("needs exactly one federation (u tag)");
   const fedId = uTags[0][1];
 
-  const scashTags = tagValues(event, "scash");
+  const scashTags = tagsNamed(event, "scash");
   if (scashTags.length !== 1) return invalid("needs exactly one scash token");
 
-  const saltTags = tagValues(event, "salt");
+  const saltTags = tagsNamed(event, "salt");
   if (saltTags.length > 1) return invalid("more than one salt tag");
   let salt: Uint8Array | undefined;
   if (saltTags.length === 1) {
-    if (!HEX64.test(saltTags[0][1])) return invalid("malformed salt tag");
+    if (!isHex(saltTags[0][1], HEX64)) return invalid("malformed salt tag");
     salt = hexToBytes(saltTags[0][1]);
   }
 
@@ -609,12 +627,55 @@ function parseUnsafe(
           : "recipient-unchecked",
     recipientChecked,
     fedId,
-    gatewayHost: gatewayHostname(uTags[0][2]),
     notes,
     totalGrains,
     refundableGrains,
     attributed: salt !== undefined,
   };
+}
+
+// ---------------------------------------------------------------------------
+// What a reader is shown
+
+/** Shown while the recipient's kind 10022 is still being looked up. */
+export interface CheckingScrupleTip extends TipBase {
+  status: "checking-recipient";
+  recipient: string;
+}
+
+/** A tip whose lock key and federation matched the recipient's 10022. */
+export type MatchedScrupleTip = CheckedScrupleTip & { recipientChecked: true };
+
+/** Everything a renderer can receive: never an unchecked amount. */
+export type ScrupleTipView =
+  MatchedScrupleTip | CheckingScrupleTip | InvalidScrupleTip;
+
+export const NO_TIP_CONFIG_REASON = "recipient does not list Scruple tips";
+
+/**
+ * Map a parse result to what may be displayed. A tip not matched against the
+ * recipient's 10022 never shows its amount: without that match anyone can
+ * attach any amount to anyone. While the lookup runs it is
+ * `checking-recipient`; once it settles with no usable 10022 it is invalid —
+ * Appendix E step 3 says to ignore tips on federations the recipient does
+ * not list, and with no 10022 none is listed.
+ */
+export function resolveTipView(
+  tip: ScrupleTip,
+  configSettled: boolean,
+): ScrupleTipView {
+  if (tip.status === "invalid") return tip;
+  if (tip.recipientChecked) return tip as MatchedScrupleTip;
+  const base = {
+    sender: tip.sender,
+    recipient: tip.recipient,
+    targetEventId: tip.targetEventId,
+    targetAddress: tip.targetAddress,
+    targetRelay: tip.targetRelay,
+  };
+  return configSettled
+    ? { ...base, status: "invalid", reason: NO_TIP_CONFIG_REASON }
+    : { ...base, status: "checking-recipient" };
 }
 
 // ---------------------------------------------------------------------------

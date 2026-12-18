@@ -13,6 +13,7 @@ import { EventStoreProvider } from "applesauce-react/providers";
 
 // Static rather than per-test: the registry pulls every renderer through.
 import { KindRenderer } from "./index";
+import { MAX_TIP_EMBED_DEPTH } from "./ScrupleTipRenderer";
 import { ScrupleTipCompactPreview } from "../compact/ScrupleTipCompactPreview";
 import { compactRenderers } from "../compact";
 import eventStore from "@/services/event-store";
@@ -60,28 +61,37 @@ describe("Scruple tip registration", () => {
   });
 });
 
+// A 10022 in the store is what lets an amount show at all.
+const listed = (n: number, extra: Parameters<typeof buildTip>[0] = {}) => {
+  const { tip, config } = tipTo(n, extra);
+  expect(eventStore.add(config)).not.toBeNull();
+  return tip;
+};
+
 describe.each(views)("Scruple tip — %s", (_name, render) => {
-  it("recipient-unchecked: amount, not-verified caveat, no paid wording", () => {
+  it("without the recipient's 10022: checking, and no amount", () => {
+    // SSR runs no effects, so the lookup never settles here: this is the
+    // loading state. Settling is covered in ScrupleTipRecipient.test.tsx.
     const { tip } = tipTo(1, { amounts: [5000n] });
     const html = render(tip);
-    expect(html).toContain("5,000 grains");
-    expect(html).toContain("not verified");
-    expect(html).toContain("℈");
+    expect(html).toContain("checking recipient…");
+    expect(html).not.toMatch(/grains|XSL|℈|5,000/);
     expect(html).not.toMatch(NEVER);
   });
 
   it("valid once the recipient's 10022 is in the store", () => {
-    const { tip, config } = tipTo(2, { amounts: [50_000_000n] });
-    expect(eventStore.add(config)).not.toBeNull();
+    const tip = listed(2, { amounts: [50_000_000n] });
     const html = render(tip);
     expect(html).toContain("0.5 XSL");
+    expect(html).toContain("℈");
     expect(html).toContain("not verified");
-    expect(html).not.toContain("recipient unchecked");
+    expect(html).not.toContain("checking recipient");
+    expect(html).not.toContain("no sender proof");
     expect(html).not.toMatch(NEVER);
   });
 
   it("refundable reads as pending", () => {
-    const { tip } = tipTo(3, { locktime: 1_900_000_000n });
+    const tip = listed(3, { locktime: 1_900_000_000n });
     const html = render(tip);
     expect(html).toContain("pending");
     expect(html).toContain("not verified");
@@ -89,11 +99,7 @@ describe.each(views)("Scruple tip — %s", (_name, render) => {
   });
 
   it("invalid shows no amount, just why", () => {
-    const { tip, config } = tipTo(4, {
-      amounts: [5000n],
-      receiverPk: fill(0x99, PK_LEN),
-    });
-    eventStore.add(config);
+    const tip = listed(4, { amounts: [5000n], receiverPk: fill(0x99, PK_LEN) });
     const html = render(tip);
     expect(html).toContain("could not be validated");
     expect(html).toMatch(/locked to a key/);
@@ -101,10 +107,29 @@ describe.each(views)("Scruple tip — %s", (_name, render) => {
     expect(html).not.toContain("not verified");
   });
 
+  it('review repro: a stray ["p"] tag cannot dodge the 10022 check', () => {
+    const signed = listed(10, {
+      amounts: [(1n << 62n) - 1n],
+      receiverPk: fill(0x99, PK_LEN),
+    });
+    // The hook and the decoder must agree there is no single recipient.
+    const tip = { ...signed, tags: [...signed.tags, ["p"]] };
+    const html = render(tip);
+    expect(html).toContain("could not be validated");
+    expect(html).not.toMatch(/XSL|grains|46,116/);
+  });
+
+  it("a tip without a salt says it has no sender proof", () => {
+    const tip = listed(8, { salt: null });
+    const html = render(tip);
+    expect(html).toContain("no sender proof");
+    expect(html).toContain("not verified");
+  });
+
   it("a hostile message renders inert, through RichText", () => {
     const hostile =
       '<script>alert(1)</script><img src=x onerror="alert(2)"> [x](javascript:alert(3)) <a href="javascript:alert(4)">y</a>';
-    const { tip } = tipTo(5, { content: hostile });
+    const tip = listed(5, { content: hostile });
     const html = render(tip);
     expect(html).not.toMatch(/<script/i);
     expect(html).not.toMatch(/<img[^>]*onerror/i);
@@ -117,19 +142,42 @@ describe.each(views)("Scruple tip — %s", (_name, render) => {
 });
 
 describe("Scruple tip — feed only", () => {
-  it("shows the federation and gateway host as plain text, never a link", () => {
-    const { tip } = tipTo(6);
+  it("shows only the shortened federation id: no gateway host, no link", () => {
+    const tip = listed(6);
     const html = inStore(<KindRenderer event={tip} />);
     expect(html).toContain("a1a1a1a1…a1a1");
-    expect(html).toContain("mint.example.com");
-    expect(html).not.toMatch(/href="[^"]*mint\.example\.com/);
+    // The `u` tag's gateway hint is the sender's word, not the recipient's.
+    expect(html).not.toContain("mint.example.com");
     expect(html).not.toContain("g1.scruple.money");
   });
 
   it("never prints the amount tag's figure", () => {
-    const { tip } = tipTo(7, { amounts: [5000n], amountTag: "777777777" });
+    const tip = listed(7, { amounts: [5000n], amountTag: "777777777" });
     const html = inStore(<KindRenderer event={tip} />);
     expect(html).toContain("5,000 grains");
     expect(html).not.toMatch(/777,?777,?777|7\.77777777/);
+  });
+
+  it("stops embedding tipped tips at the quote depth limit", () => {
+    // A chain: tip4 → tip3 → tip2 → tip1 → note, all to the same recipient.
+    const { config } = tipTo(9);
+    eventStore.add(config);
+    let target = buildTip({ recipient: config.pubkey, amounts: [1000n] });
+    eventStore.add(target);
+    for (let i = 0; i < 3; i++) {
+      target = buildTip({
+        recipient: config.pubkey,
+        amounts: [1000n],
+        e: target.id,
+        createdAt: 1_800_000_001 + i,
+      });
+      expect(eventStore.add(target)).not.toBeNull();
+    }
+    const html = inStore(<KindRenderer event={target} />);
+    expect(html).toContain("nested too deep");
+    // Depths 0, 1 and 2 draw an amount; the fourth tip is never embedded.
+    expect(html.match(/decoded from the tip/g)).toHaveLength(
+      MAX_TIP_EMBED_DEPTH + 1,
+    );
   });
 });

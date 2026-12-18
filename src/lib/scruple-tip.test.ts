@@ -8,6 +8,9 @@ import {
   formatGrains,
   parseScrupleTip,
   parseScrupleTipConfig,
+  NO_TIP_CONFIG_REASON,
+  resolveTipView,
+  tipRecipient,
   type CheckedScrupleTip,
   type InvalidScrupleTip,
   type ScrupleTip,
@@ -202,7 +205,7 @@ describe("decodeScash", () => {
             notes: Array.from({ length: MAX_NOTES + 1 }, () => lockedNote(1n)),
           }),
         ),
-      /note count/,
+      /too many notes for this view/,
     ],
     [
       "a 257-byte gateway url",
@@ -273,7 +276,7 @@ describe("parseScrupleTip", () => {
     expect(tip.recipient).toBe(RECIPIENT);
     expect(tip.targetEventId).toBe(e);
     expect(tip.fedId).toBe(FED_HEX);
-    expect(tip.gatewayHost).toBe("mint.example.com");
+    expect(tip).not.toHaveProperty("gatewayHost");
   });
 
   it("computes cm as the reference construction does", () => {
@@ -379,11 +382,12 @@ describe("parseScrupleTip", () => {
     expect(tip.reason).toMatch(/federation/);
   });
 
-  it("invalid: a 10022 with no mint tags accepts no federation", () => {
-    expectStatus(
-      parseScrupleTip(buildTip(), config(buildTipConfig({ mints: [] }))),
-      "invalid",
-    );
+  it("a 10022 with no mint tags is no config, and settles to invalid", () => {
+    const none = config(buildTipConfig({ mints: [] }));
+    expect(none).toBeUndefined();
+    const view = resolveTipView(parseScrupleTip(buildTip(), none), true);
+    expect(view.status).toBe("invalid");
+    expect(view.status === "invalid" && view.reason).toBe(NO_TIP_CONFIG_REASON);
   });
 
   it("salt: wrong salt is invalid", () => {
@@ -564,7 +568,93 @@ describe("parseScrupleTip", () => {
   });
 });
 
+describe("tipRecipient — one rule for the decoder and the 10022 lookup", () => {
+  const withP = (...extra: unknown[][]) => {
+    const tip = buildTip({
+      receiverPk: fill(0x99, PK_LEN),
+      amounts: [(1n << 62n) - 1n],
+    });
+    return { ...tip, tags: [...tip.tags, ...extra] } as unknown as NostrEvent;
+  };
+
+  it("is the only p tag's value", () => {
+    expect(tipRecipient(buildTip())).toBe(RECIPIENT);
+  });
+
+  it.each([
+    ["a valueless p tag", [["p"]]],
+    ["a numeric p tag", [["p", 5]]],
+    ["a second valid p tag", [["p", SENDER]]],
+  ])(
+    "is undefined with %s, and the tip is invalid even with a 10022",
+    (_l, extra) => {
+      const event = withP(...extra);
+      expect(tipRecipient(event)).toBeUndefined();
+      const tip = expectStatus(parseScrupleTip(event, config()), "invalid");
+      expect(tip.reason).toMatch(/recipient/);
+    },
+  );
+
+  it('review repro: 2^62-1 grains to an unlisted key, plus ["p"], ends invalid', () => {
+    const event = withP(["p"]);
+    expect(resolveTipView(parseScrupleTip(event, config()), true).status).toBe(
+      "invalid",
+    );
+    expect(resolveTipView(parseScrupleTip(event), false).status).toBe(
+      "invalid",
+    );
+  });
+});
+
+describe("resolveTipView — no amount without the recipient's 10022", () => {
+  it("checking while the 10022 is loading: no amount fields at all", () => {
+    const view = resolveTipView(parseScrupleTip(buildTip()), false);
+    expect(view.status).toBe("checking-recipient");
+    expect(view).not.toHaveProperty("totalGrains");
+    expect(view).not.toHaveProperty("notes");
+  });
+
+  it("invalid once the lookup settles with nothing", () => {
+    const view = resolveTipView(parseScrupleTip(buildTip()), true);
+    expect(view.status === "invalid" && view.reason).toBe(NO_TIP_CONFIG_REASON);
+    expect(view).not.toHaveProperty("totalGrains");
+  });
+
+  it("refundable without a 10022 is not shown either", () => {
+    const tip = parseScrupleTip(buildTip({ locktime: 1_900_000_000n }));
+    expect(resolveTipView(tip, false).status).toBe("checking-recipient");
+  });
+
+  it("matched tips pass through unchanged", () => {
+    const tip = parseScrupleTip(buildTip(), config());
+    expect(resolveTipView(tip, false)).toBe(tip);
+    expect(resolveTipView(tip, true)).toBe(tip);
+  });
+});
+
 describe("parseScrupleTipConfig", () => {
+  it.each([
+    [
+      "no pubkey tag",
+      () => ({ ...buildTipConfig(), tags: [["mint", FED_HEX]] }),
+    ],
+    [
+      "two pubkey tags",
+      () => {
+        const c = buildTipConfig();
+        return { ...c, tags: [...c.tags, ["pubkey", "ee".repeat(83)]] };
+      },
+    ],
+    ["a malformed pubkey", () => buildTipConfig({ pubkey: "ab".repeat(10) })],
+    ["no mint tag", () => buildTipConfig({ mints: [] })],
+    [
+      "only malformed mint tags",
+      () => buildTipConfig({ mints: ["nothex", "AB".repeat(32)] }),
+    ],
+  ])("is unusable with %s", (_l, make) => {
+    expect(parseScrupleTipConfig(make() as NostrEvent, 10022)).toBeUndefined();
+  });
+
   it("collects pubkey, pubkey_prev and mint; skips malformed tags", () => {
     const c = config(
       buildTipConfig({
