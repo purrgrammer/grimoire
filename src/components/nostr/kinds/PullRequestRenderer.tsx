@@ -73,15 +73,12 @@ export function PullRequestRenderer({ event }: BaseEventProps) {
 
         <div className="flex flex-col gap-1">
           {/* Status and Repository */}
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             <StatusIndicator statusKind={currentStatus?.kind} eventType="pr" />
             {repoAddress && (
               <>
                 <span className="text-muted-foreground">in</span>
-                <RepositoryLink
-                  repoAddress={repoAddress}
-                  className="truncate line-clamp-1"
-                />
+                <RepositoryLink repoAddress={repoAddress} />
               </>
             )}
           </div>

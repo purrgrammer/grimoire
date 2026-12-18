@@ -78,7 +78,7 @@ export function IssueDetailRenderer({ event }: { event: NostrEvent }) {
 
         {/* Repository Link */}
         {repoAddress && (
-          <div className="flex items-center gap-2 text-sm">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
             <span className="text-muted-foreground">Repository:</span>
             <RepositoryLink
               repoAddress={repoAddress}
