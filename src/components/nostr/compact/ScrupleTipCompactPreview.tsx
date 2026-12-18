@@ -18,7 +18,7 @@ export function ScrupleTipCompactPreview({ event }: { event: NostrEvent }) {
   if (tip.status === "invalid") {
     return (
       <span
-        className="text-xs italic text-muted-foreground truncate"
+        className="block text-xs italic text-muted-foreground whitespace-normal"
         title={tip.reason}
       >
         Scruple tip could not be validated: {tip.reason}
