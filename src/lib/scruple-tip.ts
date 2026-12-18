@@ -20,7 +20,7 @@ import type { NostrEvent } from "@/types/nostr";
  * So the amount is the sender's claim. Nothing here can tell whether the
  * federation ever issued these notes or whether they are already spent, and
  * a well-formed token is easy to fabricate. That needs "Mode 2" (asking the
- * federation), which grimoire does not do; every amount drawn says "not
+ * federation), which grimoire does not do; the detail view says "not
  * verified with the mint".
  *
  * Everything here is synchronous, reads only bounded input, works in BigInt
@@ -297,6 +297,15 @@ export interface ValidScrupleTip extends TipBase {
   fedId: string;
   /** Sum of every decoded note, in grains. */
   totalGrains: bigint;
+  /** Each note's amount, in token order. */
+  noteAmounts: bigint[];
+  /** The token's gateway URL. Untrusted: shown as text only, never fetched
+   *  or linked. */
+  gatewayUrl: string;
+  /** The token's memo. Untrusted: shown as text only. */
+  memo: string;
+  /** The first `u` tag's gateway hint, if a string. Untrusted, text only. */
+  uGateway?: string;
 }
 
 export interface InvalidScrupleTip extends TipBase {
@@ -350,13 +359,19 @@ export function parseScrupleTip(event: NostrEvent): ScrupleTip {
         status: "invalid",
         reason: `token rejected: ${decoded.reason}`,
       };
+    const noteAmounts = decoded.value.notes.map((note) => note.amount);
     let totalGrains = 0n;
-    for (const note of decoded.value.notes) totalGrains += note.amount;
+    for (const amount of noteAmounts) totalGrains += amount;
+    const uGateway = firstTag(event, "u")?.[2];
     return {
       ...base,
       status: "valid",
       fedId: bytesToHex(decoded.value.fedId),
       totalGrains,
+      noteAmounts,
+      gatewayUrl: decoded.value.gatewayUrl,
+      memo: decoded.value.memo,
+      uGateway: typeof uGateway === "string" ? uGateway : undefined,
     };
   } catch {
     return { status: "invalid", sender, reason: "malformed tip event" };
@@ -417,9 +432,4 @@ function safeNumberFormat(locale?: string): Intl.NumberFormat {
   } catch {
     return new Intl.NumberFormat();
   }
-}
-
-/** `a1b2c3d4…7f90` — a federation id, as plain text. */
-export function shortFederationId(fedId: string): string {
-  return `${fedId.slice(0, 8)}…${fedId.slice(-4)}`;
 }

@@ -150,6 +150,11 @@ export interface TipOptions {
   k?: string;
   content?: string;
   amountTag?: string;
+  /** The token's gateway URL and memo. */
+  gatewayUrl?: string;
+  memo?: string;
+  /** The `u` tag's gateway value. */
+  uGateway?: string;
   /** Replace the scash tag value. */
   scash?: string;
   createdAt?: number;
@@ -165,9 +170,18 @@ export function buildTip(o: TipOptions = {}): NostrEvent {
     lock: p2pkLock(RECEIVER_PK),
   }));
   const tags: string[][] = [
-    ["scash", o.scash ?? encodeToken({ fedId, notes })],
+    [
+      "scash",
+      o.scash ??
+        encodeToken({
+          fedId,
+          notes,
+          gatewayUrl: o.gatewayUrl,
+          memo: o.memo,
+        }),
+    ],
     ["p", o.recipient ?? RECIPIENT],
-    ["u", bytesToHex(fedId), "https://mint.example.com/"],
+    ["u", bytesToHex(fedId), o.uGateway ?? "https://mint.example.com/"],
   ];
   if (o.amountTag) tags.push(["amount", o.amountTag]);
   if (o.e) tags.push(["e", o.e, o.eRelay ?? "ws://localhost:1/"]);

@@ -53,10 +53,7 @@ describe("Scruple tip without the recipient's config", () => {
       </EventStoreProvider>,
     );
     expect(container.textContent).toContain("5,000 grains");
-    expect(container.textContent).toContain("not verified");
-    expect(container.textContent).not.toMatch(
-      /checking|could not be validated/,
-    );
+    expect(container.textContent).not.toMatch(/checking|Invalid Scruple tip/);
     expect(asked.kinds).not.toContain(SCRUPLE_TIP_CONFIG_KIND);
   });
 });
