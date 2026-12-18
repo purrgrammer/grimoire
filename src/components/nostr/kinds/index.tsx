@@ -28,7 +28,10 @@ import {
   OnchainZapRenderer,
   OnchainZapDetailRenderer,
 } from "./OnchainZapRenderer";
-import { ScrupleTipRenderer } from "./ScrupleTipRenderer";
+import {
+  ScrupleTipDetailRenderer,
+  ScrupleTipRenderer,
+} from "./ScrupleTipRenderer";
 import { SCRUPLE_TIP_KIND } from "@/constants/kinds";
 import { Kind9802Renderer } from "./HighlightRenderer";
 import { Kind9802DetailRenderer } from "./HighlightDetailRenderer";
@@ -442,6 +445,7 @@ const detailRenderers: Record<
   1984: ReportDetailRenderer, // Report Detail (NIP-56)
   9041: GoalDetailRenderer, // Zap Goal Detail (NIP-75)
   9802: Kind9802DetailRenderer, // Highlight Detail
+  [SCRUPLE_TIP_KIND]: ScrupleTipDetailRenderer, // Scruple Tip Detail (draft NIP, nips#2579)
   8333: OnchainZapDetailRenderer, // On-chain Zap Detail (Ditto NIP.md)
   8000: AddUserDetailRenderer, // Add User Detail (NIP-43)
   8001: RemoveUserDetailRenderer, // Remove User Detail (NIP-43)
