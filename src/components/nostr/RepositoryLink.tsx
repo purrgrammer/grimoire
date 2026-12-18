@@ -88,23 +88,28 @@ export function RepositoryLink({
   const linkContent = (
     <>
       {showIcon && <FolderGit2 className={cn(iconSize, "flex-shrink-0")} />}
-      <span>{repoName}</span>
+      <span className="min-w-0 truncate">{repoName}</span>
     </>
   );
 
+  // Icon and name are one unit: they never wrap apart and the name never
+  // wraps mid-word. A name wider than the line ellipsizes instead.
   const baseClasses =
-    "flex items-center gap-1 text-muted-foreground cursor-crosshair underline decoration-dotted hover:text-primary";
+    "min-w-0 max-w-full items-center gap-1 whitespace-nowrap text-muted-foreground cursor-crosshair underline decoration-dotted hover:text-primary";
 
   if (inline) {
     return (
-      <span onClick={handleClick} className={cn(baseClasses, className)}>
+      <span
+        onClick={handleClick}
+        className={cn("inline-flex", baseClasses, className)}
+      >
         {linkContent}
       </span>
     );
   }
 
   return (
-    <div onClick={handleClick} className={cn(baseClasses, className)}>
+    <div onClick={handleClick} className={cn("flex", baseClasses, className)}>
       {linkContent}
     </div>
   );
