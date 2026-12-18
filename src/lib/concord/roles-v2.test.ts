@@ -467,6 +467,33 @@ describe("the legacy Roster is untouched", () => {
   });
 });
 
+describe("a member already on the held Banlist does not head it (CORD-04 §4)", () => {
+  // The legacy half is grimoire's own (`control.test.ts`); this pins the
+  // library's for a Community on Roles v2, where no Tenure seals the admin.
+  it("a banned v2 admin cannot lift their own ban", () => {
+    const c = v2Community();
+    const { admin, grantHash, events } = activated(c);
+    const eid = coordinate(c.cid, "concord/banlist");
+    const ban = c.edition({
+      vsk: "4",
+      eid,
+      content: [admin.pk],
+      by: c.owner,
+    });
+    const lift = c.edition({
+      vsk: "4",
+      eid,
+      content: [],
+      by: admin,
+      version: 2n,
+      prev: ban.hash,
+      vac: c.vac(admin.pk, 1n, grantHash),
+    });
+    const folded = fold(c, [...events, ban.event, lift.event]);
+    expect([...folded.banned]).toEqual([admin.pk]);
+  });
+});
+
 describe("rules the library's legacy fold diverges on, held in v2 mode", () => {
   // Differential run of `control.test.ts` through the library's fold found
   // these four disagreeing on the LEGACY Roster, which grimoire keeps folding
