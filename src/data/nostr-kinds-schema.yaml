@@ -802,6 +802,40 @@ kinds:
       - *ktag
       - *ptag
 
+  9322:
+    # Scruple Tip — draft NIP (nostr-protocol/nips#2579); the number may change.
+    description: Scruple Tip
+    in_use: true
+    content:
+      type: free
+    tags:
+      -
+        name: scash
+        next:
+          type: free
+          required: true
+      -
+        name: salt
+        next:
+          type: hex
+          required: true
+      - *ptag-bare
+      -
+        name: u
+        next:
+          type: hex
+          required: true
+          next:
+            type: url
+      -
+        name: amount
+        next:
+          type: free
+          required: true
+      - *etag
+      - *atag
+      - *ktag
+
   9467:
     description: Tidal login
     content:
@@ -1321,6 +1355,32 @@ kinds:
         next:
           type: pubkey
           required: true
+
+  10022:
+    # Scruple Tip Configuration — draft NIP (nostr-protocol/nips#2579).
+    description: Scruple Tip Configuration
+    in_use: true
+    content:
+      type: empty
+    tags:
+      -
+        name: pubkey
+        next:
+          type: hex
+          required: true
+      -
+        name: pubkey_prev
+        next:
+          type: hex
+          required: true
+      -
+        name: mint
+        next:
+          type: hex
+          required: true
+          next:
+            type: url
+      - *relaytag
 
   10063:
     description: Blossom server list

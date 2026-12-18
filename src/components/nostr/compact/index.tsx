@@ -98,6 +98,8 @@ import { ReactionCompactPreview } from "./ReactionCompactPreview";
 import { GenericRepostCompactPreview } from "./GenericRepostCompactPreview";
 import { ZapCompactPreview } from "./ZapCompactPreview";
 import { OnchainZapCompactPreview } from "./OnchainZapCompactPreview";
+import { ScrupleTipCompactPreview } from "./ScrupleTipCompactPreview";
+import { SCRUPLE_TIP_KIND } from "@/constants/kinds";
 import { VoiceMessageCompactPreview } from "./VoiceMessageCompactPreview";
 import { ClassifiedCompactPreview } from "./ClassifiedCompactPreview";
 import { AttestationCompactPreview } from "./AttestationCompactPreview";
@@ -114,6 +116,8 @@ registerCompactRenderer(7, ReactionCompactPreview);
 registerCompactRenderer(16, GenericRepostCompactPreview);
 registerCompactRenderer(9735, ZapCompactPreview);
 registerCompactRenderer(8333, OnchainZapCompactPreview);
+// Draft NIP (nips#2579): the kind number lives in constants/kinds.ts.
+registerCompactRenderer(SCRUPLE_TIP_KIND, ScrupleTipCompactPreview);
 registerCompactRenderer(1222, VoiceMessageCompactPreview);
 registerCompactRenderer(1244, VoiceMessageCompactPreview);
 

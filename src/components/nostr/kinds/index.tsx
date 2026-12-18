@@ -28,6 +28,8 @@ import {
   OnchainZapRenderer,
   OnchainZapDetailRenderer,
 } from "./OnchainZapRenderer";
+import { ScrupleTipRenderer } from "./ScrupleTipRenderer";
+import { SCRUPLE_TIP_KIND } from "@/constants/kinds";
 import { Kind9802Renderer } from "./HighlightRenderer";
 import { Kind9802DetailRenderer } from "./HighlightDetailRenderer";
 import { Kind10002Renderer } from "./RelayListRenderer";
@@ -278,6 +280,7 @@ const kindRenderers: Record<number, React.ComponentType<BaseEventProps>> = {
   9041: GoalRenderer, // Zap Goal (NIP-75)
   9735: Kind9735Renderer, // Zap Receipt
   8333: OnchainZapRenderer, // On-chain Zap (Ditto NIP.md)
+  [SCRUPLE_TIP_KIND]: ScrupleTipRenderer, // Scruple Tip (draft NIP, nips#2579)
   9802: Kind9802Renderer, // Highlight
   8000: AddUserRenderer, // Add User (NIP-43)
   8001: RemoveUserRenderer, // Remove User (NIP-43)
