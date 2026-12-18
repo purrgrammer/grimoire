@@ -7,25 +7,18 @@ import {
   decodeScash,
   formatGrains,
   parseScrupleTip,
-  parseScrupleTipConfig,
-  NO_TIP_CONFIG_REASON,
-  resolveTipView,
-  tipRecipient,
-  type CheckedScrupleTip,
   type InvalidScrupleTip,
   type ScrupleTip,
+  type ValidScrupleTip,
 } from "./scruple-tip";
 import {
   FED_HEX,
   FED_ID,
   PK_LEN,
-  PREV_RECEIVER_PK,
   RECEIVER_PK,
   RECIPIENT,
   SENDER,
   buildTip,
-  buildTipConfig,
-  commitment,
   encodeToken,
   fill,
   frame,
@@ -35,9 +28,6 @@ import {
   type TestToken,
 } from "@/test/scruple-tip-fixtures";
 import type { NostrEvent } from "@/types/nostr";
-
-const config = (event = buildTipConfig()) =>
-  parseScrupleTipConfig(event, 10022);
 
 const lockedNote = (amount: bigint, extra: object = {}) => ({
   treeId: 1,
@@ -57,10 +47,13 @@ const token = (over: Partial<TestToken> = {}): TestToken => ({
 function expectStatus<S extends ScrupleTip["status"]>(
   tip: ScrupleTip,
   status: S,
-): S extends "invalid" ? InvalidScrupleTip : CheckedScrupleTip {
+): S extends "invalid" ? InvalidScrupleTip : ValidScrupleTip {
   expect(tip.status, tip.status === "invalid" ? tip.reason : "").toBe(status);
-  return tip as S extends "invalid" ? InvalidScrupleTip : CheckedScrupleTip;
+  return tip as S extends "invalid" ? InvalidScrupleTip : ValidScrupleTip;
 }
+
+const withTags = (event: NostrEvent, tags: unknown[][]) =>
+  ({ ...event, tags }) as unknown as NostrEvent;
 
 describe("decodeScash", () => {
   it("decodes scruple-mint's own locked-token test case", () => {
@@ -263,15 +256,10 @@ describe("decodeScash", () => {
 });
 
 describe("parseScrupleTip", () => {
-  it("valid: a single attributed note matched against the recipient's 10022", () => {
+  it("valid: a well-formed token shows its amount, no config needed", () => {
     const e = "ab".repeat(32);
-    const tip = expectStatus(
-      parseScrupleTip(buildTip({ e, k: "1" }), config()),
-      "valid",
-    );
+    const tip = expectStatus(parseScrupleTip(buildTip({ e, k: "1" })), "valid");
     expect(tip.totalGrains).toBe(5000n);
-    expect(tip.attributed).toBe(true);
-    expect(tip.recipientChecked).toBe(true);
     expect(tip.sender).toBe(SENDER);
     expect(tip.recipient).toBe(RECIPIENT);
     expect(tip.targetEventId).toBe(e);
@@ -279,216 +267,92 @@ describe("parseScrupleTip", () => {
     expect(tip).not.toHaveProperty("gatewayHost");
   });
 
-  it("computes cm as the reference construction does", () => {
-    const tip = expectStatus(
-      parseScrupleTip(buildTip({ salt: null }), config()),
-      "valid",
-    );
-    expect(tip.notes[0].cm).toBe(
-      commitment(
-        FED_ID,
-        1,
-        5000n,
-        RECEIVER_PK,
-        0n,
-        fill(0, PK_LEN),
-        fill(0x33, 32),
-      ),
-    );
-  });
-
   it("sums two notes", () => {
     const tip = expectStatus(
-      parseScrupleTip(buildTip({ amounts: [1500n, 2500n] }), config()),
+      parseScrupleTip(buildTip({ amounts: [1500n, 2500n] })),
       "valid",
     );
     expect(tip.totalGrains).toBe(4000n);
-    expect(tip.notes.map((n) => n.amount)).toEqual([1500n, 2500n]);
   });
 
   it("sums near 2^62 without losing precision", () => {
     const big = (1n << 62n) - 1n;
     const tip = expectStatus(
-      parseScrupleTip(buildTip({ amounts: [big, big] }), config()),
+      parseScrupleTip(buildTip({ amounts: [big, big] })),
       "valid",
     );
-    expect(tip.totalGrains).toBe(big * 2n);
     expect(tip.totalGrains.toString()).toBe("9223372036854775806");
   });
 
   it("ignores a lying amount tag: the decoded notes win", () => {
     const tip = expectStatus(
-      parseScrupleTip(buildTip({ amountTag: "99999999999" }), config()),
+      parseScrupleTip(buildTip({ amountTag: "99999999999" })),
       "valid",
     );
     expect(tip.totalGrains).toBe(5000n);
   });
 
-  it("recipient-unchecked without a 10022, upgrading once it is given", () => {
-    const event = buildTip();
-    expectStatus(parseScrupleTip(event), "recipient-unchecked");
-    expectStatus(parseScrupleTip(event, config()), "valid");
+  it("lax: no lock, salt, federation or tag-count checks", () => {
+    const scash = encodeToken({
+      fedId: fill(0xc3, 32),
+      notes: [{ amount: 7n, secret: fill(1, 32), lock: null }],
+    });
+    const base = buildTip({ scash });
+    const event = withTags(base, [
+      ...base.tags,
+      ["p", SENDER],
+      ["u", "c3".repeat(32)],
+      ["u", "not a federation"],
+      ["salt", "XYZ"],
+      ["salt", "00".repeat(32)],
+    ]);
+    const tip = expectStatus(parseScrupleTip(event), "valid");
+    expect(tip.totalGrains).toBe(7n);
+    expect(tip.recipient).toBe(RECIPIENT);
   });
 
-  it("ignores a 10022 written by someone other than the recipient", () => {
-    const foreign = config(buildTipConfig({ sk: fill(0x44, 32) }));
-    expectStatus(parseScrupleTip(buildTip(), foreign), "recipient-unchecked");
+  it("takes the first scash tag", () => {
+    const first = buildTip({ amounts: [11n] });
+    const second = buildTip({ amounts: [22n] }).tags.find(
+      (t) => t[0] === "scash",
+    )!;
+    const tip = parseScrupleTip(withTags(first, [...first.tags, second]));
+    expect(expectStatus(tip, "valid").totalGrains).toBe(11n);
   });
 
-  it("refundable when a note has a locktime, with or without a 10022", () => {
-    const event = buildTip({ locktime: 1_900_000_000n });
-    const checked = expectStatus(
-      parseScrupleTip(event, config()),
-      "refundable",
-    );
-    expect(checked.recipientChecked).toBe(true);
-    expect(checked.refundableGrains).toBe(5000n);
-    const unchecked = expectStatus(parseScrupleTip(event), "refundable");
-    expect(unchecked.recipientChecked).toBe(false);
-  });
-
-  it("invalid: token federation differs from the u tag", () => {
+  it("recipient is the first 64-hex p tag, if any", () => {
+    const base = buildTip();
+    const noP = base.tags.filter((t) => t[0] !== "p");
     const tip = expectStatus(
-      parseScrupleTip(buildTip({ uTag: "b2".repeat(32) })),
-      "invalid",
-    );
-    expect(tip.reason).toMatch(/u tag/);
-  });
-
-  it("invalid: receiver key not in the 10022", () => {
-    const tip = expectStatus(
-      parseScrupleTip(buildTip({ receiverPk: fill(0x99, PK_LEN) }), config()),
-      "invalid",
-    );
-    expect(tip.reason).toMatch(/key/);
-  });
-
-  it("valid: receiver key listed as pubkey_prev", () => {
-    const rotated = config(
-      buildTipConfig({
-        pubkey: "ee".repeat(83),
-        prev: [bytesToHex(PREV_RECEIVER_PK)],
-      }),
-    );
-    expectStatus(
-      parseScrupleTip(buildTip({ receiverPk: PREV_RECEIVER_PK }), rotated),
+      parseScrupleTip(withTags(base, [["p"], ["p", 5], ...noP])),
       "valid",
     );
+    expect(tip.recipient).toBeUndefined();
   });
 
-  it("invalid: federation not listed in the 10022 mint tags", () => {
-    const other = config(buildTipConfig({ mints: ["c3".repeat(32)] }));
-    const tip = expectStatus(parseScrupleTip(buildTip(), other), "invalid");
-    expect(tip.reason).toMatch(/federation/);
-  });
-
-  it("a 10022 with no mint tags is no config, and settles to invalid", () => {
-    const none = config(buildTipConfig({ mints: [] }));
-    expect(none).toBeUndefined();
-    const view = resolveTipView(parseScrupleTip(buildTip(), none), true);
-    expect(view.status).toBe("invalid");
-    expect(view.status === "invalid" && view.reason).toBe(NO_TIP_CONFIG_REASON);
-  });
-
-  it("salt: wrong salt is invalid", () => {
+  it("invalid without a scash tag, and draws no amount", () => {
+    const base = buildTip();
     const tip = expectStatus(
-      parseScrupleTip(buildTip({ saltTag: "00".repeat(32) }), config()),
+      parseScrupleTip(
+        withTags(
+          base,
+          base.tags.filter((t) => t[0] !== "scash"),
+        ),
+      ),
       "invalid",
     );
-    expect(tip.reason).toMatch(/salt/);
+    expect(tip.reason).toMatch(/scash/);
+    expect(tip).not.toHaveProperty("totalGrains");
   });
 
-  it("salt: a copied token under another sender is invalid", () => {
-    const original = buildTip();
-    const copied = buildTip({
-      sk: fill(0x55, 32),
-      scash: original.tags.find((t) => t[0] === "scash")![1],
-    });
-    expectStatus(parseScrupleTip(copied, config()), "invalid");
-  });
-
-  it("salt: retargeting an attributed token to another event is invalid", () => {
-    const original = buildTip({ e: "ab".repeat(32) });
-    const moved = buildTip({
-      e: "cd".repeat(32),
-      scash: original.tags.find((t) => t[0] === "scash")![1],
-    });
-    expectStatus(parseScrupleTip(moved, config()), "invalid");
-  });
-
-  it("salt: absent is valid but unattributed", () => {
-    const tip = expectStatus(
-      parseScrupleTip(buildTip({ salt: null }), config()),
-      "valid",
-    );
-    expect(tip.attributed).toBe(false);
-  });
-
-  it("salt: malformed is invalid", () => {
-    expectStatus(parseScrupleTip(buildTip({ saltTag: "XYZ" })), "invalid");
-  });
-
-  it("salt binds the a tag too", () => {
-    const a = `30023:${RECIPIENT}:post`;
-    expectStatus(parseScrupleTip(buildTip({ a }), config()), "valid");
-    const original = buildTip({ a });
-    const moved = buildTip({
-      a: `30023:${RECIPIENT}:other`,
-      scash: original.tags.find((t) => t[0] === "scash")![1],
-    });
-    expectStatus(parseScrupleTip(moved, config()), "invalid");
-  });
-
-  it("invalid: an unlocked note", () => {
-    const scash = encodeToken({
-      fedId: FED_ID,
-      notes: [{ amount: 1n, secret: fill(1, 32), lock: null }],
-    });
-    const tip = expectStatus(
-      parseScrupleTip(buildTip({ salt: null, scash })),
-      "invalid",
-    );
-    expect(tip.reason).toMatch(/not locked/);
-  });
-
-  it("invalid: lock_len other than 175", () => {
-    const lock = Uint8Array.from([...p2pkLock(RECEIVER_PK), 0]);
-    const scash = encodeToken({
-      fedId: FED_ID,
-      notes: [{ amount: 1n, secret: fill(1, 32), lock }],
-    });
-    expectStatus(parseScrupleTip(buildTip({ salt: null, scash })), "invalid");
-  });
-
-  it("invalid: a 175-byte lock with the wrong tag", () => {
-    const lock = p2pkLock(RECEIVER_PK);
-    lock[0] = 0x02;
-    const scash = encodeToken({
-      fedId: FED_ID,
-      notes: [{ amount: 1n, secret: fill(1, 32), lock }],
-    });
-    expectStatus(parseScrupleTip(buildTip({ salt: null, scash })), "invalid");
-  });
-
-  it("invalid: an oversized scash tag", () => {
+  it("invalid: a malformed token says why", () => {
     const tip = expectStatus(
       parseScrupleTip(
         buildTip({ scash: "scashA" + "A".repeat(MAX_SCASH_LENGTH) }),
       ),
       "invalid",
     );
-    expect(tip.reason).toMatch(/too large/);
-  });
-
-  it("invalid: duplicated required tags", () => {
-    const extra = buildTip();
-    for (const name of ["p", "u", "scash", "salt"]) {
-      const dup = {
-        ...extra,
-        tags: [...extra.tags, extra.tags.find((t) => t[0] === name)!],
-      };
-      expectStatus(parseScrupleTip(dup), "invalid");
-    }
+    expect(tip.reason).toMatch(/token rejected: token too large/);
   });
 
   it("invalid: garbage in every tag", () => {
@@ -501,14 +365,14 @@ describe("parseScrupleTip", () => {
       "<script>",
     ];
     for (const g of garbage) {
-      const event = {
-        ...buildTip(),
-        tags: ["scash", "salt", "p", "u", "amount", "e", "a", "k"].map((n) => [
+      const event = withTags(
+        buildTip(),
+        ["scash", "salt", "p", "u", "amount", "e", "a", "k"].map((n) => [
           n,
           g,
           g,
         ]),
-      };
+      );
       expectStatus(parseScrupleTip(event), "invalid");
     }
   });
@@ -516,6 +380,7 @@ describe("parseScrupleTip", () => {
   it("does not throw on structurally broken events", () => {
     const broken = [
       {},
+      null,
       { tags: null },
       { tags: [null, 1, "x", [1, 2]], pubkey: 5 },
       { pubkey: SENDER, tags: [["p"], ["u"], ["scash"]] },
@@ -533,8 +398,6 @@ describe("parseScrupleTip", () => {
     const good = base.tags.find((t) => t[0] === "scash")![1];
     const alphabet =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=+/ ";
-    // Loop-invariant: building a config signs an event, so build it once.
-    const cfg = config();
     const otherTags = base.tags.filter((t) => t[0] !== "scash");
     for (let i = 0; i < 3000; i++) {
       let scash: string;
@@ -562,118 +425,11 @@ describe("parseScrupleTip", () => {
           ).join("");
       }
       const event = { ...base, tags: [["scash", scash], ...otherTags] };
-      expect(() => parseScrupleTip(event, cfg)).not.toThrow();
+      expect(() => parseScrupleTip(event)).not.toThrow();
       expect(() => decodeScash(scash)).not.toThrow();
     }
     // Explicit budget: CI runners are several times slower than a laptop.
   }, 30_000);
-});
-
-describe("tipRecipient — one rule for the decoder and the 10022 lookup", () => {
-  const withP = (...extra: unknown[][]) => {
-    const tip = buildTip({
-      receiverPk: fill(0x99, PK_LEN),
-      amounts: [(1n << 62n) - 1n],
-    });
-    return { ...tip, tags: [...tip.tags, ...extra] } as unknown as NostrEvent;
-  };
-
-  it("is the only p tag's value", () => {
-    expect(tipRecipient(buildTip())).toBe(RECIPIENT);
-  });
-
-  it.each([
-    ["a valueless p tag", [["p"]]],
-    ["a numeric p tag", [["p", 5]]],
-    ["a second valid p tag", [["p", SENDER]]],
-  ])(
-    "is undefined with %s, and the tip is invalid even with a 10022",
-    (_l, extra) => {
-      const event = withP(...extra);
-      expect(tipRecipient(event)).toBeUndefined();
-      const tip = expectStatus(parseScrupleTip(event, config()), "invalid");
-      expect(tip.reason).toMatch(/recipient/);
-    },
-  );
-
-  it('review repro: 2^62-1 grains to an unlisted key, plus ["p"], ends invalid', () => {
-    const event = withP(["p"]);
-    expect(resolveTipView(parseScrupleTip(event, config()), true).status).toBe(
-      "invalid",
-    );
-    expect(resolveTipView(parseScrupleTip(event), false).status).toBe(
-      "invalid",
-    );
-  });
-});
-
-describe("resolveTipView — no amount without the recipient's 10022", () => {
-  it("checking while the 10022 is loading: no amount fields at all", () => {
-    const view = resolveTipView(parseScrupleTip(buildTip()), false);
-    expect(view.status).toBe("checking-recipient");
-    expect(view).not.toHaveProperty("totalGrains");
-    expect(view).not.toHaveProperty("notes");
-  });
-
-  it("invalid once the lookup settles with nothing", () => {
-    const view = resolveTipView(parseScrupleTip(buildTip()), true);
-    expect(view.status === "invalid" && view.reason).toBe(NO_TIP_CONFIG_REASON);
-    expect(view).not.toHaveProperty("totalGrains");
-  });
-
-  it("refundable without a 10022 is not shown either", () => {
-    const tip = parseScrupleTip(buildTip({ locktime: 1_900_000_000n }));
-    expect(resolveTipView(tip, false).status).toBe("checking-recipient");
-  });
-
-  it("matched tips pass through unchanged", () => {
-    const tip = parseScrupleTip(buildTip(), config());
-    expect(resolveTipView(tip, false)).toBe(tip);
-    expect(resolveTipView(tip, true)).toBe(tip);
-  });
-});
-
-describe("parseScrupleTipConfig", () => {
-  it.each([
-    [
-      "no pubkey tag",
-      () => ({ ...buildTipConfig(), tags: [["mint", FED_HEX]] }),
-    ],
-    [
-      "two pubkey tags",
-      () => {
-        const c = buildTipConfig();
-        return { ...c, tags: [...c.tags, ["pubkey", "ee".repeat(83)]] };
-      },
-    ],
-    ["a malformed pubkey", () => buildTipConfig({ pubkey: "ab".repeat(10) })],
-    ["no mint tag", () => buildTipConfig({ mints: [] })],
-    [
-      "only malformed mint tags",
-      () => buildTipConfig({ mints: ["nothex", "AB".repeat(32)] }),
-    ],
-  ])("is unusable with %s", (_l, make) => {
-    expect(parseScrupleTipConfig(make() as NostrEvent, 10022)).toBeUndefined();
-  });
-
-  it("collects pubkey, pubkey_prev and mint; skips malformed tags", () => {
-    const c = config(
-      buildTipConfig({
-        prev: ["aa".repeat(83), "short", "AA".repeat(83)],
-        mints: [FED_HEX, "nothex"],
-      }),
-    )!;
-    expect(c.owner).toBe(RECIPIENT);
-    expect([...c.receiverKeys].sort()).toEqual(
-      [bytesToHex(RECEIVER_PK), "aa".repeat(83)].sort(),
-    );
-    expect([...c.federations]).toEqual([FED_HEX]);
-  });
-
-  it("returns undefined for other kinds and missing events", () => {
-    expect(parseScrupleTipConfig(undefined, 10022)).toBeUndefined();
-    expect(parseScrupleTipConfig(buildTip(), 10022)).toBeUndefined();
-  });
 });
 
 describe("formatGrains", () => {
