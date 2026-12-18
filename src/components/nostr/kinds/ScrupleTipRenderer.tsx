@@ -10,6 +10,8 @@ import { RichText } from "../RichText";
 import { UserName } from "../UserName";
 import { PaymentTargetSymbol } from "../PaymentTarget";
 import { Label } from "@/components/ui/label";
+import { ExternalLink } from "@/components/ExternalLink";
+import { safeHttpUrl } from "@/lib/safe-url";
 import { EventCardSkeleton } from "@/components/ui/skeleton";
 import { useGrimoire } from "@/core/state";
 import { useTippedEvent } from "@/hooks/useScrupleTip";
@@ -31,8 +33,9 @@ import {
  *
  * Nothing contacts the federation, so a fabricated or already-spent token
  * looks the same as a real one. The detail view says so, next to the
- * federation id, the gateway URLs and the memo. Those are untrusted: shown
- * as plain text, never linked, never fetched.
+ * federation id, the gateway URLs and the memo. Those are untrusted: a
+ * gateway is a link only once `safeHttpUrl` cleans it to http(s), and is
+ * never fetched; the memo is plain text.
  */
 
 const NOT_VERIFIED =
@@ -168,18 +171,40 @@ export function ScrupleTipRenderer({ event, depth = 0 }: BaseEventProps) {
   );
 }
 
+/** Display only: an href is never clipped. */
+function clip(value: string): string {
+  return value.length > MAX_SHOWN_TEXT
+    ? `${value.slice(0, MAX_SHOWN_TEXT)}…`
+    : value;
+}
+
 /** Untrusted text: inert, bounded, selectable. Never a link. */
 function InertText({ value, mono = false }: { value: string; mono?: boolean }) {
-  const shown =
-    value.length > MAX_SHOWN_TEXT
-      ? `${value.slice(0, MAX_SHOWN_TEXT)}…`
-      : value;
+  const shown = clip(value);
   return (
     <span
       className={`select-text break-all ${mono ? "font-mono text-xs" : "text-sm"}`}
     >
       {shown}
     </span>
+  );
+}
+
+/**
+ * A gateway URL: a link when `safeHttpUrl` cleans it to absolute http(s),
+ * otherwise inert text with no anchor at all. Never fetched or previewed.
+ */
+function GatewayUrl({ value }: { value: string }) {
+  const href = safeHttpUrl(value);
+  if (!href) return <InertText value={value} mono />;
+  return (
+    <ExternalLink
+      href={href}
+      variant="default"
+      className="max-w-full font-mono break-all"
+    >
+      {clip(href)}
+    </ExternalLink>
   );
 }
 
@@ -200,7 +225,7 @@ function DetailRow({
 
 /**
  * Detail view: the feed row, then what the token says about itself. The
- * gateway URLs and the memo are the sender's word, so they are plain text.
+ * gateway URLs and the memo are the sender's word: cleaned links, plain text.
  */
 export function ScrupleTipDetailRenderer({ event }: { event: NostrEvent }) {
   const tip = getScrupleTip(event);
@@ -237,7 +262,7 @@ export function ScrupleTipDetailRenderer({ event }: { event: NostrEvent }) {
         <DetailRow label="Federation">
           <InertText value={tip.fedId} mono />
           {gateways.map((gateway) => (
-            <InertText key={gateway} value={gateway} mono />
+            <GatewayUrl key={gateway} value={gateway} />
           ))}
         </DetailRow>
 

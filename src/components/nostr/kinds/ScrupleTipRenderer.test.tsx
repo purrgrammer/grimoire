@@ -226,7 +226,7 @@ describe("Scruple tip — compact row is one line", () => {
 });
 
 describe("Scruple tip — detail view", () => {
-  it("shows federation, gateways, validation and notes as inert text", () => {
+  it("shows federation, gateways, validation and notes", () => {
     const html = detail(
       tip({
         amounts: [3000n, 2000n],
@@ -236,8 +236,6 @@ describe("Scruple tip — detail view", () => {
       }),
     );
     expect(html).toContain(FED_HEX);
-    expect(html).toContain("https://gw.token.example/");
-    expect(html).toContain("https://gw.utag.example/");
     expect(html).toContain("not verified with the mint");
     expect(html).toContain("checksum ok");
     expect(html).toContain("2 notes");
@@ -245,12 +243,47 @@ describe("Scruple tip — detail view", () => {
     expect(html).toContain("2,000 grains");
     expect(html).toContain("5,000 grains");
     expect(html).toContain("for the coffee");
-    // Gateways are never links.
-    expect(html).not.toMatch(/<a [^>]*gw\.(token|utag)\.example/);
-    expect(html).not.toMatch(/href="[^"]*gw\.(token|utag)\.example/);
   });
 
-  it("renders a hostile gateway and memo escaped", () => {
+  it("links an http(s) gateway, cleaned, in a new tab", () => {
+    const html = detail(
+      tip({
+        gatewayUrl: "https://gw.token.example/path",
+        uGateway: "  HTTPS://GW.UTAG.EXAMPLE  ",
+      }),
+    );
+    for (const href of [
+      "https://gw.token.example/path",
+      "https://gw.utag.example/",
+    ]) {
+      const anchor = html.match(
+        new RegExp(`<a [^>]*href="${href.replace(/[.?/]/g, "\\$&")}"[^>]*>`),
+      )?.[0];
+      expect(anchor).toBeDefined();
+      expect(anchor).toContain('target="_blank"');
+      expect(anchor).toContain('rel="noopener noreferrer"');
+    }
+    // The raw, uncleaned spelling is never an href.
+    expect(html).not.toContain('href="  HTTPS');
+  });
+
+  it.each([
+    ["javascript:", "javascript:alert(1)"],
+    ["data:", "data:text/html,<script>alert(1)</script>"],
+    ["file:", "file:///etc/passwd"],
+    ["tab in the scheme", "java\tscript:alert(1)"],
+    ["newline in the scheme", " java\nscript:alert(1) "],
+    ["relative path", "/gateway/path"],
+    ["protocol-relative", "//evil.example/"],
+    ["garbage", "not a url at all"],
+  ])("a %s gateway is inert text: no anchor, no href", (_l, value) => {
+    const html = detail(tip({ gatewayUrl: value, uGateway: value }));
+    expect(html).not.toMatch(/<a\b/);
+    expect(html).not.toMatch(/href=/);
+    expect(html).not.toMatch(/<script/i);
+  });
+
+  it("renders a hostile memo and gateway escaped", () => {
     const html = detail(
       tip({
         gatewayUrl: "javascript:alert(1)",
@@ -266,10 +299,10 @@ describe("Scruple tip — detail view", () => {
     expect(html).toContain("&lt;img src=x");
   });
 
-  it("truncates an overlong u-tag gateway", () => {
+  it("clips a long gateway for display, never in the href", () => {
     const long = "https://x.example/" + "a".repeat(1000);
     const html = detail(tip({ uGateway: long }));
-    expect(html).not.toContain(long);
-    expect(html).toContain(long.slice(0, 200));
+    expect(html).toContain(`href="${long}"`);
+    expect(html).toContain(`>${long.slice(0, 256)}…<`);
   });
 });
