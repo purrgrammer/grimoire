@@ -14,6 +14,7 @@ import {
   CircleDot,
   Cloud,
   Coins,
+  HandCoins,
   Compass,
   LogOut,
   Phone,
@@ -115,6 +116,14 @@ export const PAYMENT_TARGETS_KIND = 10133;
  * Lightning's P2P port, 8333 is Bitcoin mainnet's.
  */
 export const ONCHAIN_ZAP_KIND = 8333;
+/**
+ * Scruple Tips — a draft NIP (nostr-protocol/nips#2579), not yet merged. Both
+ * numbers may still change, so nothing outside this file spells them out.
+ * 9322 is a tip carrying a P2PK-locked `scashA…` eCash token; 10022 is the
+ * recipient's replaceable tip configuration (receiving keys and federations).
+ */
+export const SCRUPLE_TIP_KIND = 9322;
+export const SCRUPLE_TIP_CONFIG_KIND = 10022;
 
 // NKBIP-01 is published as a community NIP (kind 30817), not a nostr-protocol
 // NIP, so the badge resolves to that event. No relay hints: outbox resolves it.
@@ -798,6 +807,14 @@ export const EVENT_KINDS: Record<number | string, EventKind> = {
     nip: "61",
     icon: Zap,
   },
+  // Draft NIP (nostr-protocol/nips#2579), unnumbered — `nip: ""` until it is.
+  [SCRUPLE_TIP_KIND]: {
+    kind: SCRUPLE_TIP_KIND,
+    name: "Scruple Tip",
+    description: "Scruple eCash tip (draft NIP)",
+    nip: "",
+    icon: HandCoins,
+  },
   // 9467: {
   //   kind: 9467,
   //   name: "Tidal Login",
@@ -972,6 +989,13 @@ export const EVENT_KINDS: Record<number | string, EventKind> = {
     name: "Nutzap Mint Rec",
     description: "Nutzap Mint Recommendation",
     nip: "61",
+    icon: Coins,
+  },
+  [SCRUPLE_TIP_CONFIG_KIND]: {
+    kind: SCRUPLE_TIP_CONFIG_KIND,
+    name: "Scruple Tip Config",
+    description: "Scruple Tip Configuration (draft NIP)",
+    nip: "",
     icon: Coins,
   },
   10020: {
