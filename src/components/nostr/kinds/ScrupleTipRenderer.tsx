@@ -57,7 +57,14 @@ export function ScrupleTipAmount({
     tip.status === "refundable" && tip.refundableGrains < tip.totalGrains;
 
   return (
-    <span className="inline-flex items-center gap-1.5 shrink-0">
+    <span
+      className={
+        compact
+          ? "inline-flex items-center gap-1.5 shrink-0"
+          : // Wraps at 390px rather than pushing the caveats off-screen.
+            "inline-flex flex-wrap items-center gap-1.5 min-w-0"
+      }
+    >
       <PaymentTargetSymbol
         type="scruple"
         className={compact ? "text-zap" : "size-5 text-lg text-zap"}
