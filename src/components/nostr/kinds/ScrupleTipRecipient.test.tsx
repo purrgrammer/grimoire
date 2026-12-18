@@ -1,31 +1,32 @@
 // @vitest-environment jsdom
 /**
- * The recipient lookup behind a Scruple tip (`useScrupleTip`).
- *
- * Without the recipient's kind 10022 a tip's amount is never shown: while the
- * lookup runs it reads "checking recipient…", once it settles empty the tip
- * is invalid, and a 10022 arriving later still upgrades it. The loaders are
- * stubbed so nothing here opens a socket.
+ * A Scruple tip renders from the event alone: the amount shows at once, and
+ * nothing asks a relay for the recipient's kind 10022. The loaders are
+ * stubbed and counted so nothing here opens a socket.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
-import { EMPTY, NEVER, Subject, type Observable } from "rxjs";
+import { cleanup, render } from "@testing-library/react";
+import { EMPTY } from "rxjs";
 import { EventStoreProvider } from "applesauce-react/providers";
 
 import { ScrupleTipCompactPreview } from "../compact/ScrupleTipCompactPreview";
+import { KindRenderer } from "./index";
 import eventStore from "@/services/event-store";
-import { TIP_CONFIG_WAIT_MS } from "@/hooks/useScrupleTip";
-import { buildTip, buildTipConfig, fill } from "@/test/scruple-tip-fixtures";
-import type { NostrEvent } from "@/types/nostr";
+import { SCRUPLE_TIP_CONFIG_KIND } from "@/constants/kinds";
+import { buildTip, fill } from "@/test/scruple-tip-fixtures";
 
-const loader = vi.hoisted(() => ({
-  next: () => undefined as unknown as Observable<unknown>,
-}));
+const asked = vi.hoisted(() => ({ kinds: [] as number[] }));
 
 vi.mock("@/services/loaders", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  batchedAddressLoader: () => loader.next(),
-  addressLoader: () => EMPTY,
+  batchedAddressLoader: (p: { kind: number }) => {
+    asked.kinds.push(p.kind);
+    return EMPTY;
+  },
+  addressLoader: (p: { kind: number }) => {
+    asked.kinds.push(p.kind);
+    return EMPTY;
+  },
   eventLoader: () => EMPTY,
   profileLoader: () => EMPTY,
 }));
@@ -37,63 +38,25 @@ vi.mock("@/core/state", () => ({
 
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
+  asked.kinds = [];
 });
 
-let n = 0;
-function freshTip(amount = 5000n) {
-  const config = buildTipConfig({ sk: fill(0xc0 + n++, 32) });
-  return {
-    config,
-    tip: buildTip({ recipient: config.pubkey, amounts: [amount] }),
-  };
-}
-
-function show(tip: NostrEvent) {
-  return render(
-    <EventStoreProvider eventStore={eventStore}>
-      <ScrupleTipCompactPreview event={tip} />
-    </EventStoreProvider>,
-  );
-}
-
-describe("Scruple tip recipient lookup", () => {
-  it("settles to invalid when the loader completes without a 10022", () => {
-    loader.next = () => EMPTY;
-    const { tip } = freshTip();
-    const { container } = show(tip);
-    expect(container.textContent).toContain(
-      "recipient does not list Scruple tips",
+describe("Scruple tip without the recipient's config", () => {
+  it.each([
+    ["compact", ScrupleTipCompactPreview],
+    ["feed", KindRenderer],
+  ])("%s: shows the amount at once and requests no 10022", (_l, View) => {
+    const tip = buildTip({ amounts: [5000n], sk: fill(0x71, 32) });
+    const { container } = render(
+      <EventStoreProvider eventStore={eventStore}>
+        <View event={tip} />
+      </EventStoreProvider>,
     );
-    expect(container.textContent).not.toMatch(/grains|XSL|5,000/);
-  });
-
-  it("settles to invalid after the backstop when the loader never answers", () => {
-    vi.useFakeTimers();
-    loader.next = () => NEVER;
-    const { tip } = freshTip();
-    const { container } = show(tip);
-    expect(container.textContent).toContain("checking recipient…");
-    expect(container.textContent).not.toMatch(/grains|5,000/);
-    act(() => vi.advanceTimersByTime(TIP_CONFIG_WAIT_MS));
-    expect(container.textContent).toContain(
-      "recipient does not list Scruple tips",
-    );
-  });
-
-  it("upgrades to valid when the 10022 arrives, even after settling", () => {
-    const pending = new Subject<unknown>();
-    loader.next = () => pending;
-    const { tip, config } = freshTip(50_000_000n);
-    const { container } = show(tip);
-    act(() => pending.complete());
-    expect(container.textContent).toContain(
-      "recipient does not list Scruple tips",
-    );
-    act(() => {
-      eventStore.add(config);
-    });
-    expect(container.textContent).toContain("0.5 XSL");
+    expect(container.textContent).toContain("5,000 grains");
     expect(container.textContent).toContain("not verified");
+    expect(container.textContent).not.toMatch(
+      /checking|could not be validated/,
+    );
+    expect(asked.kinds).not.toContain(SCRUPLE_TIP_CONFIG_KIND);
   });
 });

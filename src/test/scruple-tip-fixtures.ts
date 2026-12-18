@@ -126,63 +126,6 @@ export function encodeToken(t: TestToken): string {
   return frame(payload(t));
 }
 
-/** Appendix D: the secret note `i` must carry under a given salt. */
-export function attributedSecret(opts: {
-  sender: string;
-  recipient: string;
-  e?: string;
-  a?: string;
-  index: number;
-  salt: Uint8Array;
-}): Uint8Array {
-  const e = te.encode(opts.e ?? "");
-  const a = te.encode(opts.a ?? "");
-  const ctx = h(
-    "scruple-nostr-tip-v1",
-    hexToBytes(opts.sender),
-    hexToBytes(opts.recipient),
-    Uint8Array.from(le(BigInt(e.length), 4)),
-    e,
-    Uint8Array.from(le(BigInt(a.length), 4)),
-    a,
-  );
-  return h(
-    "scruple-ecash-context-v1",
-    ctx,
-    Uint8Array.from(le(BigInt(opts.index), 4)),
-    opts.salt,
-  );
-}
-
-/** Appendix E: `cm` for a P2PK note. */
-export function commitment(
-  fedId: Uint8Array,
-  treeId: number,
-  amount: bigint,
-  receiverPk: Uint8Array,
-  locktime: bigint,
-  refundPk: Uint8Array,
-  secret: Uint8Array,
-): string {
-  const lockHash = h(
-    "scruple-ecash-p2pk-v1",
-    receiverPk,
-    Uint8Array.from(le(locktime, 8)),
-    refundPk,
-  );
-  const noteId = h("scruple-ecash-noteid-v1", secret);
-  return bytesToHex(
-    h(
-      "scruple-ecash-cm-v1",
-      fedId,
-      Uint8Array.from(le(BigInt(treeId), 4)),
-      Uint8Array.from(le(amount, 8)),
-      lockHash,
-      noteId,
-    ),
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Whole events. Throwaway keys only — these never leave the test process or
 // the local mock relay.
@@ -194,22 +137,12 @@ export const RECIPIENT = getPublicKey(RECIPIENT_SK);
 export const FED_ID = fill(0xa1, 32);
 export const FED_HEX = bytesToHex(FED_ID);
 export const RECEIVER_PK = fill(0x10, PK_LEN);
-export const RECEIVER_PK_HEX = bytesToHex(RECEIVER_PK);
-export const PREV_RECEIVER_PK = fill(0x0f, PK_LEN);
-export const SALT = fill(0x5a, 32);
 
 export interface TipOptions {
   sk?: Uint8Array;
   recipient?: string;
   fedId?: Uint8Array;
-  uTag?: string;
   amounts?: bigint[];
-  receiverPk?: Uint8Array;
-  locktime?: bigint;
-  /** `null` omits the salt tag and uses fixed secrets. */
-  salt?: Uint8Array | null;
-  /** Salt tag value to publish, if it should differ from the one used. */
-  saltTag?: string;
   e?: string;
   /** Relay hint on the `e` tag. */
   eRelay?: string;
@@ -219,41 +152,27 @@ export interface TipOptions {
   amountTag?: string;
   /** Replace the scash tag value. */
   scash?: string;
-  tags?: string[][];
   createdAt?: number;
 }
 
 export function buildTip(o: TipOptions = {}): NostrEvent {
-  const sk = o.sk ?? SENDER_SK;
-  const sender = getPublicKey(sk);
-  const recipient = o.recipient ?? RECIPIENT;
   const fedId = o.fedId ?? FED_ID;
-  const salt = o.salt === undefined ? SALT : o.salt;
-  const amounts = o.amounts ?? [5000n];
-  const notes: TestNote[] = amounts.map((amount, index) => ({
+  const notes: TestNote[] = (o.amounts ?? [5000n]).map((amount, index) => ({
     treeId: 1,
     leafIndex: 99 + index,
     amount,
-    secret: salt
-      ? attributedSecret({ sender, recipient, e: o.e, a: o.a, index, salt })
-      : fill(0x33 + index, 32),
-    lock: p2pkLock(
-      o.receiverPk ?? RECEIVER_PK,
-      o.locktime ?? 0n,
-      o.locktime ? fill(0x20, PK_LEN) : fill(0, PK_LEN),
-    ),
+    secret: fill(0x33 + index, 32),
+    lock: p2pkLock(RECEIVER_PK),
   }));
   const tags: string[][] = [
     ["scash", o.scash ?? encodeToken({ fedId, notes })],
+    ["p", o.recipient ?? RECIPIENT],
+    ["u", bytesToHex(fedId), "https://mint.example.com/"],
   ];
-  if (salt) tags.push(["salt", o.saltTag ?? bytesToHex(salt)]);
-  tags.push(["p", recipient]);
-  tags.push(["u", o.uTag ?? bytesToHex(fedId), "https://mint.example.com/"]);
   if (o.amountTag) tags.push(["amount", o.amountTag]);
   if (o.e) tags.push(["e", o.e, o.eRelay ?? "ws://localhost:1/"]);
   if (o.a) tags.push(["a", o.a]);
   if (o.k) tags.push(["k", o.k]);
-  if (o.tags) tags.push(...o.tags);
   return finalizeEvent(
     {
       kind: 9322,
@@ -261,30 +180,6 @@ export function buildTip(o: TipOptions = {}): NostrEvent {
       content: o.content ?? "",
       tags,
     },
-    sk,
-  ) as NostrEvent;
-}
-
-export function buildTipConfig(
-  o: {
-    sk?: Uint8Array;
-    pubkey?: string;
-    prev?: string[];
-    mints?: string[];
-    createdAt?: number;
-  } = {},
-): NostrEvent {
-  const tags: string[][] = [["pubkey", o.pubkey ?? RECEIVER_PK_HEX]];
-  for (const p of o.prev ?? []) tags.push(["pubkey_prev", p]);
-  for (const m of o.mints ?? [FED_HEX])
-    tags.push(["mint", m, "https://mint.example.com"]);
-  return finalizeEvent(
-    {
-      kind: 10022,
-      created_at: o.createdAt ?? 1_800_000_000,
-      content: "",
-      tags,
-    },
-    o.sk ?? RECIPIENT_SK,
+    o.sk ?? SENDER_SK,
   ) as NostrEvent;
 }

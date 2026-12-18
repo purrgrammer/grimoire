@@ -1,27 +1,30 @@
 import { blake3 } from "@noble/hashes/blake3.js";
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { getOrComputeCachedValue } from "applesauce-core/helpers";
 
 import type { NostrEvent } from "@/types/nostr";
 
 /**
- * Scruple Tips (kind 9322) — offline ("Mode 1") validation.
+ * Scruple Tips (kind 9322): decode the token, show the amount.
  *
  * Draft NIP, nostr-protocol/nips#2579: the kind numbers live in
  * `constants/kinds.ts` and may still change.
  *
- * A tip carries a P2PK-locked eCash token (`scashA…`) inside the event. This
- * module decodes it strictly and checks everything that can be checked
- * without the network: the token's own checksum, that it is locked to the
- * recipient's advertised key (their kind 10022), the federation, and the
- * optional salt that binds the notes to this sender, recipient and target.
+ * A tip carries an eCash token (`scashA…`) inside the event. This module
+ * decodes it strictly (canonical base64url, BLAKE3 checksum, version, suite,
+ * bounds, size caps, no trailing bytes) and sums its notes. Validation is
+ * deliberately lax beyond that: no recipient config (kind 10022), no lock,
+ * salt or federation checks, no tag-count rules. A tip is `valid` when its
+ * token is well formed, and nothing more.
  *
- * What it cannot check, and what nothing built on it may imply: that the
- * federation ever issued these notes, or that they are still unspent. A tip
- * that passes every check here can be fabricated. That needs "Mode 2" (asking
- * the federation), which grimoire does not do.
+ * So the amount is the sender's claim. Nothing here can tell whether the
+ * federation ever issued these notes or whether they are already spent, and
+ * a well-formed token is easy to fabricate. That needs "Mode 2" (asking the
+ * federation), which grimoire does not do; every amount drawn says "not
+ * verified with the mint".
  *
- * Everything here is pure and synchronous, reads only bounded input, works
- * in BigInt for amounts, and never throws: untrusted relay data comes in, a
+ * Everything here is synchronous, reads only bounded input, works in BigInt
+ * for amounts, and never throws: untrusted relay data comes in, a
  * discriminated result goes out.
  */
 
@@ -39,9 +42,6 @@ export const MAX_SCASH_LENGTH = 8192;
 export const MAX_NOTES = 16;
 export const MAX_URL_LENGTH = 256;
 export const MAX_MEMO_LENGTH = 256;
-/** A P2PK lock: tag, two 83-byte SQIsign keys, a u64 locktime. */
-export const P2PK_LOCK_LENGTH = 175;
-export const SQISIGN_PK_LENGTH = 83;
 const MAX_LEAF_INDEX = 1 << 28; // exclusive
 const MAX_U32 = 0xffffffffn;
 const MAX_AMOUNT = 1n << 62n; // exclusive
@@ -49,21 +49,11 @@ const MAX_AMOUNT = 1n << 62n; // exclusive
 export const GRAINS_PER_XSL = 100_000_000n;
 
 const SCASH_PREFIX = "scashA";
-const LOCK_TAG_P2PK = 0x01;
 const FLAG_HAS_LOCK = 0x01;
-
-// Domain-separation strings, prepended as raw ASCII bytes (`"…" || x`).
-const DOMAIN = {
-  token: "scruple-ecash-token-v1",
-  noteId: "scruple-ecash-noteid-v1",
-  p2pk: "scruple-ecash-p2pk-v1",
-  cm: "scruple-ecash-cm-v1",
-  tipContext: "scruple-nostr-tip-v1",
-  secret: "scruple-ecash-context-v1",
-} as const;
+/** Checksum domain, prepended as raw ASCII bytes (`"…" || payload`). */
+const TOKEN_DOMAIN = "scruple-ecash-token-v1";
 
 const HEX64 = /^[0-9a-f]{64}$/;
-const HEX166 = /^[0-9a-f]{166}$/;
 
 const utf8 = new TextEncoder();
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
@@ -80,18 +70,6 @@ function concat(...parts: Uint8Array[]): Uint8Array {
     out.set(p, offset);
     offset += p.length;
   }
-  return out;
-}
-
-function u32le(n: number): Uint8Array {
-  const out = new Uint8Array(4);
-  new DataView(out.buffer).setUint32(0, n >>> 0, true);
-  return out;
-}
-
-function u64le(n: bigint): Uint8Array {
-  const out = new Uint8Array(8);
-  new DataView(out.buffer).setBigUint64(0, n, true);
   return out;
 }
 
@@ -193,13 +171,6 @@ class Reader {
 // ---------------------------------------------------------------------------
 // Token types
 
-export interface P2pkLock {
-  receiverPk: Uint8Array;
-  /** 0 = irrevocable. Otherwise a Unix time after which the sender can refund. */
-  locktime: bigint;
-  refundPk: Uint8Array;
-}
-
 export interface CompactNote {
   treeId: number;
   leafIndex: number;
@@ -251,7 +222,7 @@ export function decodeScash(input: unknown): DecodeResult<TokenV1> {
     if (raw.length < 5) fail("truncated token");
     const payload = raw.subarray(0, raw.length - 4);
     const checksum = raw.subarray(raw.length - 4);
-    const expected = hashWithDomain(DOMAIN.token, payload).subarray(0, 4);
+    const expected = hashWithDomain(TOKEN_DOMAIN, payload).subarray(0, 4);
     if (!bytesEqual(checksum, expected)) fail("bad checksum");
 
     const r = new Reader(payload);
@@ -301,136 +272,12 @@ function decodeUtf8(bytes: Uint8Array): string {
   }
 }
 
-/** Parse a 175-byte P2PK lock descriptor; `null` for anything else. */
-export function parseP2pkLock(bytes: Uint8Array | null): P2pkLock | null {
-  if (!bytes || bytes.length !== P2PK_LOCK_LENGTH) return null;
-  if (bytes[0] !== LOCK_TAG_P2PK) return null;
-  const receiverPk = bytes.slice(1, 1 + SQISIGN_PK_LENGTH);
-  const locktime = new DataView(
-    bytes.buffer,
-    bytes.byteOffset + 1 + SQISIGN_PK_LENGTH,
-    8,
-  ).getBigUint64(0, true);
-  const refundPk = bytes.slice(1 + SQISIGN_PK_LENGTH + 8);
-  return { receiverPk, locktime, refundPk };
-}
-
-// ---------------------------------------------------------------------------
-// Hashes (Appendix D / E)
-
-export function lockHash(lock: P2pkLock): Uint8Array {
-  return hashWithDomain(
-    DOMAIN.p2pk,
-    lock.receiverPk,
-    u64le(lock.locktime),
-    lock.refundPk,
-  );
-}
-
-export function noteId(secret: Uint8Array): Uint8Array {
-  return hashWithDomain(DOMAIN.noteId, secret);
-}
-
-/** The note commitment `cm` — the key a tally dedupes by. */
-export function noteCommitment(
-  fedId: Uint8Array,
-  note: Pick<CompactNote, "treeId" | "amount" | "secret">,
-  lock: P2pkLock,
-): Uint8Array {
-  return hashWithDomain(
-    DOMAIN.cm,
-    fedId,
-    u32le(note.treeId),
-    u64le(note.amount),
-    lockHash(lock),
-    noteId(note.secret),
-  );
-}
-
-/** Binds a tip's notes to (sender, recipient, e, a). Pubkeys are 64-hex. */
-export function tipContextHash(
-  senderPubkey: string,
-  recipientPubkey: string,
-  eValue: string,
-  aValue: string,
-): Uint8Array {
-  const e = utf8.encode(eValue);
-  const a = utf8.encode(aValue);
-  return hashWithDomain(
-    DOMAIN.tipContext,
-    hexToBytes(senderPubkey),
-    hexToBytes(recipientPubkey),
-    u32le(e.length),
-    e,
-    u32le(a.length),
-    a,
-  );
-}
-
-/** The secret note `index` must carry for a given context and salt. */
-export function contextSecret(
-  contextHash: Uint8Array,
-  index: number,
-  salt: Uint8Array,
-): Uint8Array {
-  return hashWithDomain(DOMAIN.secret, contextHash, u32le(index), salt);
-}
-
-// ---------------------------------------------------------------------------
-// Recipient configuration (kind 10022)
-
-export interface ScrupleTipConfig {
-  /** Author of the 10022; only applies to tips whose `p` is this pubkey. */
-  owner: string;
-  /** Active `pubkey` plus every `pubkey_prev`, lowercase 166-hex. */
-  receiverKeys: Set<string>;
-  /** Federation ids from `mint` tags, lowercase 64-hex. */
-  federations: Set<string>;
-}
-
-/**
- * Read a kind-10022 event, or `undefined` if it is unusable. Appendix A
- * requires exactly one `pubkey` and at least one `mint`; a config missing
- * either is treated as no config at all. Malformed `pubkey_prev` and `mint`
- * tags are skipped.
- */
-export function parseScrupleTipConfig(
-  event: NostrEvent | undefined | null,
-  configKind: number,
-): ScrupleTipConfig | undefined {
-  if (!event || event.kind !== configKind || !Array.isArray(event.tags))
-    return undefined;
-  const active = tagsNamed(event, "pubkey");
-  if (active.length !== 1 || !isHex(active[0][1], HEX166)) return undefined;
-  const receiverKeys = new Set<string>([active[0][1]]);
-  const federations = new Set<string>();
-  for (const tag of event.tags) {
-    if (!Array.isArray(tag)) continue;
-    if (tag[0] === "pubkey_prev" && isHex(tag[1], HEX166)) {
-      receiverKeys.add(tag[1]);
-    } else if (tag[0] === "mint" && isHex(tag[1], HEX64)) {
-      federations.add(tag[1]);
-    }
-  }
-  if (federations.size === 0) return undefined;
-  return { owner: event.pubkey, receiverKeys, federations };
-}
-
 // ---------------------------------------------------------------------------
 // The tip
 
-export interface ScrupleTipNote {
-  amount: bigint;
-  /** Lowercase hex of the note commitment. */
-  cm: string;
-  /** locktime > 0: the sender can take it back after `locktime`. */
-  refundable: boolean;
-  locktime: bigint;
-}
-
 interface TipBase {
   sender: string;
-  /** `p` tag; absent only when an invalid tip has no usable one. */
+  /** First `p` tag with a 64-hex value, if any. For display only. */
   recipient?: string;
   /** First `e` tag value (64-hex), if any. */
   targetEventId?: string;
@@ -440,30 +287,16 @@ interface TipBase {
   targetRelay?: string;
 }
 
-export interface CheckedScrupleTip extends TipBase {
-  /**
-   * - `valid`: every offline check passed against the recipient's kind 10022.
-   * - `recipient-unchecked`: token, federation tag and salt fine, but no kind
-   *   10022 was supplied to match the lock key and federation against. Never
-   *   displayed as is: {@link resolveTipView} turns it into "checking" or
-   *   invalid, because without a 10022 anyone can claim any amount.
-   * - `refundable`: as either of the above, but some note has a locktime, so
-   *   the sender can still take it back — pending, not final.
-   *
-   * None of these means paid: Mode 1 cannot see fabricated or spent tokens.
-   */
-  status: "valid" | "recipient-unchecked" | "refundable";
-  recipient: string;
-  /** Whether the kind 10022 was available and matched. */
-  recipientChecked: boolean;
+/**
+ * The token decoded and summed. Not a payment: Mode 1 cannot see fabricated
+ * or spent tokens, so this only says the token is well formed.
+ */
+export interface ValidScrupleTip extends TipBase {
+  status: "valid";
+  /** The token's federation id, lowercase hex. */
   fedId: string;
-  notes: ScrupleTipNote[];
   /** Sum of every decoded note, in grains. */
   totalGrains: bigint;
-  /** Sum of notes with locktime > 0. */
-  refundableGrains: bigint;
-  /** A salt was present and every note's secret matched it. */
-  attributed: boolean;
 }
 
 export interface InvalidScrupleTip extends TipBase {
@@ -472,210 +305,82 @@ export interface InvalidScrupleTip extends TipBase {
   reason: string;
 }
 
-export type ScrupleTip = CheckedScrupleTip | InvalidScrupleTip;
+export type ScrupleTip = ValidScrupleTip | InvalidScrupleTip;
 
-/** Every tag with this name, whatever its value — what "exactly one" counts. */
-function tagsNamed(event: NostrEvent, name: string): unknown[][] {
-  if (!Array.isArray(event?.tags)) return [];
-  return event.tags.filter((t) => Array.isArray(t) && t[0] === name);
-}
-
-/** Tags with this name and a string value (for `e` / `a` lookups). */
-function tagValues(event: NostrEvent, name: string): string[][] {
-  return tagsNamed(event, name).filter(
-    (t): t is string[] => typeof t[1] === "string",
-  );
-}
-
-function isHex(value: unknown, pattern: RegExp): value is string {
-  return typeof value === "string" && pattern.test(value);
-}
-
-/**
- * The tip's recipient: the value of its only `p` tag, if there is exactly one
- * tag named `p` at all and its value is 64-hex. The single rule both the
- * decoder and the 10022 lookup use — they must never disagree on who the
- * recipient is.
- */
-export function tipRecipient(event: NostrEvent): string | undefined {
-  try {
-    const p = tagsNamed(event, "p");
-    return p.length === 1 && isHex(p[0][1], HEX64) ? p[0][1] : undefined;
-  } catch {
-    return undefined;
+/** First tag with this name and a string value. */
+function firstTag(event: NostrEvent, name: string, valid?: RegExp) {
+  if (!Array.isArray(event?.tags)) return undefined;
+  for (const t of event.tags as unknown[]) {
+    if (
+      Array.isArray(t) &&
+      t[0] === name &&
+      typeof t[1] === "string" &&
+      (!valid || valid.test(t[1]))
+    )
+      return t as string[];
   }
+  return undefined;
 }
 
 /**
- * Validate a kind-9322 event offline (Appendix E, Mode 1).
- *
- * `config` is the recipient's kind 10022, parsed — or `undefined` while it has
- * not loaded, which yields `recipient-unchecked` rather than a verdict. A
- * config whose owner is not the tip's recipient is ignored.
+ * Decode a kind-9322 event: the first `scash` tag's token, summed. Pure and
+ * uncached; renderers use {@link getScrupleTip}.
  *
  * The event's signature is not checked here: the EventStore already rejects
- * forged events on `add()`.
- *
- * Never throws.
+ * forged events on `add()`. Never throws.
  */
-export function parseScrupleTip(
-  event: NostrEvent,
-  config?: ScrupleTipConfig,
-): ScrupleTip {
+export function parseScrupleTip(event: NostrEvent): ScrupleTip {
   const sender = typeof event?.pubkey === "string" ? event.pubkey : "";
   try {
-    return parseUnsafe(event, sender, config);
+    const eTag = firstTag(event, "e");
+    const aTag = firstTag(event, "a");
+    const base: TipBase = {
+      sender,
+      recipient: firstTag(event, "p", HEX64)?.[1],
+      targetEventId: eTag && HEX64.test(eTag[1]) ? eTag[1] : undefined,
+      targetAddress: aTag?.[1],
+      targetRelay: (eTag ?? aTag)?.[2],
+    };
+    const scash = firstTag(event, "scash");
+    if (!scash) return { ...base, status: "invalid", reason: "no scash token" };
+    const decoded = decodeScash(scash[1]);
+    if (!decoded.ok)
+      return {
+        ...base,
+        status: "invalid",
+        reason: `token rejected: ${decoded.reason}`,
+      };
+    let totalGrains = 0n;
+    for (const note of decoded.value.notes) totalGrains += note.amount;
+    return {
+      ...base,
+      status: "valid",
+      fedId: bytesToHex(decoded.value.fedId),
+      totalGrains,
+    };
   } catch {
     return { status: "invalid", sender, reason: "malformed tip event" };
   }
 }
 
-function parseUnsafe(
-  event: NostrEvent,
-  sender: string,
-  config: ScrupleTipConfig | undefined,
-): ScrupleTip {
-  const eTag = tagValues(event, "e")[0];
-  const aTag = tagValues(event, "a")[0];
-  const base: TipBase = {
-    sender,
-    targetEventId: eTag && HEX64.test(eTag[1]) ? eTag[1] : undefined,
-    targetAddress: aTag ? aTag[1] : undefined,
-    targetRelay: (eTag ?? aTag)?.[2],
-  };
-  const invalid = (reason: string): InvalidScrupleTip => ({
-    ...base,
-    status: "invalid",
-    reason,
-  });
-
-  if (!HEX64.test(sender)) return invalid("malformed sender pubkey");
-
-  const recipient = tipRecipient(event);
-  if (!recipient) return invalid("needs exactly one recipient (p tag)");
-  base.recipient = recipient;
-
-  const uTags = tagsNamed(event, "u");
-  if (uTags.length !== 1 || !isHex(uTags[0][1], HEX64))
-    return invalid("needs exactly one federation (u tag)");
-  const fedId = uTags[0][1];
-
-  const scashTags = tagsNamed(event, "scash");
-  if (scashTags.length !== 1) return invalid("needs exactly one scash token");
-
-  const saltTags = tagsNamed(event, "salt");
-  if (saltTags.length > 1) return invalid("more than one salt tag");
-  let salt: Uint8Array | undefined;
-  if (saltTags.length === 1) {
-    if (!isHex(saltTags[0][1], HEX64)) return invalid("malformed salt tag");
-    salt = hexToBytes(saltTags[0][1]);
-  }
-
-  const decoded = decodeScash(scashTags[0][1]);
-  if (!decoded.ok) return invalid(`token rejected: ${decoded.reason}`);
-  const token = decoded.value;
-
-  if (bytesToHex(token.fedId) !== fedId)
-    return invalid("token federation does not match the u tag");
-
-  const contextHash = salt
-    ? tipContextHash(sender, recipient, eTag?.[1] ?? "", aTag?.[1] ?? "")
-    : undefined;
-
-  const applicable = config && config.owner === recipient ? config : undefined;
-  if (applicable && !applicable.federations.has(fedId))
-    return invalid("federation not accepted by the recipient");
-
-  const notes: ScrupleTipNote[] = [];
-  let totalGrains = 0n;
-  let refundableGrains = 0n;
-  for (let i = 0; i < token.notes.length; i++) {
-    const note = token.notes[i];
-    if (note.flags !== FLAG_HAS_LOCK) return invalid("note is not locked");
-    const lock = parseP2pkLock(note.lockDesc);
-    if (!lock) return invalid("note lock is not a P2PK lock");
-    if (
-      applicable &&
-      !applicable.receiverKeys.has(bytesToHex(lock.receiverPk))
-    ) {
-      return invalid("locked to a key the recipient does not list");
-    }
-    if (salt && contextHash) {
-      if (!bytesEqual(contextSecret(contextHash, i, salt), note.secret))
-        return invalid("salt does not match this sender, recipient or target");
-    }
-    const refundable = lock.locktime > 0n;
-    notes.push({
-      amount: note.amount,
-      cm: bytesToHex(noteCommitment(token.fedId, note, lock)),
-      refundable,
-      locktime: lock.locktime,
-    });
-    totalGrains += note.amount;
-    if (refundable) refundableGrains += note.amount;
-  }
-
-  const recipientChecked = applicable !== undefined;
-  return {
-    ...base,
-    recipient,
-    status:
-      refundableGrains > 0n
-        ? "refundable"
-        : recipientChecked
-          ? "valid"
-          : "recipient-unchecked",
-    recipientChecked,
-    fedId,
-    notes,
-    totalGrains,
-    refundableGrains,
-    attributed: salt !== undefined,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// What a reader is shown
-
-/** Shown while the recipient's kind 10022 is still being looked up. */
-export interface CheckingScrupleTip extends TipBase {
-  status: "checking-recipient";
-  recipient: string;
-}
-
-/** A tip whose lock key and federation matched the recipient's 10022. */
-export type MatchedScrupleTip = CheckedScrupleTip & { recipientChecked: true };
-
-/** Everything a renderer can receive: never an unchecked amount. */
-export type ScrupleTipView =
-  MatchedScrupleTip | CheckingScrupleTip | InvalidScrupleTip;
-
-export const NO_TIP_CONFIG_REASON = "recipient does not list Scruple tips";
+const ScrupleTipSymbol = Symbol("scrupleTip");
 
 /**
- * Map a parse result to what may be displayed. A tip not matched against the
- * recipient's 10022 never shows its amount: without that match anyone can
- * attach any amount to anyone. While the lookup runs it is
- * `checking-recipient`; once it settles with no usable 10022 it is invalid —
- * Appendix E step 3 says to ignore tips on federations the recipient does
- * not list, and with no 10022 none is listed.
+ * {@link parseScrupleTip}, computed once per event object with applesauce's
+ * per-event cache: a tip shown in a feed row, a compact row and an embed is
+ * decoded once. An object the cache cannot be written to (frozen, not an
+ * object) is decoded every time instead of throwing.
  */
-export function resolveTipView(
-  tip: ScrupleTip,
-  configSettled: boolean,
-): ScrupleTipView {
-  if (tip.status === "invalid") return tip;
-  if (tip.recipientChecked) return tip as MatchedScrupleTip;
-  const base = {
-    sender: tip.sender,
-    recipient: tip.recipient,
-    targetEventId: tip.targetEventId,
-    targetAddress: tip.targetAddress,
-    targetRelay: tip.targetRelay,
-  };
-  return configSettled
-    ? { ...base, status: "invalid", reason: NO_TIP_CONFIG_REASON }
-    : { ...base, status: "checking-recipient" };
+export function getScrupleTip(event: NostrEvent): ScrupleTip {
+  if (
+    typeof event !== "object" ||
+    event === null ||
+    !Object.isExtensible(event)
+  )
+    return parseScrupleTip(event);
+  return getOrComputeCachedValue(event, ScrupleTipSymbol, () =>
+    parseScrupleTip(event),
+  );
 }
 
 // ---------------------------------------------------------------------------
