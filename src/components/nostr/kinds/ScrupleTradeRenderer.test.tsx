@@ -182,17 +182,20 @@ describe("registration", () => {
 
 describe("Mostro events render as before (unknown-kind fallback)", () => {
   it.each([
-    ["rating (38384)", mostroRating],
-    ["info (38385)", mostroInfo],
-  ] as const)("%s", (_name, make) => {
+    ["rating (38384)", mostroRating, "Trade Receipt / Rating"],
+    ["info (38385)", mostroInfo, "Trade Review / Instance Info"],
+  ] as const)("%s", (_name, make, label) => {
     const e = make();
+    // A label true for Scruple and Mostro alike, never a Scruple-only name.
+    expect(feed(e)).toContain(`>${label}<`);
+    expect(feed(e)).not.toMatch(/>Scruple Trade (Receipt|Review)</);
     const fallback = inStore(<DefaultKindRenderer event={e} depth={0} />);
     expect(feed(e)).toBe(fallback);
     expect(detail(e)).toBe(fallback);
     expect(compact(e)).toBe(inStore(<DefaultCompactPreview event={e} />));
     for (const html of [feed(e), detail(e), compact(e)]) {
-      // The header names the kind from EVENT_KINDS ("Scruple Trade Review",
-      // with a tooltip naming Mostro); the body is the plain fallback.
+      // The footer names the kind from EVENT_KINDS with a label true for
+      // both users of the number; the body is the plain fallback.
       expect(html).not.toMatch(
         /Trade completed|(Positive|Neutral|Negative) review|Dispute|Invalid Scruple|sats\/XSL/,
       );

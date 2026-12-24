@@ -2258,7 +2258,7 @@ kinds:
     # Scruple Talk trade receipt (scruple-talk packages/shared/src/trade.ts).
     # NIP-70 protected; carries the rate only, never amounts. Mostro uses
     # 38384 for user ratings with other tags (total_reviews, y, z, ...).
-    description: Scruple Trade Receipt
+    description: "Trade Receipt / Rating"
     content:
       type: empty
     tags:
@@ -2287,7 +2287,7 @@ kinds:
     # Scruple Talk trade review or dispute (same source). Content is the
     # free-text comment. Mostro uses 38385 for instance info with other
     # tags (mostro_version, fee, y, z, ...).
-    description: Scruple Trade Review
+    description: "Trade Review / Instance Info"
     content:
       type: free
     tags:

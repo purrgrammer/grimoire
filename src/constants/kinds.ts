@@ -1862,17 +1862,17 @@ export const EVENT_KINDS: Record<number | string, EventKind> = {
   },
   [SCRUPLE_TRADE_RECEIPT_KIND]: {
     kind: SCRUPLE_TRADE_RECEIPT_KIND,
-    name: "Scruple Trade Receipt",
+    name: "Trade Receipt / Rating",
     description:
-      "Scruple Talk trade receipt (Mostro uses the same kind with other tags)",
+      "Scruple Talk trade receipt; Mostro uses this kind for user ratings",
     nip: "",
     icon: Check,
   },
   [SCRUPLE_TRADE_REVIEW_KIND]: {
     kind: SCRUPLE_TRADE_REVIEW_KIND,
-    name: "Scruple Trade Review",
+    name: "Trade Review / Instance Info",
     description:
-      "Scruple Talk trade review or dispute (Mostro uses the same kind with other tags)",
+      "Scruple Talk trade review or dispute; Mostro uses this kind for instance info",
     nip: "",
     icon: ThumbsUp,
   },

@@ -376,8 +376,8 @@ const kindRenderers: Record<number, React.ComponentType<BaseEventProps>> = {
   31990: ApplicationHandlerRenderer, // Application Handler (NIP-89)
   32267: ZapstoreAppRenderer, // Zapstore App
   [P2P_ORDER_KIND]: P2pOrderRenderer, // P2P Orders (NIP-69, Scruple)
-  [SCRUPLE_TRADE_RECEIPT_KIND]: ScrupleTradeReceiptRenderer, // Scruple Trade Receipt (Mostro rating falls back)
-  [SCRUPLE_TRADE_REVIEW_KIND]: ScrupleTradeReviewRenderer, // Scruple Trade Review (Mostro info falls back)
+  [SCRUPLE_TRADE_RECEIPT_KIND]: ScrupleTradeReceiptRenderer, // Trade Receipt / Rating (Scruple; Mostro falls back)
+  [SCRUPLE_TRADE_REVIEW_KIND]: ScrupleTradeReviewRenderer, // Trade Review / Instance Info (Scruple; Mostro falls back)
   39000: GroupMetadataRenderer, // Group Metadata (NIP-29)
   39003: GroupRolesRenderer, // Group Roles (NIP-29)
   39004: GroupParticipantsRenderer, // Group AV Participants (NIP-29)
