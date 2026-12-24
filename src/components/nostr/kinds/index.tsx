@@ -32,7 +32,7 @@ import {
   ScrupleTipDetailRenderer,
   ScrupleTipRenderer,
 } from "./ScrupleTipRenderer";
-import { SCRUPLE_TIP_KIND } from "@/constants/kinds";
+import { P2P_ORDER_KIND, SCRUPLE_TIP_KIND } from "@/constants/kinds";
 import { Kind9802Renderer } from "./HighlightRenderer";
 import { Kind9802DetailRenderer } from "./HighlightDetailRenderer";
 import { Kind10002Renderer } from "./RelayListRenderer";
@@ -362,7 +362,7 @@ const kindRenderers: Record<number, React.ComponentType<BaseEventProps>> = {
   31989: HandlerRecommendationRenderer, // Handler Recommendation (NIP-89)
   31990: ApplicationHandlerRenderer, // Application Handler (NIP-89)
   32267: ZapstoreAppRenderer, // Zapstore App
-  38383: P2pOrderRenderer, // P2P Orders
+  [P2P_ORDER_KIND]: P2pOrderRenderer, // P2P Orders (NIP-69, Scruple)
   39000: GroupMetadataRenderer, // Group Metadata (NIP-29)
   39003: GroupRolesRenderer, // Group Roles (NIP-29)
   39004: GroupParticipantsRenderer, // Group AV Participants (NIP-29)
@@ -514,7 +514,7 @@ const detailRenderers: Record<
   32267: ZapstoreAppDetailRenderer, // Zapstore App Detail
   34139: PlaylistDetailRenderer, // Music Playlist Detail
   36787: MusicTrackDetailRenderer, // Music Track Detail
-  38383: P2pOrderDetailRenderer, // P2P Order Detail
+  [P2P_ORDER_KIND]: P2pOrderDetailRenderer, // P2P Order Detail (NIP-69, Scruple)
   39089: StarterPackDetailRenderer, // Starter Pack Detail (NIP-51)
   39092: MediaStarterPackDetailRenderer, // Media Starter Pack Detail (NIP-51)
 };

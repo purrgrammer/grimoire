@@ -2210,10 +2210,49 @@ kinds:
     tags: []
 
   38383:
+    # NIP-69 orders (k, f, s, amt, fa, pm, …). Scruple Talk publishes its
+    # XSL/BTC orderbook on the same kind with its own tags, listed below
+    # (scruple-talk packages/shared/src/trade.ts). Content: free-text notes.
     description: Peer-to-peer Order events
     content:
       type: free
-    tags: []
+    tags:
+      -
+        name: side
+        next:
+          type: free
+      -
+        name: status
+        next:
+          type: free
+      -
+        name: min_grains
+        next:
+          type: free
+      -
+        name: max_grains
+        next:
+          type: free
+      -
+        name: sats_per_xsl
+        next:
+          type: free
+      -
+        name: btc_rail
+        next:
+          type: free
+      -
+        name: xsl_rail
+        next:
+          type: free
+      -
+        name: expires_at
+        next:
+          type: free
+      -
+        name: client
+        next:
+          type: free
 
   39089:
     description: Starter packs
