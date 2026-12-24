@@ -94,11 +94,11 @@ export interface InvalidScrupleOrder {
 
 export type ScrupleOrder = ValidScrupleOrder | InvalidScrupleOrder;
 
-function tagsOf(event: NostrEvent): unknown[] {
+export function tagsOf(event: NostrEvent): unknown[] {
   return Array.isArray(event?.tags) ? event.tags : [];
 }
 
-function isStringTag(tag: unknown): tag is string[] {
+export function isStringTag(tag: unknown): tag is string[] {
   return (
     Array.isArray(tag) &&
     typeof tag[0] === "string" &&
@@ -107,14 +107,14 @@ function isStringTag(tag: unknown): tag is string[] {
 }
 
 /** The first tag with this name and a string value. Duplicates are ignored. */
-function first(event: NostrEvent, name: string): string | undefined {
+export function first(event: NostrEvent, name: string): string | undefined {
   for (const tag of tagsOf(event)) {
     if (isStringTag(tag) && tag[0] === name) return tag[1];
   }
   return undefined;
 }
 
-function hasTag(event: NostrEvent, name: string): boolean {
+export function hasTag(event: NostrEvent, name: string): boolean {
   return tagsOf(event).some((tag) => Array.isArray(tag) && tag[0] === name);
 }
 
@@ -137,12 +137,12 @@ export function isScrupleOrder(event: NostrEvent): boolean {
 }
 
 /** A decimal string with at most 20 digits, as BigInt. No sign, no exponent. */
-function parseUint(value: string | undefined): bigint | undefined {
+export function parseUint(value: string | undefined): bigint | undefined {
   if (value === undefined || !DECIMAL_RE.test(value)) return undefined;
   return BigInt(value);
 }
 
-function clip(value: string): string {
+export function clip(value: string): string {
   return value.length > MAX_TAG_TEXT ? value.slice(0, MAX_TAG_TEXT) : value;
 }
 

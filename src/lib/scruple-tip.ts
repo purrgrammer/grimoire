@@ -426,7 +426,7 @@ export function formatGrains(grains: bigint, locale?: string): string {
   return `${fmt.format(whole)}${fraction ? decimal + fraction : ""} XSL`;
 }
 
-function safeNumberFormat(locale?: string): Intl.NumberFormat {
+export function safeNumberFormat(locale?: string): Intl.NumberFormat {
   try {
     return new Intl.NumberFormat(locale);
   } catch {

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import {
   Ban,
   Check,
@@ -15,7 +15,7 @@ import { PaymentTargetSymbol } from "../PaymentTarget";
 import { Label } from "@/components/ui/label";
 import { useGrimoire } from "@/core/state";
 import { formatTimestamp } from "@/hooks/useLocale";
-import { formatGrains } from "@/lib/scruple-tip";
+import { formatGrains, safeNumberFormat } from "@/lib/scruple-tip";
 import {
   RAIL_LABELS,
   getScrupleOrder,
@@ -23,6 +23,7 @@ import {
   type ScrupleRail,
   type ValidScrupleOrder,
 } from "@/lib/scruple-order";
+import { DetailRow, InertText, ScrupleRate } from "./scruple-ui";
 
 /**
  * Kind 38383 in Scruple Talk's schema (see `src/lib/scruple-order.ts`).
@@ -40,18 +41,10 @@ const LISTING_ONLY =
 
 const NOTES_OPTIONS = { showMedia: false, showEventEmbeds: false } as const;
 
-function numberFormat(locale: string | undefined): Intl.NumberFormat {
-  try {
-    return new Intl.NumberFormat(locale);
-  } catch {
-    return new Intl.NumberFormat();
-  }
-}
-
 function useOrderFormat() {
   const { locale } = useGrimoire();
   const tag = locale?.locale;
-  const fmt = numberFormat(tag);
+  const fmt = safeNumberFormat(tag);
   return {
     locale: tag,
     grains: (g: bigint) => formatGrains(g, tag),
@@ -131,15 +124,6 @@ function OrderRange({
   );
 }
 
-function OrderRate({ order }: { order: ValidScrupleOrder }) {
-  const f = useOrderFormat();
-  return (
-    <span className="shrink-0 whitespace-nowrap text-sm text-muted-foreground tabular-nums">
-      @ {f.rate(order.satsPerXsl)}
-    </span>
-  );
-}
-
 function InvalidOrder({ reason }: { reason: string }) {
   return (
     <div className="truncate text-xs text-muted-foreground" title={reason}>
@@ -160,7 +144,7 @@ function OrderBody({
       <div className="flex flex-wrap items-center gap-2">
         <SideLabel order={order} />
         <OrderRange order={order} />
-        <OrderRate order={order} />
+        <ScrupleRate rate={order.satsPerXsl} />
         <ScrupleOrderStatus order={order} />
       </div>
       {order.notes && (
@@ -203,7 +187,7 @@ export function ScrupleOrderCompactPreview({ event }: { event: NostrEvent }) {
     <span className="flex items-center gap-1 text-sm truncate">
       <SideLabel order={order} />
       <OrderRange order={order} compact />
-      <OrderRate order={order} />
+      <ScrupleRate rate={order.satsPerXsl} />
       <ScrupleOrderStatus order={order} />
       {order.notes && (
         <span className="truncate line-clamp-1 text-muted-foreground">
@@ -214,17 +198,6 @@ export function ScrupleOrderCompactPreview({ event }: { event: NostrEvent }) {
           />
         </span>
       )}
-    </span>
-  );
-}
-
-/** Untrusted text: inert, selectable, never a link. */
-function InertText({ value, mono = false }: { value: string; mono?: boolean }) {
-  return (
-    <span
-      className={`select-text break-all ${mono ? "font-mono text-xs" : "text-sm"}`}
-    >
-      {value}
     </span>
   );
 }
@@ -243,21 +216,6 @@ function RailList({ rails }: { rails: ScrupleRail[] }) {
           </span>
         ),
       )}
-    </div>
-  );
-}
-
-function DetailRow({
-  label,
-  children,
-}: {
-  label: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      {children}
     </div>
   );
 }

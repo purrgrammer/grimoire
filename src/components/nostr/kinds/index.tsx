@@ -32,7 +32,20 @@ import {
   ScrupleTipDetailRenderer,
   ScrupleTipRenderer,
 } from "./ScrupleTipRenderer";
-import { P2P_ORDER_KIND, SCRUPLE_TIP_KIND } from "@/constants/kinds";
+import {
+  P2P_ORDER_KIND,
+  SCRUPLE_TIP_KIND,
+  SCRUPLE_TRADE_RECEIPT_KIND,
+  SCRUPLE_TRADE_REVIEW_KIND,
+} from "@/constants/kinds";
+import {
+  ScrupleTradeReceiptDetailRenderer,
+  ScrupleTradeReceiptRenderer,
+} from "./ScrupleTradeReceiptRenderer";
+import {
+  ScrupleTradeReviewDetailRenderer,
+  ScrupleTradeReviewRenderer,
+} from "./ScrupleTradeReviewRenderer";
 import { Kind9802Renderer } from "./HighlightRenderer";
 import { Kind9802DetailRenderer } from "./HighlightDetailRenderer";
 import { Kind10002Renderer } from "./RelayListRenderer";
@@ -175,8 +188,8 @@ import {
 } from "./StarterPackRenderer";
 import { memo } from "react";
 import { NostrEvent } from "@/types/nostr";
-import { getEventFallbackDisplay } from "@/lib/event-fallback";
-import { BaseEventContainer, type BaseEventProps } from "./BaseEventRenderer";
+import { type BaseEventProps } from "./BaseEventRenderer";
+import { DefaultKindRenderer } from "./DefaultKindRenderer";
 import { P2pOrderRenderer } from "./P2pOrderRenderer";
 import { P2pOrderDetailRenderer } from "./P2pOrderDetailRenderer";
 import { BadgeDefinitionRenderer } from "./BadgeDefinitionRenderer";
@@ -363,6 +376,8 @@ const kindRenderers: Record<number, React.ComponentType<BaseEventProps>> = {
   31990: ApplicationHandlerRenderer, // Application Handler (NIP-89)
   32267: ZapstoreAppRenderer, // Zapstore App
   [P2P_ORDER_KIND]: P2pOrderRenderer, // P2P Orders (NIP-69, Scruple)
+  [SCRUPLE_TRADE_RECEIPT_KIND]: ScrupleTradeReceiptRenderer, // Scruple Trade Receipt (Mostro rating falls back)
+  [SCRUPLE_TRADE_REVIEW_KIND]: ScrupleTradeReviewRenderer, // Scruple Trade Review (Mostro info falls back)
   39000: GroupMetadataRenderer, // Group Metadata (NIP-29)
   39003: GroupRolesRenderer, // Group Roles (NIP-29)
   39004: GroupParticipantsRenderer, // Group AV Participants (NIP-29)
@@ -370,36 +385,6 @@ const kindRenderers: Record<number, React.ComponentType<BaseEventProps>> = {
   39092: MediaStarterPackRenderer, // Media Starter Pack (NIP-51)
   39701: Kind39701Renderer, // Web Bookmarks (NIP-B0)
 };
-
-/**
- * Default renderer for kinds without custom implementations
- * Shows basic event info with raw content
- * Right-click or tap menu button to access event menu
- *
- * Tag-only kinds carry no content, so fall back to the NIP-31 `alt`
- * description before showing the empty-content placeholder.
- */
-const DefaultKindRenderer = memo(function DefaultKindRenderer({
-  event,
-}: BaseEventProps) {
-  const display = getEventFallbackDisplay(event);
-
-  return (
-    <BaseEventContainer event={event}>
-      <div className="text-sm text-muted-foreground">
-        {display.type === "alt" ? (
-          <p className="text-xs italic line-clamp-6 break-words">
-            {display.text}
-          </p>
-        ) : (
-          <pre className="text-xs overflow-x-auto whitespace-pre-wrap break-words">
-            {display.type === "content" ? display.text : "(empty content)"}
-          </pre>
-        )}
-      </div>
-    </BaseEventContainer>
-  );
-});
 
 /**
  * Main KindRenderer component
@@ -515,6 +500,8 @@ const detailRenderers: Record<
   34139: PlaylistDetailRenderer, // Music Playlist Detail
   36787: MusicTrackDetailRenderer, // Music Track Detail
   [P2P_ORDER_KIND]: P2pOrderDetailRenderer, // P2P Order Detail (NIP-69, Scruple)
+  [SCRUPLE_TRADE_RECEIPT_KIND]: ScrupleTradeReceiptDetailRenderer, // Scruple Trade Receipt Detail
+  [SCRUPLE_TRADE_REVIEW_KIND]: ScrupleTradeReviewDetailRenderer, // Scruple Trade Review Detail
   39089: StarterPackDetailRenderer, // Starter Pack Detail (NIP-51)
   39092: MediaStarterPackDetailRenderer, // Media Starter Pack Detail (NIP-51)
 };
