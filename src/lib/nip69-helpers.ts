@@ -144,11 +144,47 @@ export function getPremium(event: NostrEvent): number | undefined {
 
   if (!value) return undefined;
 
-  const number = parseInt(value, 10);
+  // NIP-69 premium is a percentage and may be fractional ("1.5").
+  const number = parseFloat(value);
 
-  if (Number.isNaN(number)) return undefined;
+  if (!Number.isFinite(number)) return undefined;
 
   return number;
+}
+
+/**
+ * Order headline, e.g. "SELL 100 USD (50000 sats)" or "BUY 10-20 EUR
+ * (Premium 2%)". Parts that are missing are left out rather than printed as
+ * "undefined". `formatNumber` formats sats; the default keeps the raw digits.
+ */
+export function getOrderTitle(
+  event: NostrEvent,
+  formatNumber: (n: number) => string = String,
+): string | undefined {
+  const type = getOrderType(event);
+  if (!type) return undefined;
+  const fiat = (getFiatAmount(event) ?? []).filter(
+    (v): v is string => v !== undefined,
+  );
+  const sats = getSatsAmount(event);
+  const premium = getPremium(event);
+  const currency = getCurrency(event);
+  const parts = [type.toLocaleUpperCase()];
+  if (fiat.length > 0) {
+    parts.push(fiat.length < 2 ? fiat[0] : `${fiat[0]} - ${fiat[1]}`);
+    if (currency) parts.push(currency);
+  }
+  if (sats !== undefined) {
+    parts.push(
+      fiat.length > 0
+        ? `(${formatNumber(sats)} sats)`
+        : `${formatNumber(sats)} sats`,
+    );
+  }
+  if ((fiat.length === 0 || sats === undefined) && premium !== undefined) {
+    parts.push(`(Premium ${premium}%)`);
+  }
+  return parts.join(" ");
 }
 
 /**

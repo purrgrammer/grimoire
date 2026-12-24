@@ -15,30 +15,31 @@ import {
 } from "lucide-react";
 import {
   getBitcoinLayer,
-  getCurrency,
-  getFiatAmount,
   getOrderStatus,
   getOrderType,
   getPaymentMethods,
   getPlatform,
-  getPremium,
-  getSatsAmount,
   getSource,
+  getOrderTitle,
 } from "@/lib/nip69-helpers";
 import { toast } from "sonner";
+import { isScrupleOrder } from "@/lib/scruple-order";
+import { ScrupleOrderRenderer } from "./ScrupleOrderRenderer";
 
 /**
  * Renderer for Kind 38383 - P2P Order
  * Clean feed view with order details and links
  */
 export function P2pOrderRenderer({ event }: BaseEventProps) {
+  // Scruple Talk orders share the kind with their own tags.
+  if (isScrupleOrder(event)) return <ScrupleOrderRenderer event={event} />;
+  return <Nip69OrderRenderer event={event} />;
+}
+
+function Nip69OrderRenderer({ event }: BaseEventProps) {
   const orderType = getOrderType(event);
-  const fiatAmount = getFiatAmount(event);
-  const satsAmount = getSatsAmount(event);
-  const currency = getCurrency(event);
   const paymentMethods = getPaymentMethods(event);
   const platform = getPlatform(event);
-  const premium = getPremium(event);
   const orderStatus = getOrderStatus(event);
   const source = getSource(event);
   const bitcoinLayer = getBitcoinLayer(event);
@@ -46,28 +47,6 @@ export function P2pOrderRenderer({ event }: BaseEventProps) {
   const handleCopy = (value: string) => {
     navigator.clipboard.writeText(value);
     toast.success(`External link copied to clipboard`);
-  };
-
-  const getTradetitle: () => string = () => {
-    let title = `${orderType?.toLocaleUpperCase()} `;
-
-    const fiat = fiatAmount
-      ? fiatAmount.length < 2
-        ? fiatAmount[0]
-        : `${fiatAmount[0]} - ${fiatAmount[1]}`
-      : "";
-
-    if (satsAmount) {
-      if (fiat) {
-        title += `${fiat} ${currency} (${satsAmount} sats)`;
-      } else {
-        title += `${fiat} sats (Premium ${premium}%)`;
-      }
-    } else {
-      title += `${fiat} ${currency} (Premium ${premium}%)`;
-    }
-
-    return title;
   };
 
   const getStatusTag = () => {
@@ -99,7 +78,7 @@ export function P2pOrderRenderer({ event }: BaseEventProps) {
               event={event}
               className="text-base font-semibold text-foreground"
             >
-              {getTradetitle()}
+              {getOrderTitle(event)}
             </ClickableEventTitle>
             <div className="flex items-center gap-2">
               {orderStatus === "pending" && source && (

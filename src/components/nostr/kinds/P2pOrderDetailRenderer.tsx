@@ -2,21 +2,19 @@ import { NostrEvent } from "@/types/nostr";
 import { UserName } from "../UserName";
 import { Copy } from "lucide-react";
 import {
-  getOrderType,
-  getFiatAmount,
-  getSatsAmount,
-  getCurrency,
   getPaymentMethods,
   getPlatform,
-  getPremium,
   getOrderStatus,
   getSource,
   getBitcoinLayer,
   getBitcoinNetwork,
   getUsername,
   getExpiration,
+  getOrderTitle,
 } from "@/lib/nip69-helpers";
 import { toast } from "sonner";
+import { isScrupleOrder } from "@/lib/scruple-order";
+import { ScrupleOrderDetailRenderer } from "./ScrupleOrderRenderer";
 
 interface P2pOrderDetailRendererProps {
   event: NostrEvent;
@@ -27,13 +25,15 @@ interface P2pOrderDetailRendererProps {
  * Shows order details and links
  */
 export function P2pOrderDetailRenderer({ event }: P2pOrderDetailRendererProps) {
-  const orderType = getOrderType(event);
-  const fiatAmount = getFiatAmount(event);
-  const satsAmount = getSatsAmount(event);
-  const currency = getCurrency(event);
+  // Scruple Talk orders share the kind with their own tags.
+  if (isScrupleOrder(event))
+    return <ScrupleOrderDetailRenderer event={event} />;
+  return <Nip69OrderDetailRenderer event={event} />;
+}
+
+function Nip69OrderDetailRenderer({ event }: P2pOrderDetailRendererProps) {
   const paymentMethods = getPaymentMethods(event);
   const platform = getPlatform(event);
-  const premium = getPremium(event);
   const orderStatus = getOrderStatus(event);
   const source = getSource(event);
   const bitcoinLayer = getBitcoinLayer(event);
@@ -44,30 +44,6 @@ export function P2pOrderDetailRenderer({ event }: P2pOrderDetailRendererProps) {
   const handleCopy = (value: string) => {
     navigator.clipboard.writeText(value);
     toast.success(`External link copied to clipboard`);
-  };
-
-  const getTradetitle: () => string = () => {
-    if (!orderType) return "-";
-
-    let title = `${orderType?.toLocaleUpperCase()} `;
-
-    const fiat = fiatAmount
-      ? fiatAmount.length < 2
-        ? fiatAmount[0]
-        : `${fiatAmount[0]} - ${fiatAmount[1]}`
-      : "";
-
-    if (satsAmount) {
-      if (fiat) {
-        title += `${fiat} ${currency} (${satsAmount} sats)`;
-      } else {
-        title += `${fiat} sats (Premium ${premium}%)`;
-      }
-    } else {
-      title += `${fiat} ${currency} (Premium ${premium}%)`;
-    }
-
-    return title;
   };
 
   const getExpirationDate = () => {
@@ -85,7 +61,9 @@ export function P2pOrderDetailRenderer({ event }: P2pOrderDetailRendererProps) {
         {/* Order Title */}
         <div className="flex flex-col g4p-2 flex-1 min-w-0">
           <div className="flex items-start justify-between gap-4">
-            <h1 className="text-3xl font-bold">{getTradetitle()}</h1>
+            <h1 className="text-3xl font-bold">
+              {getOrderTitle(event) ?? "-"}
+            </h1>
             {orderStatus === "pending" && source && (
               <button
                 onClick={() => handleCopy(source)}

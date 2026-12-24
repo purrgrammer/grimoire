@@ -125,6 +125,13 @@ export const ONCHAIN_ZAP_KIND = 8333;
 export const SCRUPLE_TIP_KIND = 9322;
 export const SCRUPLE_TIP_CONFIG_KIND = 10022;
 
+/**
+ * P2P orders (NIP-69). Scruple Talk publishes its XSL/BTC orderbook on the
+ * same kind with its own tags (`side`, `sats_per_xsl`, …); see
+ * `src/lib/scruple-order.ts`.
+ */
+export const P2P_ORDER_KIND = 38383;
+
 // NKBIP-01 is published as a community NIP (kind 30817), not a nostr-protocol
 // NIP, so the badge resolves to that event. No relay hints: outbox resolves it.
 const NKBIP01_COMMUNITY_NIP: CommunityNip = {
@@ -1836,8 +1843,8 @@ export const EVENT_KINDS: Record<number | string, EventKind> = {
     nip: "87",
     icon: Coins,
   },
-  38383: {
-    kind: 38383,
+  [P2P_ORDER_KIND]: {
+    kind: P2P_ORDER_KIND,
     name: "P2P Order",
     description: "Peer-to-peer Order events",
     nip: "69",
