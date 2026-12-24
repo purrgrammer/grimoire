@@ -89,6 +89,8 @@ import {
   Zap,
   ScrollText,
   type LucideIcon,
+  Check,
+  ThumbsUp,
 } from "lucide-react";
 
 export interface CommunityNip {
@@ -131,6 +133,14 @@ export const SCRUPLE_TIP_CONFIG_KIND = 10022;
  * `src/lib/scruple-order.ts`.
  */
 export const P2P_ORDER_KIND = 38383;
+
+/**
+ * Scruple Talk trade receipts and reviews/disputes. Mostro uses the same
+ * numbers with other tags (38384 user rating, 38385 instance info); see
+ * `src/lib/scruple-trade.ts` for how the two are told apart.
+ */
+export const SCRUPLE_TRADE_RECEIPT_KIND = 38384;
+export const SCRUPLE_TRADE_REVIEW_KIND = 38385;
 
 // NKBIP-01 is published as a community NIP (kind 30817), not a nostr-protocol
 // NIP, so the badge resolves to that event. No relay hints: outbox resolves it.
@@ -1849,6 +1859,22 @@ export const EVENT_KINDS: Record<number | string, EventKind> = {
     description: "Peer-to-peer Order events",
     nip: "69",
     icon: ShoppingBag,
+  },
+  [SCRUPLE_TRADE_RECEIPT_KIND]: {
+    kind: SCRUPLE_TRADE_RECEIPT_KIND,
+    name: "Trade Receipt / Rating",
+    description:
+      "Scruple Talk trade receipt; Mostro uses this kind for user ratings",
+    nip: "",
+    icon: Check,
+  },
+  [SCRUPLE_TRADE_REVIEW_KIND]: {
+    kind: SCRUPLE_TRADE_REVIEW_KIND,
+    name: "Trade Review / Instance Info",
+    description:
+      "Scruple Talk trade review or dispute; Mostro uses this kind for instance info",
+    nip: "",
+    icon: ThumbsUp,
   },
   39089: {
     kind: 39089,

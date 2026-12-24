@@ -2254,6 +2254,64 @@ kinds:
         next:
           type: free
 
+  38384:
+    # Scruple Talk trade receipt (scruple-talk packages/shared/src/trade.ts).
+    # NIP-70 protected; carries the rate only, never amounts. Mostro uses
+    # 38384 for user ratings with other tags (total_reviews, y, z, ...).
+    description: "Trade Receipt / Rating"
+    content:
+      type: empty
+    tags:
+      -
+        name: p
+        next:
+          type: free
+      -
+        name: order
+        next:
+          type: free
+      -
+        name: rate
+        next:
+          type: free
+      -
+        name: outcome
+        next:
+          type: free
+      -
+        name: client
+        next:
+          type: free
+
+  38385:
+    # Scruple Talk trade review or dispute (same source). Content is the
+    # free-text comment. Mostro uses 38385 for instance info with other
+    # tags (mostro_version, fee, y, z, ...).
+    description: "Trade Review / Instance Info"
+    content:
+      type: free
+    tags:
+      -
+        name: p
+        next:
+          type: free
+      -
+        name: rating
+        next:
+          type: free
+      -
+        name: kind_type
+        next:
+          type: free
+      -
+        name: t
+        next:
+          type: free
+      -
+        name: client
+        next:
+          type: free
+
   39089:
     description: Starter packs
     in_use: true

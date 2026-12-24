@@ -1,7 +1,6 @@
 import type { NostrEvent } from "@/types/nostr";
 import { getEventDisplayTitle } from "@/lib/event-title";
 import { getTagValue } from "applesauce-core/helpers";
-import { RichText } from "../RichText";
 
 // Compact preview renderer type - receives event, returns content for preview area
 export type CompactPreviewRenderer = React.ComponentType<{ event: NostrEvent }>;
@@ -61,36 +60,7 @@ export function registerCompactRenderer(
   compactRenderers[kind] = renderer;
 }
 
-/**
- * Default compact preview for events without a specific renderer
- * Shows event title/content preview with RichText
- */
-export function DefaultCompactPreview({ event }: { event: NostrEvent }) {
-  // Try to get a title, fall back to content preview
-  const title = getEventDisplayTitle(event, false);
-
-  // If event has a specific title (not the content itself), show it as plain text
-  // Otherwise, render the full event content with RichText for custom emoji support
-  const hasSpecificTitle = title !== event.content;
-
-  return (
-    <span className="truncate line-clamp-1 text-muted-foreground text-sm">
-      {hasSpecificTitle ? (
-        <RichText
-          content={title}
-          className="inline text-sm leading-none whitespace-normal"
-          options={{ showMedia: false, showEventEmbeds: false }}
-        />
-      ) : (
-        <RichText
-          event={event}
-          className="inline text-sm leading-none whitespace-normal"
-          options={{ showMedia: false, showEventEmbeds: false }}
-        />
-      )}
-    </span>
-  );
-}
+export { DefaultCompactPreview } from "./DefaultCompactPreview";
 
 // Import and register compact renderers
 import { RepostCompactPreview } from "./RepostCompactPreview";
@@ -99,8 +69,17 @@ import { GenericRepostCompactPreview } from "./GenericRepostCompactPreview";
 import { ZapCompactPreview } from "./ZapCompactPreview";
 import { OnchainZapCompactPreview } from "./OnchainZapCompactPreview";
 import { ScrupleTipCompactPreview } from "./ScrupleTipCompactPreview";
-import { P2P_ORDER_KIND, SCRUPLE_TIP_KIND } from "@/constants/kinds";
+import {
+  P2P_ORDER_KIND,
+  SCRUPLE_TIP_KIND,
+  SCRUPLE_TRADE_RECEIPT_KIND,
+  SCRUPLE_TRADE_REVIEW_KIND,
+} from "@/constants/kinds";
 import { P2pOrderCompactPreview } from "./P2pOrderCompactPreview";
+import {
+  ScrupleTradeReceiptCompactPreview,
+  ScrupleTradeReviewCompactPreview,
+} from "./ScrupleTradeCompactPreviews";
 import { VoiceMessageCompactPreview } from "./VoiceMessageCompactPreview";
 import { ClassifiedCompactPreview } from "./ClassifiedCompactPreview";
 import { AttestationCompactPreview } from "./AttestationCompactPreview";
@@ -120,6 +99,15 @@ registerCompactRenderer(8333, OnchainZapCompactPreview);
 // Draft NIP (nips#2579): the kind number lives in constants/kinds.ts.
 registerCompactRenderer(SCRUPLE_TIP_KIND, ScrupleTipCompactPreview);
 registerCompactRenderer(P2P_ORDER_KIND, P2pOrderCompactPreview);
+// Scruple trade events; Mostro events of these kinds fall back to the default.
+registerCompactRenderer(
+  SCRUPLE_TRADE_RECEIPT_KIND,
+  ScrupleTradeReceiptCompactPreview,
+);
+registerCompactRenderer(
+  SCRUPLE_TRADE_REVIEW_KIND,
+  ScrupleTradeReviewCompactPreview,
+);
 registerCompactRenderer(1222, VoiceMessageCompactPreview);
 registerCompactRenderer(1244, VoiceMessageCompactPreview);
 
