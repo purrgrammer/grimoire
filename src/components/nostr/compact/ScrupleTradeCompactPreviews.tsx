@@ -44,7 +44,7 @@ export function ScrupleTradeReceiptCompactPreview({
     <span className="flex items-center gap-1 text-sm truncate">
       <ReceiptOutcome receipt={receipt} />
       <UserName pubkey={receipt.counterparty} />
-      <ScrupleRate rate={receipt.rate} />
+      <ScrupleRate rate={receipt.rate} shrink />
     </span>
   );
 }

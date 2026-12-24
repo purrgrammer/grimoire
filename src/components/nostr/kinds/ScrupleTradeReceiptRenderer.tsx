@@ -42,7 +42,7 @@ export function ReceiptOutcome({ receipt }: { receipt: ValidScrupleReceipt }) {
   }
   return (
     <span
-      className="inline-flex min-w-0 items-center gap-1"
+      className="inline-flex max-w-32 shrink-0 items-center gap-1"
       title="unknown outcome"
     >
       <CircleHelp className="size-4 shrink-0 text-muted-foreground" />

@@ -40,12 +40,23 @@ export function DetailRow({
   );
 }
 
-/** "@ 9,999 sats/XSL" in the user's locale, muted, never wraps. */
-export function ScrupleRate({ rate }: { rate: bigint }) {
+/**
+ * "@ 9,999 sats/XSL" in the user's locale, muted, never wraps. `shrink`
+ * lets it truncate instead, for a one-line row where the name matters more.
+ */
+export function ScrupleRate({
+  rate,
+  shrink = false,
+}: {
+  rate: bigint;
+  shrink?: boolean;
+}) {
   const { locale } = useGrimoire();
   const fmt = safeNumberFormat(locale?.locale);
   return (
-    <span className="shrink-0 whitespace-nowrap text-sm text-muted-foreground tabular-nums">
+    <span
+      className={`${shrink ? "min-w-0 truncate" : "shrink-0"} whitespace-nowrap text-sm text-muted-foreground tabular-nums`}
+    >
       @ {fmt.format(rate)} sats/XSL
     </span>
   );

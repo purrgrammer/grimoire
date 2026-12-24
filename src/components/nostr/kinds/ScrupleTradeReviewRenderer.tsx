@@ -87,7 +87,7 @@ export function ReviewMark({
   else text = `${review.rating} ${type}`;
   return (
     <span
-      className="inline-flex min-w-0 shrink-0 items-center gap-1 font-medium"
+      className="inline-flex max-w-40 shrink-0 items-center gap-1 font-medium"
       title={review.ratingKnown ? undefined : "unknown rating"}
     >
       <Icon className={`size-4 shrink-0 ${className}`} />
