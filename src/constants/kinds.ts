@@ -1011,7 +1011,8 @@ export const EVENT_KINDS: Record<number | string, EventKind> = {
   [SCRUPLE_TIP_CONFIG_KIND]: {
     kind: SCRUPLE_TIP_CONFIG_KIND,
     name: "Scruple Tip Config",
-    description: "Scruple Tip Configuration (draft NIP)",
+    description:
+      "Scruple Tip Configuration (draft NIP): tip receiving keys, accepted federations and tip relays",
     nip: "",
     icon: Coins,
   },
