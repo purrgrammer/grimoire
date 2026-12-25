@@ -1,10 +1,12 @@
 import type { ReactNode } from "react";
 import { useGrimoire } from "@/core/state";
 import { safeNumberFormat } from "@/lib/scruple-tip";
+import { ExternalLink } from "@/components/ExternalLink";
+import { safeHttpUrl } from "@/lib/safe-url";
 
 /**
- * Small pieces shared by the Scruple renderers (orders, trade receipts,
- * reviews). Every string from an event goes through {@link InertText}.
+ * Small pieces shared by the Scruple renderers (tips, tip configs, orders,
+ * trade receipts, reviews). Every string from an event goes through {@link InertText}.
  */
 
 /** Untrusted text: inert, selectable, never a link. */
@@ -21,6 +23,34 @@ export function InertText({
     >
       {value}
     </span>
+  );
+}
+
+/** Longest gateway URL drawn. Display only: an href is never clipped. */
+const MAX_SHOWN_URL = 256;
+
+function clipShown(value: string): string {
+  return value.length > MAX_SHOWN_URL
+    ? `${value.slice(0, MAX_SHOWN_URL)}…`
+    : value;
+}
+
+/**
+ * A federation gateway URL: a link when `safeHttpUrl` cleans it to absolute
+ * http(s), otherwise inert text with no anchor at all (a `.onion` or any
+ * other scheme lands here). Never fetched or previewed.
+ */
+export function GatewayUrl({ value }: { value: string }) {
+  const href = safeHttpUrl(value);
+  if (!href) return <InertText value={clipShown(value)} mono />;
+  return (
+    <ExternalLink
+      href={href}
+      variant="default"
+      className="max-w-full font-mono break-all"
+    >
+      {clipShown(href)}
+    </ExternalLink>
   );
 }
 

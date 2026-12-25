@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import type { NostrEvent } from "@/types/nostr";
 import {
   BaseEventContainer,
@@ -10,8 +9,6 @@ import { RichText } from "../RichText";
 import { UserName } from "../UserName";
 import { PaymentTargetSymbol } from "../PaymentTarget";
 import { Label } from "@/components/ui/label";
-import { ExternalLink } from "@/components/ExternalLink";
-import { safeHttpUrl } from "@/lib/safe-url";
 import { EventCardSkeleton } from "@/components/ui/skeleton";
 import { useGrimoire } from "@/core/state";
 import { useTippedEvent } from "@/hooks/useScrupleTip";
@@ -21,6 +18,7 @@ import {
   type ScrupleTip,
   type ValidScrupleTip,
 } from "@/lib/scruple-tip";
+import { DetailRow, GatewayUrl } from "./scruple-ui";
 
 /**
  * Kind 9322 — Scruple Tips (draft NIP, nostr-protocol/nips#2579).
@@ -42,7 +40,7 @@ const NOT_VERIFIED =
   "Not verified with the mint: this view never contacts the federation, so it cannot tell whether the tip was really issued or has already been spent.";
 /** Embedded tipped events stop here, the same limit quotes use. */
 export const MAX_TIP_EMBED_DEPTH = 2;
-/** Longest untrusted string (gateway, memo) drawn in the detail view. */
+/** Longest untrusted string (memo, fed id) drawn in the detail view. */
 const MAX_SHOWN_TEXT = 256;
 
 /**
@@ -171,7 +169,10 @@ export function ScrupleTipRenderer({ event, depth = 0 }: BaseEventProps) {
   );
 }
 
-/** Display only: an href is never clipped. */
+/**
+ * The memo and fed id are clipped for display, which the shared
+ * `InertText` does not do, so the tip keeps this one.
+ */
 function clip(value: string): string {
   return value.length > MAX_SHOWN_TEXT
     ? `${value.slice(0, MAX_SHOWN_TEXT)}…`
@@ -187,39 +188,6 @@ function InertText({ value, mono = false }: { value: string; mono?: boolean }) {
     >
       {shown}
     </span>
-  );
-}
-
-/**
- * A gateway URL: a link when `safeHttpUrl` cleans it to absolute http(s),
- * otherwise inert text with no anchor at all. Never fetched or previewed.
- */
-function GatewayUrl({ value }: { value: string }) {
-  const href = safeHttpUrl(value);
-  if (!href) return <InertText value={value} mono />;
-  return (
-    <ExternalLink
-      href={href}
-      variant="default"
-      className="max-w-full font-mono break-all"
-    >
-      {clip(href)}
-    </ExternalLink>
-  );
-}
-
-function DetailRow({
-  label,
-  children,
-}: {
-  label: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      {children}
-    </div>
   );
 }
 

@@ -33,7 +33,12 @@ import {
   ScrupleTipRenderer,
 } from "./ScrupleTipRenderer";
 import {
+  ScrupleTipConfigDetailRenderer,
+  ScrupleTipConfigRenderer,
+} from "./ScrupleTipConfigRenderer";
+import {
   P2P_ORDER_KIND,
+  SCRUPLE_TIP_CONFIG_KIND,
   SCRUPLE_TIP_KIND,
   SCRUPLE_TRADE_RECEIPT_KIND,
   SCRUPLE_TRADE_REVIEW_KIND,
@@ -315,6 +320,7 @@ const kindRenderers: Record<number, React.ComponentType<BaseEventProps>> = {
   10017: GitAuthorsRenderer, // Git Authors (NIP-51)
   10018: FavoriteReposRenderer, // Favorite Repositories (NIP-51)
   10020: MediaFollowListRenderer, // Media Follow List (NIP-51)
+  [SCRUPLE_TIP_CONFIG_KIND]: ScrupleTipConfigRenderer, // Scruple Tip Configuration (draft NIP, nips#2579)
   10027: FavoriteScrollsRenderer, // Favorite Scrolls (NIP-5C)
   10030: EmojiListRenderer, // User Emoji List (NIP-51)
   10040: TrustedProviderListRenderer, // Trusted Provider List (NIP-85)
@@ -445,6 +451,7 @@ const detailRenderers: Record<
   10018: FavoriteReposDetailRenderer, // Favorite Repositories Detail (NIP-34)
   10040: TrustedProviderListDetailRenderer, // Trusted Provider List Detail (NIP-85)
   10020: MediaFollowListDetailRenderer, // Media Follow List Detail (NIP-51)
+  [SCRUPLE_TIP_CONFIG_KIND]: ScrupleTipConfigDetailRenderer, // Scruple Tip Configuration Detail (draft NIP, nips#2579)
   10027: FavoriteScrollsDetailRenderer, // Favorite Scrolls Detail (NIP-5C)
   10030: EmojiListDetailRenderer, // User Emoji List Detail (NIP-51)
   10063: BlossomServerListDetailRenderer, // Blossom User Server List Detail (BUD-03)

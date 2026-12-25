@@ -1358,6 +1358,11 @@ kinds:
 
   10022:
     # Scruple Tip Configuration — draft NIP (nostr-protocol/nips#2579).
+    # Replaceable, empty content. pubkey: exactly one, the ACTIVE 83-byte
+    # SQIsign key (166 lowercase hex), not the Nostr key. pubkey_prev: zero
+    # or more retired keys. mint: one or more, 64-hex federation id plus an
+    # https or .onion gateway. relay: zero or more wss:// relays watched for
+    # kind 9322 tips (else the owner's NIP-65 read relays).
     description: Scruple Tip Configuration
     in_use: true
     content:

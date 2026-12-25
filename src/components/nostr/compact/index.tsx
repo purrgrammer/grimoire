@@ -69,8 +69,10 @@ import { GenericRepostCompactPreview } from "./GenericRepostCompactPreview";
 import { ZapCompactPreview } from "./ZapCompactPreview";
 import { OnchainZapCompactPreview } from "./OnchainZapCompactPreview";
 import { ScrupleTipCompactPreview } from "./ScrupleTipCompactPreview";
+import { ScrupleTipConfigCompactPreview } from "../kinds/ScrupleTipConfigRenderer";
 import {
   P2P_ORDER_KIND,
+  SCRUPLE_TIP_CONFIG_KIND,
   SCRUPLE_TIP_KIND,
   SCRUPLE_TRADE_RECEIPT_KIND,
   SCRUPLE_TRADE_REVIEW_KIND,
@@ -98,6 +100,10 @@ registerCompactRenderer(9735, ZapCompactPreview);
 registerCompactRenderer(8333, OnchainZapCompactPreview);
 // Draft NIP (nips#2579): the kind number lives in constants/kinds.ts.
 registerCompactRenderer(SCRUPLE_TIP_KIND, ScrupleTipCompactPreview);
+registerCompactRenderer(
+  SCRUPLE_TIP_CONFIG_KIND,
+  ScrupleTipConfigCompactPreview,
+);
 registerCompactRenderer(P2P_ORDER_KIND, P2pOrderCompactPreview);
 // Scruple trade events; Mostro events of these kinds fall back to the default.
 registerCompactRenderer(
